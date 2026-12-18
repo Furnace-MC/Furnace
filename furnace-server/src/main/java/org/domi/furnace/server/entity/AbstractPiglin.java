@@ -9,8 +9,9 @@ import org.domi.furnace.server.entity.ai.navigation.PathType;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.piglin.AbstractPiglin")
 public abstract class AbstractPiglin extends Monster {
-    public static final int DATA_IMMUNE_TO_ZOMBIFICATION = 16;
+    public static final int DATA_IMMUNE_TO_ZOMBIFICATION = EntityDataIds.AbstractPiglin_DATA_IMMUNE_TO_ZOMBIFICATION;
     public static final int CONVERSION_TIME = 300;
     protected int timeInOverworld;
 
@@ -23,6 +24,20 @@ public abstract class AbstractPiglin extends Monster {
     }
 
     protected abstract boolean canHunt();
+
+    public boolean immuneToZombification() { return isImmuneToZombification(); }
+
+    public int timeInOverworld() { return timeInOverworld; }
+
+    /** Paper CraftPiglinAbstract.setConversionTime: 음수면 -1·면역 끄기, 아니면 그 값. */
+    public void setConversionTime(int ticks) {
+        if (ticks < 0) {
+            timeInOverworld = -1;
+            setImmuneToZombification(false);
+        } else {
+            timeInOverworld = ticks;
+        }
+    }
 
     public void setImmuneToZombification(boolean v) { entityData.set(DATA_IMMUNE_TO_ZOMBIFICATION, v); }
 

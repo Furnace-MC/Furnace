@@ -21,8 +21,9 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Strider")
 public class Strider extends Animal {
-    public static final int DATA_BOOST_TIME = 17, DATA_SUFFOCATING = 18, DATA_SADDLE_ID = 19;
+    public static final int DATA_BOOST_TIME = EntityDataIds.Strider_DATA_BOOST_TIME, DATA_SUFFOCATING = EntityDataIds.Strider_DATA_SUFFOCATING, DATA_SADDLE_ID = EntityDataIds.Strider_DATA_SADDLE_ID;
     private static final String SUFFOCATING_MODIFIER_ID = "minecraft:suffocating";
     private static final AttributeModifier SUFFOCATING_MODIFIER = new AttributeModifier(SUFFOCATING_MODIFIER_ID, -0.34F, AttributeModifier.ADD_MULTIPLIED_BASE);
 
@@ -66,6 +67,8 @@ public class Strider extends Animal {
     /** Saddleable.isSaddled. */
     public boolean isSaddled() { return steering.hasSaddle(); }
 
+    public ItemBasedSteering steering() { return steering; }
+
     /** Saddleable.isSaddleable: 살아 있고 다 자랐다. */
     public boolean isSaddleable() { return isAlive() && !isBaby(); }
 
@@ -87,7 +90,7 @@ public class Strider extends Animal {
         entityData.set(DATA_SUFFOCATING, v);
         var inst = attributes().get(Attribute.MOVEMENT_SPEED);
         if (inst != null) {
-            if (v) inst.addOrReplaceModifier(SUFFOCATING_MODIFIER);
+            if (v) inst.addOrReplaceTransientModifier(SUFFOCATING_MODIFIER);
             else inst.removeModifier(SUFFOCATING_MODIFIER_ID);
         }
     }
@@ -251,7 +254,7 @@ public class Strider extends Animal {
             for (float[] dim : DismountHelper.dismountBounds(r)) {
                 double hw = dim[0] / 2.0F;
                 AABB box = new AABB(at.x() - hw, at.y(), at.z() - hw, at.x() + hw, at.y() + dim[1], at.z() + hw);
-                if (DismountHelper.canDismountTo(level, box)) return at;
+                if (DismountHelper.canDismountTo(level, r, box)) return at;
             }
         }
         return new Vec3(x(), boundingBox().maxY(), z());

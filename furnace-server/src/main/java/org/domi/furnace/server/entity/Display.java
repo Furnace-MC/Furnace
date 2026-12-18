@@ -7,14 +7,15 @@ import org.domi.furnace.server.net.io.nbt.NbtList;
 import org.domi.furnace.server.net.io.nbt.NbtIo;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.Display")
 public abstract class Display extends Entity {
 
     /** getPistonPushReaction = IGNORE. */
     @Override
     public boolean ignoresPistonPush() { return true; }
 
-    public static final int DATA_START_DELTA = 8, DATA_INTERPOLATION = 9, DATA_TELEPORT = 10, DATA_TRANSLATION = 11, DATA_SCALE = 12, DATA_LEFT_ROT = 13, DATA_RIGHT_ROT = 14,
-            DATA_BILLBOARD = 15, DATA_BRIGHTNESS = 16, DATA_VIEW_RANGE = 17, DATA_SHADOW_RADIUS = 18, DATA_SHADOW_STRENGTH = 19, DATA_WIDTH = 20, DATA_HEIGHT = 21, DATA_GLOW = 22;
+    public static final int DATA_START_DELTA = EntityDataIds.Display_DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID, DATA_INTERPOLATION = EntityDataIds.Display_DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID, DATA_TELEPORT = EntityDataIds.Display_DATA_POS_ROT_INTERPOLATION_DURATION_ID, DATA_TRANSLATION = EntityDataIds.Display_DATA_TRANSLATION_ID, DATA_SCALE = EntityDataIds.Display_DATA_SCALE_ID, DATA_LEFT_ROT = EntityDataIds.Display_DATA_LEFT_ROTATION_ID, DATA_RIGHT_ROT = EntityDataIds.Display_DATA_RIGHT_ROTATION_ID,
+            DATA_BILLBOARD = EntityDataIds.Display_DATA_BILLBOARD_RENDER_CONSTRAINTS_ID, DATA_BRIGHTNESS = EntityDataIds.Display_DATA_BRIGHTNESS_OVERRIDE_ID, DATA_VIEW_RANGE = EntityDataIds.Display_DATA_VIEW_RANGE_ID, DATA_SHADOW_RADIUS = EntityDataIds.Display_DATA_SHADOW_RADIUS_ID, DATA_SHADOW_STRENGTH = EntityDataIds.Display_DATA_SHADOW_STRENGTH_ID, DATA_WIDTH = EntityDataIds.Display_DATA_WIDTH_ID, DATA_HEIGHT = EntityDataIds.Display_DATA_HEIGHT_ID, DATA_GLOW = EntityDataIds.Display_DATA_GLOW_COLOR_OVERRIDE_ID;
     private static final String[] BILLBOARDS = {"fixed", "vertical", "horizontal", "center"};
 
     protected Display(EntityType type, ChunkLevel level, int id) {
@@ -47,6 +48,61 @@ public abstract class Display extends Entity {
 
     public void setBillboard(int b) { entityData.set(DATA_BILLBOARD, (byte) b); }
 
+    // ---- 플러그인 API(Paper CraftDisplay) 접근자 — 값은 모두 동기화 데이터에 그대로 있다.
+
+    /** 이동 3·왼쪽 회전 4·크기 3·오른쪽 회전 4 를 이어 붙인 14개 값. */
+    public float[] displayTransformation() {
+        float[] t = (float[]) entityData.get(DATA_TRANSLATION), l = (float[]) entityData.get(DATA_LEFT_ROT), sc = (float[]) entityData.get(DATA_SCALE), r = (float[]) entityData.get(DATA_RIGHT_ROT);
+        return new float[] {t[0], t[1], t[2], l[0], l[1], l[2], l[3], sc[0], sc[1], sc[2], r[0], r[1], r[2], r[3]};
+    }
+
+    public void setDisplayTransformation(float[] v) {
+        setTransformation(new float[] {v[0], v[1], v[2]}, new float[] {v[3], v[4], v[5], v[6]}, new float[] {v[7], v[8], v[9]}, new float[] {v[10], v[11], v[12], v[13]});
+    }
+
+    public int displayBillboard() { return ((Number) entityData.get(DATA_BILLBOARD)).intValue() & 3; }
+
+    /** 밝기 덮어쓰기: block << 4 | sky << 20, 없으면 -1. */
+    public int displayBrightness() { return (Integer) entityData.get(DATA_BRIGHTNESS); }
+
+    public void setDisplayBrightness(int packed) { entityData.set(DATA_BRIGHTNESS, packed); }
+
+    public float displayViewRange() { return (Float) entityData.get(DATA_VIEW_RANGE); }
+
+    public void setDisplayViewRange(float v) { entityData.set(DATA_VIEW_RANGE, v); }
+
+    public float displayShadowRadius() { return (Float) entityData.get(DATA_SHADOW_RADIUS); }
+
+    public void setDisplayShadowRadius(float v) { entityData.set(DATA_SHADOW_RADIUS, v); }
+
+    public float displayShadowStrength() { return (Float) entityData.get(DATA_SHADOW_STRENGTH); }
+
+    public void setDisplayShadowStrength(float v) { entityData.set(DATA_SHADOW_STRENGTH, v); }
+
+    public float displayWidth() { return (Float) entityData.get(DATA_WIDTH); }
+
+    public void setDisplayWidth(float v) { entityData.set(DATA_WIDTH, v); }
+
+    public float displayHeight() { return (Float) entityData.get(DATA_HEIGHT); }
+
+    public void setDisplayHeight(float v) { entityData.set(DATA_HEIGHT, v); }
+
+    public int displayGlow() { return (Integer) entityData.get(DATA_GLOW); }
+
+    public void setDisplayGlow(int argb) { entityData.set(DATA_GLOW, argb); }
+
+    public int displayStartDelta() { return (Integer) entityData.get(DATA_START_DELTA); }
+
+    public void setDisplayStartDelta(int v) { entityData.set(DATA_START_DELTA, v); }
+
+    public int displayInterpolationDuration() { return (Integer) entityData.get(DATA_INTERPOLATION); }
+
+    public void setDisplayInterpolationDuration(int v) { entityData.set(DATA_INTERPOLATION, v); }
+
+    public int displayTeleportDuration() { return (Integer) entityData.get(DATA_TELEPORT); }
+
+    public void setDisplayTeleportDuration(int v) { entityData.set(DATA_TELEPORT, v); }
+
     public void setTransformation(float[] translation, float[] leftRot, float[] scale, float[] rightRot) {
         entityData.set(DATA_TRANSLATION, translation);
         entityData.set(DATA_LEFT_ROT, leftRot);
@@ -54,10 +110,10 @@ public abstract class Display extends Entity {
         entityData.set(DATA_RIGHT_ROT, rightRot);
     }
 
+    /** 너비·높이 칸(클라이언트 그리기 범위). 바닐라 Display 는 몸 크기·상자를 바꾸지 않는다(종류 기본 0×0). */
     public void setSize(float w, float h) {
         entityData.set(DATA_WIDTH, w);
         entityData.set(DATA_HEIGHT, h);
-        setDimensions(w, h, dimEye);
     }
 
     private static NbtList floats(float[] v) {
@@ -119,7 +175,7 @@ public abstract class Display extends Entity {
 
     /** 블록 표시. */
     public static class BlockDisplay extends Display {
-        public static final int DATA_BLOCK_STATE = 23;
+        public static final int DATA_BLOCK_STATE = EntityDataIds.Display_BlockDisplay_DATA_BLOCK_STATE_ID;
 
         public BlockDisplay(ChunkLevel level, int id) { super(EntityType.BLOCK_DISPLAY, level, id); }
 
@@ -130,6 +186,8 @@ public abstract class Display extends Entity {
         }
 
         public void setBlockState(int state) { entityData.set(DATA_BLOCK_STATE, state); }
+
+        public int blockState() { return (Integer) entityData.get(DATA_BLOCK_STATE); }
 
         @Override
         protected void addAdditionalSaveData(NbtCompound tag) {
@@ -146,7 +204,7 @@ public abstract class Display extends Entity {
 
     /** 아이템 표시. 표시 방식(none, thirdperson_lefthand, ... gui, ground, fixed)은 번호로 가진다. */
     public static class ItemDisplay extends Display {
-        public static final int DATA_ITEM = 23, DATA_ITEM_DISPLAY = 24;
+        public static final int DATA_ITEM = EntityDataIds.Display_ItemDisplay_DATA_ITEM_STACK_ID, DATA_ITEM_DISPLAY = EntityDataIds.Display_ItemDisplay_DATA_ITEM_DISPLAY_ID;
         private static final String[] MODES = {"none", "thirdperson_lefthand", "thirdperson_righthand", "firstperson_lefthand", "firstperson_righthand", "head", "gui", "ground", "fixed"};
 
         public ItemDisplay(ChunkLevel level, int id) { super(EntityType.ITEM_DISPLAY, level, id); }
@@ -161,6 +219,11 @@ public abstract class Display extends Entity {
         public ItemStack getItem() { return (ItemStack) entityData.get(DATA_ITEM); }
 
         public void setItem(ItemStack s) { entityData.set(DATA_ITEM, s); }
+
+        /** ItemDisplayContext 번호(NONE 0 … FIXED 8). */
+        public int itemTransform() { return ((Number) entityData.get(DATA_ITEM_DISPLAY)).intValue(); }
+
+        public void setItemTransform(int mode) { entityData.set(DATA_ITEM_DISPLAY, (byte) mode); }
 
         @Override
         protected void addAdditionalSaveData(NbtCompound tag) {
@@ -186,7 +249,7 @@ public abstract class Display extends Entity {
      * 엔티티가 서버 코어에 닿는 길이 없어 풀지 않고 그대로 둔다.
      */
     public static class TextDisplay extends Display {
-        public static final int DATA_TEXT = 23, DATA_LINE_WIDTH = 24, DATA_BACKGROUND = 25, DATA_TEXT_OPACITY = 26, DATA_FLAGS = 27;
+        public static final int DATA_TEXT = EntityDataIds.Display_TextDisplay_DATA_TEXT_ID, DATA_LINE_WIDTH = EntityDataIds.Display_TextDisplay_DATA_LINE_WIDTH_ID, DATA_BACKGROUND = EntityDataIds.Display_TextDisplay_DATA_BACKGROUND_COLOR_ID, DATA_TEXT_OPACITY = EntityDataIds.Display_TextDisplay_DATA_TEXT_OPACITY_ID, DATA_FLAGS = EntityDataIds.Display_TextDisplay_DATA_STYLE_FLAGS_ID;
         public static final byte FLAG_SHADOW = 1, FLAG_SEE_THROUGH = 2, FLAG_USE_DEFAULT_BACKGROUND = 4, FLAG_ALIGN_LEFT = 8, FLAG_ALIGN_RIGHT = 16;
         private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(TextDisplay.class);
 
@@ -211,6 +274,12 @@ public abstract class Display extends Entity {
         public void setFlags(byte f) { entityData.set(DATA_FLAGS, f); }
 
         public void setLineWidth(int w) { entityData.set(DATA_LINE_WIDTH, w); }
+
+        public int lineWidth() { return (Integer) entityData.get(DATA_LINE_WIDTH); }
+
+        public int background() { return (Integer) entityData.get(DATA_BACKGROUND); }
+
+        public byte textOpacity() { return ((Number) entityData.get(DATA_TEXT_OPACITY)).byteValue(); }
 
         public void setBackground(int argb) { entityData.set(DATA_BACKGROUND, argb); }
 

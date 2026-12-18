@@ -1,8 +1,14 @@
 // 블록 동작이 보는 월드(바닐라 Level/LevelAccessor/LevelReader 중 블록 코드가 쓰는 부분). 서버 쪽만(isClientSide = false).
 package org.domi.furnace.server.block;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.entity.ItemStack;
 
+@VanillaPort({
+    "net.minecraft.world.level.Level",
+    "net.minecraft.world.level.LevelAccessor",
+    "net.minecraft.world.level.LevelReader"
+})
 public interface BlockLevel {
 
     // ------------------------------------------------------------------ 읽기
@@ -49,9 +55,12 @@ public interface BlockLevel {
     /** EntityGetter.isUnobstructed(null, shape): 건설을 막는 엔티티(관전자 제외)의 상자와 겹치지 않는가. shape 는 월드 좌표. */
     boolean isUnobstructed(Shape worldShape);
 
-    /** CollisionGetter.isUnobstructed(state, pos, ctx): 충돌 모양이 비었거나 엔티티와 겹치지 않으면. */
+    /**
+     * CollisionGetter.isUnobstructed(state, pos, ctx): 충돌 모양이 비었거나 엔티티와 겹치지 않으면. 문맥은 설치하는 행위자
+     * (바닐라 BlockItem.canPlace: player == null ? empty : of(player)) — 비계는 행위자가 위에 없으면 빈 모양이라 몸 자리에도 놓인다.
+     */
     default boolean isUnobstructed(int state, Pos pos, BlockActor collisionEntity) {
-        Shape s = BlockBehaviors.of(state).getCollisionShape(state, this, pos, collisionEntity);
+        Shape s = BlockBehaviors.of(state).getCollisionShape(state, this, pos, CollisionContext.of(collisionEntity));
         return s.isEmpty() || isUnobstructed(s.move(pos.x(), pos.y(), pos.z()));
     }
 
@@ -110,18 +119,46 @@ public interface BlockLevel {
 
     // ------------------------------------------------------------------ 레드스톤(바닐라 SignalGetter)
 
+    /** 바닐라 SignalGetter.getDirectSignal: 그 블록이 dir 쪽으로 내는 직접 신호. */
+    default int getDirectSignal(Pos pos, int dir) {
+        int s = getBlockState(pos);
+        return BlockBehaviors.of(s).getDirectSignal(s, this, pos, dir);
+    }
+
+    /** 바닐라 getDirectSignalTo: 6방향 이웃의 직접 신호 최댓값(15 면 멈춘다). */
+    default int getDirectSignalTo(Pos pos) {
+        int best = 0;
+        for (int d : Dir.ALL) {
+            best = Math.max(best, getDirectSignal(pos.relative(d), d));
+            if (best >= 15) return best;
+        }
+        return best;
+    }
+
     /** getSignal(pos, dir): 그 블록이 dir 쪽(이웃 쪽에서 본 방향)으로 내는 신호 — 전도체면 직접 신호 최댓값. */
-    int getSignal(Pos pos, int dir);
+    default int getSignal(Pos pos, int dir) {
+        int s = getBlockState(pos);
+        BlockBehavior b = BlockBehaviors.of(s);
+        int i = b.getSignal(s, this, pos, dir);
+        return b.isRedstoneConductor(s, this, pos) ? Math.max(i, getDirectSignalTo(pos)) : i;
+    }
 
-    int getDirectSignal(Pos pos, int dir);
+    default boolean hasSignal(Pos pos, int dir) { return getSignal(pos, dir) > 0; }
 
-    int getDirectSignalTo(Pos pos);
+    default boolean hasNeighborSignal(Pos pos) {
+        for (int d : Dir.ALL) if (getSignal(pos.relative(d), d) > 0) return true;
+        return false;
+    }
 
-    boolean hasSignal(Pos pos, int dir);
-
-    boolean hasNeighborSignal(Pos pos);
-
-    int getBestNeighborSignal(Pos pos);
+    default int getBestNeighborSignal(Pos pos) {
+        int best = 0;
+        for (int d : Dir.ALL) {
+            int v = getSignal(pos.relative(d), d);
+            if (v >= 15) return 15;
+            best = Math.max(best, v);
+        }
+        return best;
+    }
 
     // ------------------------------------------------------------------ 효과(소리·레벨 이벤트·블록 이벤트·게임 이벤트)
 
@@ -172,9 +209,12 @@ public interface BlockLevel {
     default int skyDarken() { return skyDarken(rainLevel(), thunderLevel(), B.timeOfDay(this)); }
 
     /** skyDarken 의 계산(비 세기·천둥 세기·timeOfDay 로) — 레벨 없이(전역 스레드) 쓸 때. */
-    static int skyDarken(float rain, float thunder, float timeOfDay) {
+    static int skyDarken(float rain, float thunder, float timeOfDay) { return skyDarkenOf(rain, thunder * rain, timeOfDay); }
+
+    /** updateSkyBrightness 의 식 그대로 — 인자는 getRainLevel(1.0F)·getThunderLevel(1.0F)(이미 비 세기가 곱해진 천둥 세기)·getTimeOfDay(1.0F). */
+    static int skyDarkenOf(float rain, float thunder, float timeOfDay) {
         double d0 = 1.0 - rain * 5.0F / 16.0;
-        double d1 = 1.0 - thunder * rain * 5.0F / 16.0;
+        double d1 = 1.0 - thunder * 5.0F / 16.0;
         double d2 = 0.5 + 2.0 * Math.clamp(Dir.cos(timeOfDay * (float) (Math.PI * 2)), -0.25, 0.25);
         return (int) ((1.0 - d2 * d0 * d1) * 11.0);
     }
@@ -234,8 +274,26 @@ public interface BlockLevel {
         return spawnMobFromEgg(entityType, pos, snapToGround, extendDown, reason);
     }
 
+    /** LevelReader.getLightLevelDependentMagicValue(pos): f=밝기/15, g=f/(4-3f), lerp(ambientLight, g, 1.0F). */
+    default float getLightLevelDependentMagicValue(Pos pos) {
+        float f = (float) getMaxLocalRawBrightness(pos) / 15.0F;
+        float g = f / (4.0F - 3.0F * f);
+        return org.domi.furnace.server.entity.ai.control.Mth.lerp(dimensionType().ambientLight(), g, 1.0F);
+    }
+
+    /** LevelReader.getPathfindingCostFromLightLevels(pos) = getLightLevelDependentMagicValue(pos) - 0.5F. */
+    default float getPathfindingCostFromLightLevels(Pos pos) { return getLightLevelDependentMagicValue(pos) - 0.5F; }
+
     /** LevelReader.getMaxLocalRawBrightness(pos) = getRawBrightness(pos, skyDarken). */
-    default int getMaxLocalRawBrightness(Pos pos) { return getRawBrightness(pos, skyDarken()); }
+    default int getMaxLocalRawBrightness(Pos pos) { return getMaxLocalRawBrightness(pos, skyDarken()); }
+
+    /** LevelReader.getMaxLocalRawBrightness(pos, amount): 월드 가로 ±3천만 밖은 15, 안은 getRawBrightness. */
+    default int getMaxLocalRawBrightness(Pos pos, int skyDarken) {
+        return pos.x() >= -30000000 && pos.z() >= -30000000 && pos.x() < 30000000 && pos.z() < 30000000 ? getRawBrightness(pos, skyDarken) : 15;
+    }
+
+    /** LevelAccessor.levelEvent(type, pos, data) = levelEvent(null, type, pos, data). */
+    default void levelEvent(int type, Pos pos, int data) { levelEvent(null, type, pos, data); }
 
     /** Level.getBrightness(LightLayer.SKY, pos): 하늘빛. TODO(빛): 빛 엔진 전까지 15(하늘이 보이는 곳과 같은 값). */
     default int getSkyLight(Pos pos) { return 15; }
@@ -424,6 +482,9 @@ public interface BlockLevel {
     /** 열지 않은 전리품 상자를 먼저 채운다(RandomizableContainer.getItem 의 unpackLootTable(null)). */
     default void unpackContainerLoot(Object container) {}
 
+    /** Paper unpackLootTable(player, true): 표를 반드시 지우며 푼다(플레이어가 셜커 상자를 부술 때 — 아이템에 다시 채우기 기록이 남지 않게). */
+    default void unpackContainerLootForced(Object container) { unpackContainerLoot(container); }
+
     /** 서버 레시피 매니저(org.domi.furnace.server.recipe.RecipeManager, 없으면 null). */
     default Object recipes() { return null; }
 
@@ -440,19 +501,36 @@ public interface BlockLevel {
 
     /** Block.dropResources(state, level, pos, blockEntity, entity, tool): 드롭을 하나씩 popResource 한 뒤 spawnAfterBreak(…, true). */
     default void dropResources(int state, Pos pos, Object blockEntity, BlockActor entity, ItemStack tool) {
+        dropResources(state, pos, blockEntity, entity, tool, true);
+    }
+
+    /** Paper Block.dropResources(…, dropExperience): spawnAfterBreak 에 dropExperience 를 그대로 넘긴다. */
+    default void dropResources(int state, Pos pos, Object blockEntity, BlockActor entity, ItemStack tool, boolean dropExperience) {
         BlockBehavior b = BlockBehaviors.of(state);
         for (ItemStack s : b.getDrops(state, this, pos, blockEntity, entity, tool)) popResource(pos, s);
-        b.spawnAfterBreak(state, this, pos, tool, true);
+        b.spawnAfterBreak(state, this, pos, tool, dropExperience);
     }
 
     /** Block.dropResources(state, level, pos). */
     default void dropResources(int state, Pos pos) { dropResources(state, pos, null, null, ItemStack.EMPTY); }
 
     /** Block.popExperience: doTileDrops 이면 경험치 구슬(ExperienceOrb.award). 구슬은 자기 난수만 쓴다. */
-    default void popExperience(Pos pos, int amount) {}
+    default void popExperience(Pos pos, int amount) { popExperience(pos, amount, experienceTrigger()); }
+
+    /** 지금 블록을 부수는 플레이어(Paper 가 플레이어 파괴 구슬에 원인으로 붙이는 엔티티) — 그 밖에는 null. */
+    default java.util.UUID experienceTrigger() { return null; }
+
+    /** 플레이어 파괴 동안만 원인을 걸어 둔다(소유 스레드 전용). 앞의 값을 돌려준다. */
+    default java.util.UUID setExperienceTrigger(java.util.UUID trigger) { return null; }
+
+    /** Paper popExperience(level, pos, amount, entity): 구슬 까닭 BLOCK_BREAK, 원인은 부순 엔티티(없으면 null). */
+    default void popExperience(Pos pos, int amount, java.util.UUID trigger) {}
 
     /** ExperienceOrb.award(level, 위치, amount). */
-    default void awardExperience(double x, double y, double z, int amount) {}
+    default void awardExperience(double x, double y, double z, int amount) { awardExperience(x, y, z, amount, null, null, null); }
+
+    /** Paper ExperienceOrb.award(level, 위치, amount, reason, trigger, source) — 까닭은 ExperienceOrb 의 이름 상수. */
+    default void awardExperience(double x, double y, double z, int amount, String reason, java.util.UUID trigger, java.util.UUID source) {}
 
     /** ServerLevel.destroyBlockProgress: 부수는 사람을 뺀 32칸 안 플레이어에게 금 가는 단계(0..9, 그 밖이면 지움). */
     default void destroyBlockProgress(int breakerId, Pos pos, int progress) {}

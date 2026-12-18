@@ -84,10 +84,10 @@ final class AccessListsImpl implements AccessLists {
     @Override
     public void banIp(String ip, String reason, Instant expires, String source) {
         java.util.Objects.requireNonNull(ip, "ip");
-        if (!PlayerListCommands.IP_ADDRESS_PATTERN.matcher(ip).matches()) throw new IllegalArgumentException("IP 주소가 아니다: " + ip);
+        if (!PlayerListCommands.IP_ADDRESS_PATTERN.matcher(ip).matches()) throw new IllegalArgumentException("not an IP address: " + ip);
         lists().getIpBans().add(new IpBanListEntry(ip, null, source, expires == null ? null : java.util.Date.from(expires), reason));
         for (Player p : core().players()) {
-            if (p.ipAddress().equals(ip)) p.kick(new Disconnect(Text.translatable("multiplayer.disconnect.ip_banned")));
+            if (p.ipAddress().equals(ip)) p.kick(new Disconnect(Text.translatable("multiplayer.disconnect.ip_banned")), org.domi.furnace.api.event.player.PlayerKickEvent.Cause.IP_BANNED);
         }
     }
 
@@ -95,6 +95,33 @@ final class AccessListsImpl implements AccessLists {
     public boolean unbanIp(String ip) {
         if (!lists().getIpBans().isBanned(ip)) return false;
         lists().getIpBans().remove(ip);
+        return true;
+    }
+
+    @Override
+    public BanEntry playerBan(java.util.UUID id) {
+        var e = lists().getBans().get(new org.domi.furnace.server.players.GameProfile(id, null));
+        return e == null ? null : convert(e);
+    }
+
+    @Override
+    public void addPlayerBan(java.util.UUID id, String name, String reason, Instant expires, String source, Instant created) {
+        lists().getBans().add(new UserBanListEntry(new org.domi.furnace.server.players.GameProfile(id, name),
+                created == null ? null : java.util.Date.from(created), source, expires == null ? null : java.util.Date.from(expires), reason));
+    }
+
+    @Override
+    public void addIpBan(String ip, String reason, Instant expires, String source, Instant created) {
+        java.util.Objects.requireNonNull(ip, "ip");
+        lists().getIpBans().add(new IpBanListEntry(ip, created == null ? null : java.util.Date.from(created), source,
+                expires == null ? null : java.util.Date.from(expires), reason));
+    }
+
+    @Override
+    public boolean removePlayerBan(java.util.UUID id) {
+        var profile = new org.domi.furnace.server.players.GameProfile(id, null);
+        if (!lists().getBans().isListed(profile)) return false;
+        lists().getBans().remove(profile);
         return true;
     }
 }

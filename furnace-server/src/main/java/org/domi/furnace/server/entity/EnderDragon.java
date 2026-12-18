@@ -20,13 +20,14 @@ import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 import org.domi.furnace.server.world.GameMode;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.boss.enderdragon.EnderDragon")
 public class EnderDragon extends Mob implements Enemy {
 
     /** EnderDragon.checkDespawn: 비어 있다(평화로움·거리로 사라지지 않음). */
     @Override
     public void checkDespawn() {}
 
-    public static final int DATA_PHASE = 16;
+    public static final int DATA_PHASE = EntityDataIds.EnderDragon_DATA_PHASE;
     private static final TargetingConditions CRYSTAL_DESTROY_TARGETING = TargetingConditions.forCombat().range(64.0);
     private static final int[] NODE_ADJACENCY = {6146, 8197, 8202, 16404, 32808, 32848, 65696, 131392, 131712, 263424, 526848, 525313,
             1581057, 3166214, 2138120, 6373424, 4358208, 12910976, 9044480, 9706496, 15216640, 13688832, 11763712, 8257536};
@@ -42,6 +43,8 @@ public class EnderDragon extends Mob implements Enemy {
     public EndCrystal nearestCrystal;
     private EndDragonFight dragonFight;
     private Pos fightOrigin = new Pos(0, 0, 0);
+    /** Paper EnderDragon.podium: API 로 정한 연단 위치(없으면 싸움 원점). */
+    private Pos podium;
     private final PhaseManager phaseManager;
     private float sittingDamageReceived;
     private final Node[] nodes = new Node[24];
@@ -84,6 +87,11 @@ public class EnderDragon extends Mob implements Enemy {
     public void setDragonFight(EndDragonFight f) { dragonFight = f; }
 
     public Pos getFightOrigin() { return fightOrigin; }
+
+    /** Paper getPodium(): podium 이 없으면 EndPodiumFeature.getLocation(싸움 원점)(= 원점). */
+    public Pos getPodium() { return podium == null ? fightOrigin : podium; }
+
+    public void setPodium(Pos p) { podium = p; }
 
     public void setFightOrigin(Pos p) { fightOrigin = p; }
 
@@ -252,7 +260,11 @@ public class EnderDragon extends Mob implements Enemy {
     private void checkCrystals() {
         if (nearestCrystal != null) {
             if (nearestCrystal.isRemoved()) nearestCrystal = null;
-            else if (tickCount % 10 == 0 && health() < maxHealth()) setHealth(health() + 1.0F);
+            else if (tickCount % 10 == 0 && health() < maxHealth()) {
+                // Paper: 늘 EntityRegainHealthEvent(ENDER_CRYSTAL), 취소 아니면 지금 체력 + 정한 양
+                double a = level.gameEvents().regainHealth(this, 1.0, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.ENDER_CRYSTAL, false);
+                if (!Double.isNaN(a)) setHealth(health() + (float) a);
+            }
         }
         if (random.nextInt(10) == 0) {
             EndCrystal best = null;
@@ -556,7 +568,7 @@ public class EnderDragon extends Mob implements Enemy {
 
     @Override
     public void kill() {
-        remove(RemovalReason.KILLED);
+        remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DIE);
         if (dragonFight != null) {
             dragonFight.updateDragon(this);
@@ -576,13 +588,13 @@ public class EnderDragon extends Mob implements Enemy {
         }
         boolean loot = level.gameRule("doMobLoot");
         int xp = experienceTotal();
-        if (dragonDeathTime > 150 && dragonDeathTime % 5 == 0 && loot) ExperienceOrb.award(level, x(), y(), z(), Mth.floor(xp * 0.08F));
+        if (dragonDeathTime > 150 && dragonDeathTime % 5 == 0 && loot) ExperienceOrb.award(level, x(), y(), z(), Mth.floor(xp * 0.08F), ExperienceOrb.ENTITY_DEATH, ExperienceOrb.uuidOf(lastHurtByPlayer), uuid());
         if (dragonDeathTime == 1 && !isSilent()) level.globalLevelEvent(1028, blockPosition(), 0);
         move(MOVER_SELF, 0.0, 0.1F, 0.0);
         if (dragonDeathTime == 200) {
-            if (loot) ExperienceOrb.award(level, x(), y(), z(), Mth.floor(xp * 0.2F));
+            if (loot) ExperienceOrb.award(level, x(), y(), z(), Mth.floor(xp * 0.2F), ExperienceOrb.ENTITY_DEATH, ExperienceOrb.uuidOf(lastHurtByPlayer), uuid());
             if (dragonFight != null) dragonFight.setDragonKilled(this);
-            remove(RemovalReason.KILLED);
+            remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DIE);
         }
     }

@@ -55,7 +55,6 @@ worldgen-oracle/logs/
 # 런타임 로그(서버/오라클)
 logs/
 
-
 ### Mojang 산출물(EULA: 커밋 금지, 로컬 사본만 사용) ###
 tools/vanilla-data/*.jar
 tools/vanilla-data/libraries/
@@ -71,3 +70,4 @@ jvm.args
 
 # 서버 콘솔 명령 기록(JLine)
 .console_history
+__pycache__/

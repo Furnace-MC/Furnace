@@ -11,8 +11,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,6 +32,7 @@ import org.domi.furnace.api.plugin.PluginDescription;
 import org.domi.furnace.api.plugin.PluginManager;
 import org.domi.furnace.api.profiler.PluginProfiler;
 import org.domi.furnace.api.profiler.Timing;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,14 +53,17 @@ public final class PluginManagerImpl implements PluginManager {
     /** 불러오기·켜기에서 실패한 플러그인 이름(plugins.fail-fast 가 켜져 있으면 시작을 멈추는 근거). */
     private final List<String> failures = new CopyOnWriteArrayList<>();
 
-    public void settings(PluginSettings s) { this.settings = s; }
+    public void settings(PluginSettings s) {
+        this.settings = s;
+        host.asyncPool().useVirtualThreads(s.asyncVirtual());
+    }
 
     public PluginSettings settings() { return settings; }
 
     /** plugins.fail-fast=true 이고 실패가 있었으면 던진다 — 서버 시작이 멈춘다. */
     private void failFastCheck(String stage) {
         if (settings.failFast() && !failures.isEmpty()) {
-            throw new IllegalStateException("plugins.fail-fast: 플러그인 " + stage + " 실패 — " + failures);
+            throw new IllegalStateException(Lang.t("plugin.fail-fast", Lang.t(stage), failures));
         }
     }
 
@@ -71,6 +77,9 @@ public final class PluginManagerImpl implements PluginManager {
     /** 플러그인 폴더를 바꾼다(시험 하니스가 임시 폴더를 쓸 때 — 부트스트랩에 준 경로와 맞춘다). 불러오기 전에만 부른다. */
     public void directory(Path dir) { this.dir = dir; }
 
+    /** 플러그인 jar 폴더(Paper DedicatedServer.getPluginsFolder). */
+    public Path directory() { return dir; }
+
     // ------------------------------------------------------------------ 불러오기
 
     /** 부트스트랩부터 onLoad 까지 한 번에(서버가 부트스트랩을 따로 돌리지 않았을 때 — 시험 등). */
@@ -83,17 +92,31 @@ public final class PluginManagerImpl implements PluginManager {
         return b == null ? null : b.gameRegistries();
     }
 
+    /** 호환 어댑터가 모은 "서버에 없는 것" 표(T-233). 부트스트랩 전이거나 어댑터가 없으면 빈 목록. */
+    public List<org.domi.furnace.api.plugin.CompatGap> compatGaps() {
+        PluginBootstrapper b = boot;
+        return b == null ? List.of() : b.compatGaps();
+    }
+
     /** 플러그인 월드젠 훅 저장소(W3). 부트스트랩 전이면 null. */
     public GenerationHookStore generationHooks() {
         PluginBootstrapper b = boot;
         return b == null ? null : b.generationHooks();
     }
 
+    /** 다른 서버 소프트웨어 형식(Bukkit 등) 플러그인을 한 번이라도 올렸는가 — world.tick-when-empty=auto 가 Paper 쪽으로 간다. */
+    private volatile boolean foreignLoaded;
+
+    public boolean foreignPluginsLoaded() { return foreignLoaded; }
+
     public void loadAll(PluginBootstrapper boot) {
         this.boot = boot;
         failures.addAll(boot.failures());   // 찾기·순서·api-version·부트스트랩 단계 실패
+        boot.worldsPhase(host, true);       // 형식 어댑터가 onLoad·STARTUP 동안 월드를 감춘다(Paper 는 그때 월드가 없다) — enableAll 이 드러낸다
+        worldsPending = true;
+        enablePending = true;
         for (PluginBootstrapper.Prepared p : List.copyOf(boot.prepared())) load(p);
-        failFastCheck("불러오기");
+        failFastCheck("plugin.stage-load");
     }
 
     private Loaded load(PluginBootstrapper.Prepared c) {
@@ -109,10 +132,11 @@ public final class PluginManagerImpl implements PluginManager {
             }
             if (plugin == null) {
                 Class<?> main = Class.forName(d.main(), true, loader);
-                if (!FurnacePlugin.class.isAssignableFrom(main)) throw new IllegalArgumentException("main 클래스가 FurnacePlugin 을 상속하지 않는다: " + d.main());
+                if (!FurnacePlugin.class.isAssignableFrom(main)) throw new IllegalArgumentException("the main class does not extend FurnacePlugin: " + d.main());
                 plugin = (FurnacePlugin) main.getDeclaredConstructor().newInstance();
             }
             loader.plugin = plugin;
+            if (c.format() != null && c.bootstrap() == null) foreignLoaded = true;
         } catch (Throwable t) {
             log.error("Could not load '{}' in folder '{}'", dir.relativize(c.file()), dir.getFileName(), t);
             failures.add(d.name());
@@ -247,10 +271,104 @@ public final class PluginManagerImpl implements PluginManager {
 
     // ------------------------------------------------------------------ 켜기·끄기
 
-    /** 불러온 플러그인을 순서대로 켠다. */
+    /** loadAll 이 형식 어댑터에게 월드를 감추라고 알렸고 아직 드러내라고 알리지 않았다. */
+    private volatile boolean worldsPending;
+
+    /** loadAll 뒤 아직 시작 켜기를 시작하지 않았다(형식 어댑터의 "켜기 직전" 몫을 한 번만 부른다). */
+    private volatile boolean enablePending;
+
+    /**
+     * 불러온 플러그인을 순서대로 켠다. 형식 어댑터가 "기본 월드 전에 켠다"고 한 플러그인(Bukkit {@code load: STARTUP})을 Bukkit 처럼 먼저
+     * 순서대로 켜고, {@link org.domi.furnace.api.plugin.PluginFormat#worldsReady} 를 알린 뒤 나머지를 켠다.
+     */
     public void enableAll() {
-        for (Loaded l : plugins) enable(l);
-        failFastCheck("켜기");
+        try {
+            enableBeforeWorlds();
+        } finally {
+            enableAfterWorlds();
+        }
+    }
+
+    /**
+     * 서버 시작의 앞 절반: 월드 전에 켜는 플러그인(Bukkit {@code load: STARTUP})만 순서대로 켠다. 형식 어댑터는 아직 월드를 감추고 있다 —
+     * 그 사이 서버가 기본 월드 생성기를 고르고(T-219 {@link #defaultWorldGeneration}) 스폰 청크를 준비한 뒤 {@link #enableAfterWorlds} 를 부른다.
+     */
+    public void enableBeforeWorlds() {
+        PluginBootstrapper b = boot;
+        if (b != null && enablePending) {
+            enablePending = false;
+            b.beforePluginsEnable(host);   // 형식 어댑터의 "켜기 직전" 몫(Paper permissions.yml 먼저 읽기)
+        }
+        if (b != null) for (Loaded l : plugins) if (b.enablesBeforeWorlds(l.description())) {
+            beforeWorldsTried.add(l);
+            enable(l);
+        }
+    }
+
+    /**
+     * 월드 전에 켜려고 한 플러그인. 켜다 실패했거나 스스로 꺼진 것도 뒤 절반에서 다시 켜지 않는다 — Bukkit 은 STARTUP 플러그인을 월드 뒤 차례(POSTWORLD)에
+     * 다시 켜지 않는다(두 번 켜면 플러그인이 등록을 두 번 해 중복 오류가 난다 — Terra 바이옴 등록).
+     */
+    private final java.util.Set<Loaded> beforeWorldsTried = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
+    /** 데이터 팩 /reload 가 끝났음을 형식 어댑터에게 알린다(전역 스레드에서 부른다). */
+    public void dataPacksReloaded() {
+        PluginBootstrapper b = boot;
+        if (b != null) b.dataPacksReloaded(host);
+    }
+
+    /**
+     * 서버 시작 중 기본 월드 생성기를 고른 뒤, 처음 스폰·스폰 청크 전에 부른다(전역 스레드): 형식 어댑터가 월드를 드러내며 WorldInitEvent 를 보낸다
+     * (Paper initWorld). 한 번만 돈다. 부르지 않으면 {@link #enableAfterWorlds} 가 함께 맡는다.
+     */
+    public void initWorlds() {
+        PluginBootstrapper b = boot;
+        if (b == null || !worldsPending || worldsInitDone) return;
+        worldsInitDone = true;
+        b.worldsInit(host);
+    }
+
+    private volatile boolean worldsInitDone;
+
+    /** 서버 시작의 뒤 절반: 형식 어댑터가 월드를 드러내고(WorldInitEvent·WorldLoadEvent), 나머지 플러그인을 켠다. */
+    public void enableAfterWorlds() {
+        PluginBootstrapper b = boot;
+        boolean startup = b != null && worldsPending;
+        if (startup) {
+            worldsPending = false;
+            b.worldsPhase(host, false);
+        }
+        for (Loaded l : plugins) if (!beforeWorldsTried.contains(l)) enable(l);   // 이미 켠 것은 건너뛴다
+        if (startup) b.pluginsEnabled(host);   // 형식 어댑터의 "다 켠 뒤" 몫(Bukkit 기본 권한)
+        failFastCheck("plugin.stage-enable");
+    }
+
+    /**
+     * 기본 월드 하나의 생성기·공급자를 형식 어댑터에게 묻는다(T-219, {@link #enableBeforeWorlds} 뒤 전역 스레드). 아무 형식도 맡지 않은 몫은
+     * 그 이름의 플러그인이 없거나 다른 형식이라 서버가 알린다.
+     */
+    public org.domi.furnace.api.worldgen.DefaultWorldGeneration defaultWorldGeneration(org.domi.furnace.api.worldgen.DefaultWorldGeneration.Request r) {
+        PluginBootstrapper b = boot;
+        var a = b != null ? b.defaultWorldGeneration(host, r)
+                : new org.domi.furnace.api.worldgen.DefaultWorldGeneration(null, null, false, false);
+        String dim = r.levelKey().substring(r.levelKey().indexOf(':') + 1);
+        if (!r.generator().isEmpty() && !a.generatorClaimed()) {
+            String name = org.domi.furnace.api.worldgen.DefaultWorldGeneration.Request.pluginOf(r.generator());
+            // CraftServer#getGenerator 와 같은 줄(영어 그대로)
+            if (findByName(name) == null) log.error("Could not set generator for default world '" + r.worldName() + "': Plugin '" + name + "' does not exist");
+            else log.error(Lang.t("world.default-generator-unsupported", r.worldName(), name, dim));
+        }
+        if (!r.biomeProvider().isEmpty() && !a.providerClaimed()) {
+            String name = org.domi.furnace.api.worldgen.DefaultWorldGeneration.Request.pluginOf(r.biomeProvider());
+            if (findByName(name) == null) log.error("Could not set biome provider for default world '" + r.worldName() + "': Plugin '" + name + "' does not exist");
+            else log.error(Lang.t("world.default-provider-unsupported", r.worldName(), name));
+        }
+        return a;
+    }
+
+    private Loaded findByName(String name) {
+        for (Loaded l : plugins) if (l.description().name().replace(' ', '_').equalsIgnoreCase(name.replace(' ', '_'))) return l;
+        return null;
     }
 
     @Override
@@ -329,17 +447,17 @@ public final class PluginManagerImpl implements PluginManager {
         try {
             for (var w : host.core().worlds()) w.spawnPolicy().removeFiltersOf(p);   // 스폰 필터(A14-06)
         } catch (RuntimeException e) {
-            log.warn("{} 의 스폰 필터 정리 실패", l.description().name(), e);
+            log.warn(Lang.t("plugin.cleanup-spawn-filter-failed", l.description().name()), e);
         }
         try {
             host.lightSourcesImpl().removeAll(p);   // 가짜 광원
         } catch (RuntimeException e) {
-            log.warn("{} 의 가짜 광원 정리 실패", l.description().name(), e);
+            log.warn(Lang.t("plugin.cleanup-fake-light-failed", l.description().name()), e);
         }
         try {
             host.chunkTicketsImpl().releaseAll(p);   // 청크 티켓
         } catch (RuntimeException e) {
-            log.warn("{} 의 청크 티켓 정리 실패", l.description().name(), e);
+            log.warn(Lang.t("plugin.cleanup-chunk-tickets-failed", l.description().name()), e);
         }
         // 설명 파일의 그 노드가 아직 올라 있을 때만 지운다 — 다른 플러그인이 같은 이름을 갈아 끼웠으면 그것은 남긴다
         for (Permission perm : l.description().permissions()) host.permissionsImpl().unregister(perm);
@@ -379,7 +497,7 @@ public final class PluginManagerImpl implements PluginManager {
     @Override
     public CompletableFuture<List<String>> reload(String name) {
         if (!settings.devMode()) return PluginManager.super.reload(name);
-        if (name == null || name.isBlank()) return CompletableFuture.failedFuture(new IllegalArgumentException("플러그인 이름이 없다"));
+        if (name == null || name.isBlank()) return CompletableFuture.failedFuture(new IllegalArgumentException("no plugin name given"));
         // 전역 스레드의 다음 차례에 돈다 — 플러그인이 자기 명령 처리기 안에서 자기를 다시 읽게 해도 자기 코드가 스택에 없을 때 바뀐다
         return host.scheduler().global().submit(() -> reloadNow(name));
     }
@@ -392,7 +510,7 @@ public final class PluginManagerImpl implements PluginManager {
         HotReload.Watcher w = new HotReload.Watcher(dir, periodMillis, this::jarChanged);
         watcher = w;
         w.start();
-        log.info("[핫 리로드] plugins/*.jar 변경을 감시한다");
+        log.info(Lang.t("hotreload.watching"));
     }
 
     HotReload.Watcher watcher() { return watcher; }
@@ -409,9 +527,9 @@ public final class PluginManagerImpl implements PluginManager {
         }
         if (name == null) return;
         String n = name;
-        log.info("[핫 리로드] {} 가 바뀌었다 — {} 를 다시 읽는다", dir.relativize(jar), n);
+        log.info(Lang.t("hotreload.changed", dir.relativize(jar), n));
         reload(n).exceptionally(t -> {
-            log.error("[핫 리로드] {} 다시 읽기 실패", n, t);
+            log.error(Lang.t("hotreload.failed", n), t);
             return List.of();
         });
     }
@@ -422,17 +540,17 @@ public final class PluginManagerImpl implements PluginManager {
      * → 옛 클래스로더는 retireDelayTicks 뒤에 닫는다.
      */
     List<String> reloadNow(String name) {
-        if (!settings.devMode()) throw new IllegalStateException("핫 리로드는 개발 모드(plugins.dev-mode=true)에서만 된다");
+        if (!settings.devMode()) throw new IllegalStateException("hot reload only works in development mode (plugins.dev-mode=true)");
         PluginBootstrapper b = boot;
-        if (b == null) throw new IllegalStateException("아직 플러그인을 불러오지 않았다");
+        if (b == null) throw new IllegalStateException("plugins have not been loaded yet");
         synchronized (reloadLock) {
             long t0 = System.nanoTime();
             Loaded target = findLoaded(name);
             PluginBootstrapper.Candidate fresh = b.findOnDisk(name);
-            if (target == null && fresh == null) throw new IllegalArgumentException("그런 플러그인이 없다: " + name);
+            if (target == null && fresh == null) throw new IllegalArgumentException("no such plugin: " + name);
             if (target != null && fresh == null && Files.exists(target.file())) {
                 // 덮어쓰는 도중이거나 깨진 jar — 옛 것을 그대로 둔다
-                throw new IllegalStateException(target.file().getFileName() + " 에서 " + name + " 의 설명 파일을 읽을 수 없다 — 지금 것을 그대로 둔다");
+                throw new IllegalStateException(target.file().getFileName() + ": cannot read the descriptor of " + name + " - keeping the current one");
             }
             // 1. 다시 읽을 묶음: 대상 + 그것에 (연쇄로) 기대는 플러그인, 켠 순서대로
             List<Loaded> group = target == null ? List.of() : dependentsOf(target);
@@ -456,7 +574,7 @@ public final class PluginManagerImpl implements PluginManager {
             for (String n : names) {
                 PluginBootstrapper.Candidate c = n.equalsIgnoreCase(name) ? fresh : b.findOnDisk(n);
                 if (c == null) {
-                    log.warn("[핫 리로드] {} 의 jar 가 plugins/ 에 없다 — 내리기만 한다", n);
+                    log.warn(Lang.t("hotreload.jar-missing", n));
                     continue;
                 }
                 PluginBootstrapper.Prepared prep = b.reprepare(c);
@@ -468,7 +586,7 @@ public final class PluginManagerImpl implements PluginManager {
             }
             // 4. 옛 클래스로더 정리(늦게 — 다른 스레드에서 끝나 가는 옛 작업이 있을 수 있다)
             for (Loaded l : group) retireLater(l);
-            log.info("[핫 리로드] {} 다시 읽음 — 켜짐 {} ({} ms)", names, back, (System.nanoTime() - t0) / 1_000_000);
+            log.info(Lang.t("hotreload.reloaded", names, back, (System.nanoTime() - t0) / 1_000_000));
             return back;
         }
     }
@@ -553,7 +671,7 @@ public final class PluginManagerImpl implements PluginManager {
     @Override
     public void setLogLevel(String pluginName, Level level) {
         FurnacePlugin p = plugin(pluginName);
-        if (p == null) throw new IllegalArgumentException("그런 플러그인이 없다: " + pluginName);
+        if (p == null) throw new IllegalArgumentException("no such plugin: " + pluginName);
         p.logger().setLevel(level);
     }
 
@@ -600,7 +718,7 @@ public final class PluginManagerImpl implements PluginManager {
             this(jar, group, shadowCopy, libraries, null);
         }
 
-        /** transformer: 플러그인 형식이 준 바이트 변환기(없으면 null) — 플러그인 jar 의 클래스에만 쓴다(libraries jar 는 그대로). */
+        /** transformer: 플러그인 형식이 준 바이트 변환기(없으면 null) — 플러그인 jar 와 libraries jar 의 클래스에 쓴다. */
         PluginClassLoader(Path jar, PluginBootstrapper group, boolean shadowCopy, List<Path> libraries,
                           org.domi.furnace.api.plugin.ClassTransformer transformer) throws MalformedURLException {
             this(jar, group, shadowCopy, libraries, transformer, null);
@@ -621,27 +739,56 @@ public final class PluginManagerImpl implements PluginManager {
          */
         PluginClassLoader(Path jar, PluginBootstrapper group, boolean shadowCopy, List<Path> libraries,
                           org.domi.furnace.api.plugin.ClassTransformer transformer, ClassLoader parent, boolean hideCompat) throws MalformedURLException {
+            this(jar, group, shadowCopy, libraries, transformer, parent, hideCompat, false);
+        }
+
+        /**
+         * ownResources: true 면 리소스(getResource·getResources)를 이 jar(+ libraries jar)에서만 찾는다 — Paper PluginClassLoader 처럼 서버 jar 의
+         * 같은 이름 파일(lang/en_us.json, META-INF/MANIFEST.MF 등)이 플러그인 것을 가리거나, 플러그인에 없는 서버 파일이 보이지 않게(A15-02).
+         * 호환(Bukkit) 플러그인만 켠다. 클래스 찾기 순서는 바꾸지 않는다.
+         */
+        PluginClassLoader(Path jar, PluginBootstrapper group, boolean shadowCopy, List<Path> libraries,
+                          org.domi.furnace.api.plugin.ClassTransformer transformer, ClassLoader parent, boolean hideCompat,
+                          boolean ownResources) throws MalformedURLException {
             super(urls(jar, libraries), parent != null ? parent : PluginHost.class.getClassLoader());
+            this.ownResources = ownResources;
             this.hideCompat = hideCompat;
             this.group = group;
             this.shadow = shadowCopy ? jar : null;
             this.transformer = transformer;
             this.jarPath = jar;
             this.jarUrl = jar.toUri().toURL();
+            this.libraries = List.copyOf(libraries);
         }
 
         private final boolean hideCompat;
+        private final boolean ownResources;
         private final org.domi.furnace.api.plugin.ClassTransformer transformer;
         private final Path jarPath;
         private final URL jarUrl;
         /** 변환기가 있을 때만 연다(클래스 바이트를 직접 읽는다). close 에서 닫는다. */
         private java.util.jar.JarFile jarFile;
+        /** libraries jar(이 순서로 찾는다)와 연 것들. */
+        private final List<Path> libraries;
+        private final Map<Path, java.util.jar.JarFile> libraryJars = new HashMap<>();
         /** close 뒤에는 jar 를 다시 열지 않는다(URLClassLoader 처럼 찾기가 실패한다). */
         private boolean closed;
         private volatile boolean transformWarned;
 
+        /** libraries jar 하나(변환기가 있을 때만 연다, close 에서 닫는다). 닫혔으면 IOException. */
+        private synchronized java.util.jar.JarFile libraryJar(Path lib) throws IOException {
+            if (closed) throw new IOException("closed plugin loader: " + jarPath.getFileName());
+            java.util.jar.JarFile jf = libraryJars.get(lib);
+            if (jf == null) {
+                if (!Files.isRegularFile(lib)) return null;
+                jf = new java.util.jar.JarFile(lib.toFile(), true, java.util.zip.ZipFile.OPEN_READ, Runtime.version());
+                libraryJars.put(lib, jf);
+            }
+            return jf;
+        }
+
         private synchronized java.util.jar.JarFile jar() throws IOException {
-            if (closed) throw new IOException("닫힌 플러그인 로더: " + jarPath.getFileName());
+            if (closed) throw new IOException("closed plugin loader: " + jarPath.getFileName());
             if (jarFile == null) jarFile = new java.util.jar.JarFile(jarPath.toFile(), true, java.util.zip.ZipFile.OPEN_READ, Runtime.version());
             return jarFile;
         }
@@ -649,6 +796,8 @@ public final class PluginManagerImpl implements PluginManager {
         /**
          * 이 jar 에서 찾는다. 변환기가 있으면 플러그인 jar 의 클래스 바이트를 읽어 변환기를 거쳐 정의한다 — 코드 출처(URL·서명자)와 패키지 정의는
          * URLClassLoader 와 같게 둔다(getProtectionDomain().getCodeSource() 로 자기 jar 를 찾는 플러그인이 있다).
+         * libraries jar 의 클래스도 같은 변환기를 거친다(PR 690 검토 조건 1 — 필드 리다이렉트 거울을 라이브러리 리플렉션 도우미가 조용히 읽지 않게).
+         * 변환기가 바꿀 것이 없다고 하면(대부분) URLClassLoader 가 그대로 정의한다.
          */
         private Class<?> findOwn(String name) throws ClassNotFoundException {
             if (transformer == null) return super.findClass(name);
@@ -659,35 +808,75 @@ public final class PluginManagerImpl implements PluginManager {
             try {
                 jf = jar();
                 entry = jf.getJarEntry(path);
-                if (entry == null) return super.findClass(name);   // libraries jar 의 클래스
-                try (java.io.InputStream in = jf.getInputStream(entry)) {
-                    raw = in.readAllBytes();
-                }
+                if (entry == null) return findLibrary(name, path);
+                raw = read(jf, entry);
             } catch (IOException e) {
                 throw new ClassNotFoundException(name, e);
             }
-            byte[] bytes = raw;
+            byte[] t = transform(name, raw);
+            return define(name, t != null ? t : raw, jf, jarUrl, entry);
+        }
+
+        /** libraries jar(순서대로 — URLClassLoader 와 같은 순서)에서 찾아 변환기를 거친다. 바꿀 것이 없으면 URLClassLoader 그대로. */
+        private Class<?> findLibrary(String name, String path) throws ClassNotFoundException {
+            for (Path lib : libraries) {
+                java.util.jar.JarFile jf;
+                java.util.jar.JarEntry entry;
+                byte[] raw;
+                try {
+                    jf = libraryJar(lib);
+                    if (jf == null) continue;
+                    entry = jf.getJarEntry(path);
+                    if (entry == null) continue;
+                    raw = read(jf, entry);
+                } catch (IOException e) {
+                    throw new ClassNotFoundException(name, e);
+                }
+                byte[] t = transform(name, raw);
+                if (t == null) return super.findClass(name);
+                try {
+                    return define(name, t, jf, lib.toUri().toURL(), entry);
+                } catch (MalformedURLException e) {
+                    throw new ClassNotFoundException(name, e);
+                }
+            }
+            return super.findClass(name);
+        }
+
+        /** 다 읽어야 서명자를 알 수 있다(JarEntry.getCodeSigners). */
+        private static byte[] read(java.util.jar.JarFile jf, java.util.jar.JarEntry entry) throws IOException {
+            try (java.io.InputStream in = jf.getInputStream(entry)) {
+                return in.readAllBytes();
+            }
+        }
+
+        /** 변환기를 거친 바이트(바꿀 것이 없거나 변환기가 못 읽으면 null). 정의할 수 없는 클래스면 변환기의 거절을 그대로 던진다. */
+        private byte[] transform(String name, byte[] raw) {
             try {
-                byte[] t = transformer.transform(name, raw);
-                if (t != null) bytes = t;
+                return transformer.transform(this::classFile, name, raw);
             } catch (UnsupportedOperationException refused) {
                 throw refused;   // 이 서버에서 정의할 수 없는 클래스(ClassTransformer 계약) — 원래 바이트로 올리지 않는다
             } catch (RuntimeException e) {
                 // 변환기가 못 읽는 클래스(이상한 바이트코드)는 원래 바이트로 — 그 클래스가 변환이 필요한 이름을 쓰면 그 자리에서 실패한다
                 if (!transformWarned) {
                     transformWarned = true;
-                    log.warn("플러그인 jar {} 의 클래스 {} 를 변환하지 못해 원래 바이트로 올린다(이 jar 의 다음 실패는 DEBUG)", jarPath.getFileName(), name, e);
+                    log.warn(Lang.t("plugin.class-transform-failed", jarPath.getFileName(), name), e);
                 } else {
-                    log.debug("클래스 {} 변환 실패 — 원래 바이트로", name, e);
+                    log.debug("Transforming class {} failed - using the original bytes", name, e);
                 }
+                return null;
             }
+        }
+
+        /** URLClassLoader 와 같게: 패키지는 그 jar 의 매니페스트로, 코드 출처는 그 jar URL·서명자로. */
+        private Class<?> define(String name, byte[] bytes, java.util.jar.JarFile jf, URL from, java.util.jar.JarEntry entry) throws ClassNotFoundException {
             int dot = name.lastIndexOf('.');
             if (dot > 0) {
                 String pkg = name.substring(0, dot);
                 if (getDefinedPackage(pkg) == null) {
                     try {
                         java.util.jar.Manifest man = jf.getManifest();
-                        if (man != null) definePackage(pkg, man, jarUrl);
+                        if (man != null) definePackage(pkg, man, from);
                         else definePackage(pkg, null, null, null, null, null, null, null);
                     } catch (IllegalArgumentException race) {
                         // 다른 스레드가 먼저 정의했다
@@ -696,7 +885,27 @@ public final class PluginManagerImpl implements PluginManager {
                     }
                 }
             }
-            return defineClass(name, bytes, 0, bytes.length, new java.security.CodeSource(jarUrl, entry.getCodeSigners()));
+            return defineClass(name, bytes, 0, bytes.length, new java.security.CodeSource(from, entry.getCodeSigners()));
+        }
+
+        /**
+         * 변환기용 클래스 파일 읽기(정의하지 않는다): 이 jar·libraries jar(자기 URL 만 — 부모 서버 jar 는 보지 않는다), 없으면 다른 플러그인 jar.
+         * 필드 리다이렉트가 의존 플러그인·라이브러리 상위 클래스를 끝까지 따라간다(Paper 에서 보이는 클래스는 여기서도 보인다).
+         */
+        byte[] classFile(String internalName) {
+            byte[] b = localClassFile(internalName);
+            return b != null || group == null ? b : group.classFileInOthers(internalName, this);
+        }
+
+        /** 이 로더 자신의 URL(플러그인 jar + libraries jar)에서만. 닫혔으면 null. */
+        byte[] localClassFile(String internalName) {
+            URL u = findResource(internalName + ".class");
+            if (u == null) return null;
+            try (java.io.InputStream in = u.openStream()) {
+                return in.readAllBytes();
+            } catch (IOException e) {
+                return null;
+            }
         }
 
         @Override
@@ -706,9 +915,20 @@ public final class PluginManagerImpl implements PluginManager {
             } finally {
                 synchronized (this) {
                     closed = true;
-                    if (jarFile != null) {
-                        jarFile.close();
-                        jarFile = null;
+                    try {
+                        if (jarFile != null) {
+                            jarFile.close();
+                            jarFile = null;
+                        }
+                    } finally {
+                        for (java.util.jar.JarFile jf : libraryJars.values()) {
+                            try {
+                                jf.close();
+                            } catch (IOException ignored) {
+                                // 나머지도 닫는다
+                            }
+                        }
+                        libraryJars.clear();
                     }
                 }
             }
@@ -739,6 +959,16 @@ public final class PluginManagerImpl implements PluginManager {
                 }
             }
             return super.loadClass(name, resolve);
+        }
+
+        @Override
+        public URL getResource(String name) {
+            return ownResources ? findResource(name) : super.getResource(name);
+        }
+
+        @Override
+        public java.util.Enumeration<URL> getResources(String name) throws IOException {
+            return ownResources ? findResources(name) : super.getResources(name);
         }
 
         @Override

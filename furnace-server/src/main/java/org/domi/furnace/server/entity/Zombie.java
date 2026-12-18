@@ -1,6 +1,7 @@
 // 바닐라 Zombie: 적대 몹. 플레이어·주민을 쫓아 때리고, 아기는 빠르고 작으며, 소리·저장을 갖는다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import org.domi.furnace.server.attribute.Attribute;
 import org.domi.furnace.server.attribute.AttributeMap;
 import org.domi.furnace.server.attribute.AttributeModifier;
@@ -14,12 +15,15 @@ import org.domi.furnace.server.entity.ai.goal.ZombieAttackGoal;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Zombie")
 public class Zombie extends Monster {
     /** Zombie 엔티티 데이터: 16 아기, 17 특수 종류(int), 18 드라운드 변환 중. */
-    public static final int DATA_BABY = 16, DATA_SPECIAL_TYPE = 17, DATA_DROWNED_CONVERSION = 18;
+    public static final int DATA_BABY = EntityDataIds.Zombie_DATA_BABY_ID, DATA_SPECIAL_TYPE = EntityDataIds.Zombie_DATA_SPECIAL_TYPE_ID, DATA_DROWNED_CONVERSION = EntityDataIds.Zombie_DATA_DROWNED_CONVERSION_ID;
     private static final String BABY_MODIFIER_ID = "minecraft:baby";
 
     private boolean canBreakDoors;
+    /** Paper Zombie.shouldBurnInDay(Bukkit setShouldBurnInDay): 기본 참 — 바닐라와 같다. */
+    private boolean shouldBurnInDay = true;
 
     public Zombie(ChunkLevel level, int id) { this(EntityType.ZOMBIE, level, id); }
 
@@ -77,8 +81,14 @@ public class Zombie extends Monster {
         targetSelector.addGoal(5, new NearestAttackableTargetGoal(this, Turtle.class, 10, true, false, Turtle.BABY_ON_LAND_SELECTOR));
     }
 
-    /** 햇빛에 타는 몹인가(Zombie.isSunSensitive). 허스크는 거짓. */
-    protected boolean isSunSensitive() { return true; }
+    /** 햇빛에 타는 몹인가(Paper Zombie.isSunSensitive = shouldBurnInDay 필드). 허스크는 거짓으로 재정의(드라운드는 바닐라도 탄다). */
+    protected boolean isSunSensitive() { return shouldBurnInDay; }
+
+    /** Paper CraftZombie.shouldBurnInDay(isSunSensitive). */
+    public boolean sunSensitive() { return isSunSensitive(); }
+
+    /** Paper Zombie.setShouldBurnInDay. */
+    public void setShouldBurnInDay(boolean v) { shouldBurnInDay = v; }
 
     /** Zombie.aiStep: 낮에 하늘이 뚫린 곳이면 머리 방어구를 깎거나(0~1) 없으면 8초간 불이 붙는다. */
     @Override
@@ -128,8 +138,8 @@ public class Zombie extends Monster {
                         && org.domi.furnace.server.entity.spawn.SpawnPlacements.checkSpawnRules(type().name(), level,
                                 org.domi.furnace.server.entity.spawn.SpawnReason.REINFORCEMENT, pos, level.random())) {
                     zombie.setPos(x, y, z);
-                    if (!hasNearbyAlivePlayer(x, y, z, 7.0) && zombie.checkSpawnObstruction(level) && level.noCollision(zombie.boundingBox())) {
-                        zombie.setTarget(target);
+                    if (!hasNearbyAlivePlayer(x, y, z, 7.0) && zombie.checkSpawnObstruction(level) && level.noCollision(zombie, zombie.boundingBox())) {
+                        zombie.setTarget(target, TargetReason.REINFORCEMENT_TARGET, true);
                         zombie.finalizeSpawn(level.random(), level.getCurrentDifficultyAt(zombie.blockPosition()));
                         level.addFreshEntityWithPassengers(zombie.spawnReason("REINFORCEMENTS"));
                         var chance = attributes().get(Attribute.SPAWN_REINFORCEMENTS);
@@ -155,7 +165,7 @@ public class Zombie extends Monster {
         boolean[] found = {false};
         level.forEachPlayerIn(new AABB(x - dist, y - dist, z - dist, x + dist, y + dist, z + dist), p -> {
             double dx = p.x() - x, dy = p.y() - y, dz = p.z() - z;
-            if (p.vitals().health() > 0.0F && p.gameMode() != org.domi.furnace.server.world.GameMode.SPECTATOR && dx * dx + dy * dy + dz * dz < dist * dist) found[0] = true;
+            if (p.affectsSpawning() && p.vitals().health() > 0.0F && p.gameMode() != org.domi.furnace.server.world.GameMode.SPECTATOR && dx * dx + dy * dy + dz * dz < dist * dist) found[0] = true;
         });
         return found[0];
     }
@@ -180,19 +190,27 @@ public class Zombie extends Monster {
         int diff = level.difficulty();
         if ((diff == 2 || diff == 3) && victim instanceof Villager v) {
             if (diff != 3 && random.nextBoolean()) return ok;
-            // 바닐라: villager.convertTo(ZOMBIE_VILLAGER) 가 먼저 새 몹을 추가하고(이름·무적·고집 복사), 그다음 finalizeSpawn(CONVERSION)·데이터를 채운다
-            ZombieVillager zv = v.convertTo(new ZombieVillager(level, level.nextEntityId()), false, "INFECTION");
-            if (zv == null) return ok;
-            int[] d = v.villagerData();
-            zv.finalizeSpawnForConversion(level.random(), level.getCurrentDifficultyAt(zv.blockPosition()));
-            zv.setVillagerData(Villager.TYPES.get(d[0]), Villager.PROFESSIONS.get(d[1]), d[2]);
-            zv.setGossips(v.getGossips().store());
-            zv.setOffers(v.offers());
-            zv.setVillagerXp(v.villagerXp());
-            if (!isSilent()) level.levelEvent(null, 1026, blockPosition(), 0);
+            if (zombifyVillager(level, v, blockPosition(), isSilent()) == null) return ok;
             ok = false;
         }
         return ok;
+    }
+
+    /**
+     * 바닐라(Paper) Zombie.zombifyVillager: 주민을 좀비 주민으로 바꾼다 — convertTo 가 먼저 새 몹을 추가하고(이름·무적·고집 복사),
+     * 그다음 finalizeSpawn(CONVERSION)·데이터·소문·거래·경험치를 채운다. 못 바꾸면 null.
+     */
+    public static ZombieVillager zombifyVillager(ChunkLevel level, Villager v, org.domi.furnace.server.block.Pos pos, boolean silent) {
+        ZombieVillager zv = v.convertTo(new ZombieVillager(level, level.nextEntityId()), false, "INFECTION");
+        if (zv == null) return null;
+        int[] d = v.villagerData();
+        zv.finalizeSpawnForConversion(level.random(), level.getCurrentDifficultyAt(zv.blockPosition()));
+        zv.setVillagerData(Villager.TYPES.get(d[0]), Villager.PROFESSIONS.get(d[1]), d[2]);
+        zv.setGossips(v.getGossips().store());
+        zv.setOffers(v.offers());
+        zv.setVillagerXp(v.villagerXp());
+        if (!silent) level.levelEvent(null, 1026, pos, 0);
+        return zv;
     }
 
     public boolean canBreakDoors() { return canBreakDoors; }
@@ -218,6 +236,9 @@ public class Zombie extends Monster {
 
     protected boolean supportsBreakDoorGoal() { return true; }
 
+    /** Paper CraftZombie.supportsBreakingDoors. */
+    public boolean supportsBreakingDoors() { return supportsBreakDoorGoal(); }
+
     // ---- 물속 변환 (Zombie.tick / startUnderWaterConversion / doUnderWaterConversion)
     private int inWaterTime;
     private int conversionTime;
@@ -227,10 +248,19 @@ public class Zombie extends Monster {
 
     public boolean isUnderWaterConverting() { return (Boolean) entityData.get(DATA_DROWNED_CONVERSION); }
 
-    private void startUnderWaterConversion(int ticks) {
+    public void startUnderWaterConversion(int ticks) {
         conversionTime = ticks;
         entityData.set(DATA_DROWNED_CONVERSION, true);
     }
+
+    /** Paper Zombie.stopDrowning: 물속 변환을 멈춘다(시간 -1). */
+    public void stopDrowning() {
+        conversionTime = -1;
+        entityData.set(DATA_DROWNED_CONVERSION, false);
+    }
+
+    /** 물속 변환까지 남은 틱(Paper Zombie.conversionTime). */
+    public int conversionTime() { return conversionTime; }
 
     /** 변환 결과 몹을 만들어 돌려준다(없으면 null). 좀비 → 드라운드, 허스크 → 좀비. */
     protected Zombie createConversionTarget() { return new Drowned(level, level.nextEntityId()); }
@@ -365,7 +395,7 @@ public class Zombie extends Monster {
         }
     }
 
-    protected void randomizeReinforcementsChance() { attributes().get(Attribute.SPAWN_REINFORCEMENTS).setBaseValue(random.nextDouble() * 0.1F); }
+    public void randomizeReinforcementsChance() { attributes().get(Attribute.SPAWN_REINFORCEMENTS).setBaseValue(random.nextDouble() * 0.1F); }
 
     @Override
     public boolean isBaby() { return (Boolean) entityData.get(DATA_BABY); }
@@ -374,8 +404,19 @@ public class Zombie extends Monster {
         entityData.set(DATA_BABY, baby);
         var speed = attributes().get(Attribute.MOVEMENT_SPEED);
         speed.removeModifier(BABY_MODIFIER_ID);
-        if (baby) speed.addOrReplaceModifier(new AttributeModifier(BABY_MODIFIER_ID, 0.5, AttributeModifier.ADD_MULTIPLIED_BASE));
-        if (baby) setDimensions(0.3F, 0.975F, 0.93F);   // 크기 0.5 배, 눈높이 0.93
+        if (baby) speed.addOrReplaceTransientModifier(new AttributeModifier(BABY_MODIFIER_ID, 0.5, AttributeModifier.ADD_MULTIPLIED_BASE));
+    }
+
+    /** Zombie.onSyncedDataUpdated: 아기 칸이 바뀌면 refreshDimensions. */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_BABY) refreshDimensions();
+        super.onSyncedDataUpdated(index);
+    }
+
+    @Override
+    protected void refreshDimensions() {
+        if (isBaby()) setDimensions(0.3F, 0.975F, 0.93F);   // 크기 0.5 배, 눈높이 0.93
         else setDimensions(0.6F, 1.95F, 1.74F);
     }
 
@@ -401,6 +442,8 @@ public class Zombie extends Monster {
         tag.putBoolean("CanBreakDoors", canBreakDoors);
         tag.putInt("InWaterTime", isInWater() ? inWaterTime : -1);
         tag.putInt("DrownedConversionTime", isUnderWaterConverting() ? conversionTime : -1);
+        // Paper 는 늘 쓰지만 늘 쓰면 모든 좀비 저장 데이터가 바닐라와 달라져 금 파일 5개가 바뀐다 — 기본(참)이 아닐 때만 쓴다. 읽기는 Paper 와 같다
+        if (!shouldBurnInDay) tag.putBoolean("Paper.ShouldBurnInDay", false);
     }
 
     @Override
@@ -410,6 +453,7 @@ public class Zombie extends Monster {
         canBreakDoors = tag.getBoolean("CanBreakDoors");
         inWaterTime = tag.getIntOr0("InWaterTime");   // 바닐라 getInt: 없으면 0(구조물이 남긴 좀비 주민 NBT 등)
         if (tag.contains("DrownedConversionTime") && tag.getInt("DrownedConversionTime") > -1) startUnderWaterConversion(tag.getInt("DrownedConversionTime"));
+        if (tag.contains("Paper.ShouldBurnInDay")) shouldBurnInDay = tag.getBoolean("Paper.ShouldBurnInDay");
     }
 
     /** 충전 크리퍼 폭발에 죽으면 머리를 한 번 떨군다(바닐라 dropCustomDeathLoot). */

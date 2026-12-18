@@ -1,6 +1,7 @@
 // 바닐라 Painting: 블록 면에 걸리는 그림. 놓을 때 맞는 크기 중 가장 넓은 것들 가운데서 무작위로 정한다(placeable 태그).
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.GameVersion;
 import java.util.ArrayList;
 import java.util.List;
 import org.domi.furnace.server.block.ChunkLevel;
@@ -12,17 +13,18 @@ import org.domi.furnace.server.net.protocol.play.SetEntityData;
 import org.domi.furnace.server.net.registry.RegistrySet;
 import org.domi.furnace.server.net.registry.TagSet;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.decoration.Painting")
 public class Painting extends HangingEntity {
-    public static final int DATA_VARIANT = 8;
+    public static final int DATA_VARIANT = EntityDataIds.Painting_DATA_PAINTING_VARIANT_ID;
 
     private static final String REGISTRY = "minecraft:painting_variant";
 
     private static final class Variants {
-        static final TagSet TAGS = TagSet.load("registries/tags-1.21.1.txt");
+        static final TagSet TAGS = TagSet.load("registries/tags-" + GameVersion.RESOURCE_TAG + ".txt");
         static final java.util.Map<String, int[]> SIZES = new java.util.HashMap<>();
 
         static {
-            try (var in = Painting.class.getClassLoader().getResourceAsStream("entities/painting_variants-1.21.1.txt")) {
+            try (var in = Painting.class.getClassLoader().getResourceAsStream("entities/painting_variants-" + GameVersion.RESOURCE_TAG + ".txt")) {
                 for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
                     String[] p = line.trim().split(" ");
                     if (p.length == 3) SIZES.put("minecraft:" + p[0], new int[] {Integer.parseInt(p[1]), Integer.parseInt(p[2])});
@@ -33,7 +35,10 @@ public class Painting extends HangingEntity {
         }
     }
 
-    private String variant = "minecraft:kebab";
+    /** 바닐라 처음 값 registry.getAny(): 데이터 팩 레지스트리는 키 이름순으로 등록되므로 첫 항목(1.21.1 은 alban). */
+    private String variant = defaultVariant();
+
+    static String defaultVariant() { return RegistrySet.current().entries(REGISTRY).get(0); }
 
     public Painting(ChunkLevel level, int id) {
         super(EntityType.PAINTING, level, id);
@@ -48,16 +53,42 @@ public class Painting extends HangingEntity {
     @Override
     protected void defineSynchedData() {
         super.defineSynchedData();
-        entityData.define(DATA_VARIANT, SetEntityData.SERIALIZER_PAINTING_VARIANT, RegistrySet.current().indexOf(REGISTRY, "minecraft:kebab"));
+        entityData.define(DATA_VARIANT, SetEntityData.SERIALIZER_PAINTING_VARIANT, 0);   // defaultVariant()
     }
 
     public void setVariant(String name) {
         variant = name;
         entityData.set(DATA_VARIANT, RegistrySet.current().indexOf(REGISTRY, name));
-        if (blockPos != null) recalculate();
+        if (blockPos != null) recalculate();   // 값이 같아 훅이 안 불려도(생성자) 맞춘다 — 같은 위치로 두 번 맞춰도 결과는 같다
+    }
+
+    /** Painting.onSyncedDataUpdated: 변형 칸이 바뀌면 recalculateBoundingBox. 칸에 바로 쓴 번호(플러그인)도 이름을 따라가게 한다. */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_VARIANT) {
+            List<String> names = RegistrySet.current().entries(REGISTRY);
+            int i = (Integer) entityData.get(DATA_VARIANT);
+            if (i >= 0 && i < names.size()) variant = names.get(i);
+            recalculate();
+        }
+        super.onSyncedDataUpdated(index);
     }
 
     public String variant() { return variant; }
+
+    /** Paper CraftPainting.setArt: 종류를 바꾸고 방향을 다시 맞춘 뒤, force 가 아닌데 못 붙으면 되돌려 false. */
+    public boolean setVariantByApi(String name, boolean force) {
+        String old = variant;
+        setVariant(name);
+        setDirection(direction);
+        if (!force && !survives()) {
+            setVariant(old);
+            setDirection(direction);
+            return false;
+        }
+        level.refreshViews(this, null, true);
+        return true;
+    }
 
     private int[] size() { return sizeOf(variant); }
 
@@ -73,6 +104,20 @@ public class Painting extends HangingEntity {
             }
         }
         return Variants.SIZES.getOrDefault(v, new int[] {1, 1});
+    }
+
+    /** 변종 정의(API 꼴). 데이터 팩·플러그인 정의가 있으면 그것, 정의 없는 바닐라 항목은 바닐라 표(asset_id 는 항목 id 와 같다). 없는 id 면 null. */
+    public static org.domi.furnace.api.registry.PaintingVariant definition(String id) {
+        if (!known(id)) return null;
+        var dyn = org.domi.furnace.server.data.DynamicRegistries.current();
+        var def = dyn == null ? null : dyn.definition(REGISTRY, id);
+        if (def != null) {
+            String asset = def.get("asset_id").getAsString();
+            return new org.domi.furnace.api.registry.PaintingVariant(def.get("width").getAsInt(), def.get("height").getAsInt(),
+                    asset.indexOf(':') < 0 ? "minecraft:" + asset : asset);
+        }
+        int[] size = Variants.SIZES.get(id);
+        return size == null ? null : new org.domi.furnace.api.registry.PaintingVariant(size[0], size[1], id);
     }
 
     /** 레지스트리에 있는 변종인가. */

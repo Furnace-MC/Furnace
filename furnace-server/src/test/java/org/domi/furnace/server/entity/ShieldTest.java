@@ -1,6 +1,7 @@
 // 방패 막기: 정면/후면, 5틱 지연, 피해 0, 내구도 규칙, 도끼 무력화, bypasses_shield, 크리에이티브, 몹 막기.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -18,7 +19,7 @@ class ShieldTest {
     @BeforeAll
     static void install() {
         ItemContext.install(new org.domi.furnace.server.data.TagRegistries(
-                org.domi.furnace.server.net.registry.RegistrySet.load("registries/1.21.1.txt")));
+                org.domi.furnace.server.net.registry.RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     private static final PlayerVitals.Surroundings DRY = new PlayerVitals.Surroundings(true, false, false, false, null, false, -64);
@@ -63,7 +64,8 @@ class ShieldTest {
         float hp = p.vitals().health();
         assertFalse(p.hurtByMob(MOB, 5.0F, zombie(level, 0.5)), "정면은 막힌다");
         assertEquals(hp, p.vitals().health());
-        assertTrue(p.hurtByMob(MOB, 5.0F, zombie(level, 14.5)), "뒤에서는 맞는다");
+        // Paper 순서: 막힌 피해도 lastHurt 는 이벤트 전 값(5)이라, 같은 세기는 쿨다운에 막힌다 → 더 센 6 으로 뒤에서 때린다
+        assertTrue(p.hurtByMob(MOB, 6.0F, zombie(level, 14.5)), "뒤에서는 맞는다");
         assertTrue(p.vitals().health() < hp);
     }
 

@@ -1,6 +1,7 @@
 // 바닐라 PitcherCropBlock: 나이 0~4 낭상엽 작물. 3 이상이면 두 칸이 된다. 경작지 위, 밝아야 산다.
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
 import org.domi.furnace.server.block.BlockLevel;
@@ -10,6 +11,7 @@ import org.domi.furnace.server.block.Prop;
 import org.domi.furnace.server.block.RandomSource;
 import org.domi.furnace.server.entity.ItemStack;
 
+@VanillaPort("net.minecraft.world.level.block.PitcherCropBlock")
 public class PitcherCropBlock extends DoublePlantBlock implements BonemealableBlock {
 
     private static final Prop AGE = B.prop("age");
@@ -33,7 +35,7 @@ public class PitcherCropBlock extends DoublePlantBlock implements BonemealableBl
     }
 
     @Override
-    protected boolean mayPlaceOn(int state, BlockLevel level, Pos pos) { return B.is(state, FARMLAND); }
+    public boolean mayPlaceOn(int state, BlockLevel level, Pos pos) { return B.is(state, FARMLAND); }
 
     /** entityInside: 파괴수가 지나가고 mobGriefing 이면 부순다(떨굼, 부순 엔티티 = 파괴수). */
     @Override
@@ -53,7 +55,7 @@ public class PitcherCropBlock extends DoublePlantBlock implements BonemealableBl
     @Override
     public void randomTick(int state, BlockLevel level, Pos pos, RandomSource random) {
         float speed = CropBlock.getGrowthSpeed(block, level, pos);
-        if (random.nextInt((int) (25.0F / speed) + 1) == 0) grow(level, state, pos, 1);
+        if (random.nextFloat() < (100 / (100.0F * (Math.floor(25.0F / speed) + 1)))) grow(level, state, pos, 1);
     }
 
     private void grow(BlockLevel level, int state, Pos pos, int n) {

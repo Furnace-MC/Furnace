@@ -15,6 +15,7 @@ import org.domi.furnace.server.world.poi.PoiManager;
 import org.domi.furnace.server.world.poi.PoiRecord;
 import org.domi.furnace.server.world.poi.PoiTypes;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.raid.Raids")
 public final class Raids {
     private final ChunkLevel level;
     private final Map<Integer, Raid> raids = new LinkedHashMap<>();
@@ -157,7 +158,7 @@ public final class Raids {
                 if (raid == null || raid.raidOmenLevel() < raid.maxRaidOmenLevel()) {
                     p.vitals().addEffect(new MobEffectInstance(MobEffect.RAID_OMEN, 600, bad.amplifier()));
                     p.setRaidOmenPosition(pos);
-                    p.vitals().removeEffect(MobEffect.BAD_OMEN);
+                    p.vitals().removeEffect(MobEffect.BAD_OMEN, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.EXPIRATION);   // 바닐라는 applyEffectTick 이 false 를 돌려 끝난 효과로 지운다
                 }
             }
         }

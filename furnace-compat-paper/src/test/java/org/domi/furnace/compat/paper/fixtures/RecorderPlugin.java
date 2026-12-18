@@ -20,6 +20,8 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerKickEvent;
 import org.bukkit.event.player.PlayerLevelChangeEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
+import com.destroystokyo.paper.event.player.PlayerJumpEvent;
+import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -32,6 +34,7 @@ import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.LootGenerateEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -71,6 +74,11 @@ public final class RecorderPlugin extends JavaPlugin implements Listener {
 
     @EventHandler public void on(PlayerJoinEvent e) { rec(e); }
 
+    @EventHandler public void on(io.papermc.paper.event.world.WorldGameRuleChangeEvent e) { rec(e); }
+    @EventHandler public void on(io.papermc.paper.event.world.border.WorldBorderCenterChangeEvent e) { rec(e); }
+    @EventHandler public void on(io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent e) { rec(e); }
+    @EventHandler public void on(io.papermc.paper.event.world.border.WorldBorderBoundsChangeFinishEvent e) { rec(e); }
+
     @EventHandler public void on(org.bukkit.event.player.PlayerInteractEvent e) { rec(e); }
 
     @EventHandler public void on(org.bukkit.event.player.PlayerItemHeldEvent e) { rec(e); }
@@ -87,12 +95,48 @@ public final class RecorderPlugin extends JavaPlugin implements Listener {
 
     @EventHandler public void on(org.bukkit.event.block.LeavesDecayEvent e) { rec(e); }
 
+    @EventHandler public void on(io.papermc.paper.event.block.BlockLockCheckEvent e) { rec(e); }
+
     @EventHandler public void on(org.bukkit.event.inventory.FurnaceBurnEvent e) { rec(e); }
 
     @EventHandler public void on(org.bukkit.event.block.BlockCookEvent e) { rec(e); }
 
-    /** 서버가 아직 알리지 않는 이벤트 — 같은 리스너의 다른 처리기 등록을 막지 않아야 한다(경고만). */
     @EventHandler public void on(org.bukkit.event.block.BlockPlaceEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.block.BlockGrowEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.block.BlockFadeEvent e) { rec(e); }
+    @EventHandler public void on(com.destroystokyo.paper.event.block.BlockDestroyEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.block.BlockExplodeEvent e) { rec(e); }
+
+    // 보호 이벤트(T-040a)
+    @EventHandler public void on(org.bukkit.event.entity.EntityExplodeEvent e) { rec(e); }
+
+    // 명령 트리·자동완성
+    @EventHandler public void on(org.bukkit.event.player.PlayerCommandSendEvent e) { rec(e); }
+
+    @EventHandler public void on(com.destroystokyo.paper.event.server.AsyncTabCompleteEvent e) { rec(e); }
+    @EventHandler public void on(com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent<?> e) { rec(e); }
+    @EventHandler public void on(com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.block.BlockPistonExtendEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.block.BlockPistonRetractEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.block.BlockFormEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.block.BlockSpreadEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.entity.ProjectileHitEvent e) { rec(e); }
+
+    /** EntityBreakDoorEvent 도 여기로 온다(Bukkit 에서 같은 HandlerList, T-040b). */
+    @EventHandler public void on(org.bukkit.event.entity.EntityChangeBlockEvent e) { rec(e); }
+
+    /** ItemSpawnEvent·CreatureSpawnEvent 도 여기로 온다(Bukkit 에서 같은 HandlerList). */
+    @EventHandler public void on(org.bukkit.event.entity.EntitySpawnEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.player.PlayerDropItemEvent e) { rec(e); }
 
     @EventHandler public void on(org.bukkit.event.inventory.InventoryClickEvent e) { rec(e); }
 
@@ -101,6 +145,25 @@ public final class RecorderPlugin extends JavaPlugin implements Listener {
     @EventHandler public void on(org.bukkit.event.inventory.InventoryOpenEvent e) { rec(e); }
 
     @EventHandler public void on(org.bukkit.event.inventory.InventoryCloseEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.inventory.TradeSelectEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.inventory.PrepareItemCraftEvent e) { rec(e); }
+
+    /** PrepareAnvilEvent 는 PrepareInventoryResultEvent 의 처리기 목록으로 간다(Paper 와 같다). */
+    @EventHandler public void on(org.bukkit.event.inventory.PrepareAnvilEvent e) { rec(e); }
+
+    @EventHandler public void on(com.destroystokyo.paper.event.block.AnvilDamagedEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.enchantment.PrepareItemEnchantEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.enchantment.EnchantItemEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.inventory.BrewEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.inventory.BrewingStandFuelEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.inventory.InventoryMoveItemEvent e) { rec(e); }
 
     /** PlayerDeathEvent 도 여기로 온다(Bukkit 에서 같은 HandlerList). */
     @EventHandler public void on(org.bukkit.event.entity.EntityDeathEvent e) { rec(e); }
@@ -114,12 +177,29 @@ public final class RecorderPlugin extends JavaPlugin implements Listener {
     @EventHandler public void on(AsyncPlayerChatEvent e) { rec(e); }
 
     @EventHandler public void on(PlayerMoveEvent e) { rec(e); }
+    @EventHandler public void on(PlayerJumpEvent e) { rec(e); }
+    @EventHandler public void on(PlayerVelocityEvent e) { rec(e); }
 
     @EventHandler public void on(PlayerTeleportEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.EntityTeleportEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.EntityPortalExitEvent e) { rec(e); }
+    @EventHandler public void on(io.papermc.paper.event.entity.EntityToggleSitEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.EntityPotionEffectEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.EntityRemoveEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.EntityPoseChangeEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.EntityRegainHealthEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.ExplosionPrimeEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.CreeperPowerEvent e) { rec(e); }
+    @EventHandler public void on(com.destroystokyo.paper.event.entity.CreeperIgniteEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.PigZombieAngerEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.entity.EntityTargetEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.player.PlayerResourcePackStatusEvent e) { rec(e); }
 
     @EventHandler public void on(PlayerRespawnEvent e) { rec(e); }
 
     @EventHandler public void on(PlayerChangedWorldEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.player.PlayerShowEntityEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.player.PlayerHideEntityEvent e) { rec(e); }
 
     @EventHandler public void on(PlayerGameModeChangeEvent e) { rec(e); }
 
@@ -132,8 +212,26 @@ public final class RecorderPlugin extends JavaPlugin implements Listener {
     @EventHandler public void on(PlayerCommandPreprocessEvent e) { rec(e); }
 
     @EventHandler public void on(PlayerLevelChangeEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.player.PlayerSpawnChangeEvent e) { rec(e); }
+    @EventHandler public void on(com.destroystokyo.paper.event.player.PlayerSetSpawnEvent e) { rec(e); }
 
     @EventHandler public void on(PlayerExpChangeEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.player.PlayerExpCooldownChangeEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.player.PlayerItemMendEvent e) { rec(e); }
+    @EventHandler public void on(com.destroystokyo.paper.event.player.PlayerStartSpectatingEntityEvent e) { rec(e); }
+    @EventHandler public void on(com.destroystokyo.paper.event.player.PlayerStopSpectatingEntityEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.player.PlayerBedEnterEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.player.PlayerAdvancementDoneEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.player.PlayerFishEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.world.PortalCreateEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.weather.WeatherChangeEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.weather.ThunderChangeEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.world.TimeSkipEvent e) { rec(e); }
+    @EventHandler public void on(org.bukkit.event.weather.LightningStrikeEvent e) { rec(e); }
 
     @EventHandler public void on(BlockBreakEvent e) { rec(e); }
 
@@ -153,6 +251,10 @@ public final class RecorderPlugin extends JavaPlugin implements Listener {
 
     @EventHandler public void on(ServerLoadEvent e) { rec(e); }
 
+    @EventHandler public void on(org.bukkit.event.server.MapInitializeEvent e) { rec(e); }
+
+    @EventHandler public void on(org.bukkit.event.world.WorldInitEvent e) { rec(e); }
+
     @EventHandler public void on(WorldLoadEvent e) { rec(e); }
 
     @EventHandler public void on(WorldUnloadEvent e) { rec(e); }
@@ -160,6 +262,9 @@ public final class RecorderPlugin extends JavaPlugin implements Listener {
     @EventHandler public void on(ChunkLoadEvent e) { rec(e); }
 
     @EventHandler public void on(ChunkUnloadEvent e) { rec(e); }
+    @EventHandler public void on(LootGenerateEvent e) { rec(e); }
+
+    @EventHandler public void on(com.destroystokyo.paper.loottable.LootableInventoryReplenishEvent e) { rec(e); }
 
     @EventHandler public void on(org.bukkit.event.player.PlayerInteractEntityEvent e) { rec(e); }
 }

@@ -1,5 +1,8 @@
 package org.bukkit.plugin;
 
+import org.bukkit.generator.BiomeProvider;
+import org.bukkit.generator.ChunkGenerator;
+import org.jetbrains.annotations.NotNull;
 import java.io.File;
 import java.io.InputStream;
 import java.util.logging.Logger;
@@ -8,11 +11,18 @@ import org.bukkit.command.TabExecutor;
 import org.bukkit.configuration.file.FileConfiguration;
 
 /** Bukkit 플러그인. 본체는 명령의 기본 실행기·완성기이기도 하다({@link TabExecutor}) — {@code JavaPlugin#getCommand} 의 기본 실행기. */
-public interface Plugin extends TabExecutor {
+public interface Plugin extends TabExecutor, io.papermc.paper.plugin.lifecycle.event.LifecycleEventOwner {
 
     File getDataFolder();
 
     PluginDescriptionFile getDescription();
+
+    /** Paper: 플러그인 설명(plugin.yml 플러그인은 PluginDescriptionFile 그대로). */
+    @Override
+    io.papermc.paper.plugin.configuration.PluginMeta getPluginMeta();
+
+    /** Paper: 이 플러그인의 수명주기 처리기 등록 창구(onEnable 이 끝나기 전까지만 걸 수 있다). */
+    io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<Plugin> getLifecycleManager();
 
     FileConfiguration getConfig();
 
@@ -40,4 +50,25 @@ public interface Plugin extends TabExecutor {
     Logger getLogger();
 
     String getName();
+
+    /** 서버 설정이 이 플러그인을 월드 생성기로 고를 때(bukkit.yml·WorldCreator#generator(String)) 줄 생성기. 기본 없음. */
+    default org.bukkit.generator.ChunkGenerator getDefaultWorldGenerator(String worldName, String id) { return null; }
+
+    /** 그 바이옴 공급자판. 기본 없음. */
+    default org.bukkit.generator.BiomeProvider getDefaultBiomeProvider(String worldName, String id) { return null; }
+
+    // Paper start - add getDataPath()
+    /**
+     * Returns the path that the plugin data files are located in.
+     * The folder may not yet exist.
+     *
+     * @see #getDataFolder()
+     * @return The folder
+     */
+    default @NotNull java.nio.file.Path getDataPath() {
+        return getDataFolder().toPath();
+    }
+
+
+
 }

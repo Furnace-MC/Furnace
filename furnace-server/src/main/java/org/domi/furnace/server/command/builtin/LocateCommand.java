@@ -19,9 +19,12 @@ import org.domi.furnace.server.command.brigadier.DynamicCommandExceptionType;
 import org.domi.furnace.server.world.gen.NoiseWorldSource;
 import org.domi.furnace.server.world.gen.structure.StructureLocator;
 import org.domi.furnace.server.world.gen.structure.StructureRegistry;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.server.commands.LocateCommand")
 public final class LocateCommand {
     private LocateCommand() { }
 
@@ -82,7 +85,7 @@ public final class LocateCommand {
             try {
                 return gen.structureLocator().findNearest(ids, ox, oy, oz, MAX_STRUCTURE_SEARCH_RADIUS);
             } catch (RuntimeException e) {
-                LOG.warn("구조물 찾기 실패", e);
+                LOG.warn(Lang.t("locate.failed"), e);
                 return null;
             }
         }, WORKER);
@@ -134,35 +137,15 @@ public final class LocateCommand {
         var pred = biomePredicate(arg, arg.tag() ? tagMembers(source, BIOME_REGISTRY, arg.id().toString()) : null);
         var world = source.level();
         int ox = (int) Math.floor(source.x()), oy = (int) Math.floor(source.y()), oz = (int) Math.floor(source.z());
-        int minY = world.dimensionType().minY(), maxY = minY + world.dimensionType().height();
-        var ws = world.worldSource();
-        if (ws instanceof org.domi.furnace.server.world.gen.AnvilWorldSource a) ws = a.base();
         long t0 = System.nanoTime();
         var timedOut = new java.util.concurrent.atomic.AtomicBoolean();
         var cancel = canceller(source, timedOut);
-        java.util.concurrent.CompletableFuture<String[]> found;
-        if (ws instanceof NoiseWorldSource gen && gen.isFlat()) {
-            // FixedBiomeSource: 그 바이옴이면 제자리(평지 생성기)
-            String bname = gen.biomeName(gen.flatBiomeId());
-            found = java.util.concurrent.CompletableFuture.completedFuture(
-                pred.test(bname) ? new String[] {bname, "" + ox, "" + oy, "" + oz} : null);
-        } else if (ws instanceof NoiseWorldSource gen) {
-            found = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-                var f = org.domi.furnace.server.world.gen.BiomeLocator.findClosestBiome3d(ox, oy, oz, MAX_BIOME_SEARCH_RADIUS,
-                    BIOME_SAMPLE_RESOLUTION_HORIZONTAL, BIOME_SAMPLE_RESOLUTION_VERTICAL, gen.possibleBiomeIds(),
-                    id -> pred.test(gen.biomeName(id)), gen::noiseBiomeIdAtQuart, minY, maxY, cancel);
-                return f == null ? null : new String[] {gen.biomeName(f.biomeId()), "" + f.x(), "" + f.y(), "" + f.z()};
-            }, WORKER);
-        } else if (ws instanceof org.domi.furnace.server.world.gen.SuperflatWorldSource flat) {
-            var dp = source.getServer() == null ? null : source.getServer().dataPacks();
-            List<String> names = dp != null && dp.loot() != null ? dp.loot().registries().entries(BIOME_REGISTRY) : List.of();
-            int bid = flat.biomeId();
-            String bname = bid >= 0 && bid < names.size() ? names.get(bid) : "";
-            found = java.util.concurrent.CompletableFuture.completedFuture(
-                pred.test(bname) ? new String[] {bname, "" + ox, "" + oy, "" + oz} : null);
-        } else {
-            throw ERROR_BIOME_NOT_FOUND.create(arg.printable());
-        }
+        var dataPacks = source.getServer() == null ? null : source.getServer().dataPacks();
+        java.util.concurrent.CompletableFuture<String[]> found = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            var f = org.domi.furnace.server.world.gen.WorldLocate.biome(world, dataPacks, ox, oy, oz, MAX_BIOME_SEARCH_RADIUS,
+                BIOME_SAMPLE_RESOLUTION_HORIZONTAL, BIOME_SAMPLE_RESOLUTION_VERTICAL, pred, cancel);
+            return f == null ? null : new String[] {f.biome(), "" + f.x(), "" + f.y(), "" + f.z()};
+        }, WORKER);
         found = withTimeout(found, BIOME_TIMEOUT_SECONDS, timedOut);
         return org.domi.furnace.server.command.EntityOps.result(source, org.domi.furnace.server.command.EntityOps.awaitAsync(source, found, f -> {
             if (f == null) throw ERROR_BIOME_NOT_FOUND.create(arg.printable());

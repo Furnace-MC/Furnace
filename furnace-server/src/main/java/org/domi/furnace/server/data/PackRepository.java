@@ -5,6 +5,7 @@
 //  - 플러그인 팩(Furnace): 플러그인이 데이터 팩 찾기 훅으로 알린 jar 안 폴더, id = "plugin/<namespace>/<id>", 위쪽, 월드 팩처럼 자동으로 켜짐.
 package org.domi.furnace.server.data;
 
+import org.domi.furnace.api.GameVersion;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -21,13 +22,15 @@ import java.util.zip.ZipFile;
 import org.domi.furnace.api.text.Text;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort({"net.minecraft.server.packs.repository.PackRepository", "net.minecraft.server.packs.repository.ServerPacksSource", "net.minecraft.server.packs.repository.FolderRepositorySource"})
 public final class PackRepository {
 
     private static final Logger log = LoggerFactory.getLogger("Furnace");
 
     /** 1.21.1 데이터 팩 형식(version.json pack_version.data). */
-    public static final int DATA_PACK_FORMAT = 48;
+    public static final int DATA_PACK_FORMAT = GameVersion.PACK_FORMAT_DATA;
     public static final String VANILLA = "vanilla";
 
     private final Path vanillaRoot;   // null 이면 vanilla 팩 없음(테스트)
@@ -117,6 +120,8 @@ public final class PackRepository {
 
     private Map<String, Pack> discover() {
         Map<String, Pack> out = new TreeMap<>();
+        Pack paper = paperPack();
+        if (paper != null) out.put(paper.id(), paper);
         if (vanillaRoot != null) {
             Pack v = vanillaPack();
             if (v != null) out.put(v.id(), v);
@@ -139,6 +144,50 @@ public final class PackRepository {
             }
         }
         return out;
+    }
+
+    /** Paper 내장 데이터 팩 id. */
+    public static final String PAPER = "paper";
+
+    /**
+     * Paper 내장 데이터 팩(Paper ServerPacksSource.createBuiltinPack "paper"): 늘 켜지고(required) 맨 위에 고정, 제목은 글자 그대로 "paper".
+     * 내용은 채팅 타입 paper:raw 하나 — 플러그인이 채팅 렌더러를 바꾼 채팅을 Paper 처럼 서명 채팅으로 보낼 때 쓴다(내용만, "%s").
+     */
+    private static Pack paperPack() {
+        java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+        Map<String, byte[]> files = Map.of(
+                "pack.mcmeta", """
+                        {
+                            "pack": {
+                                "description": "Built-in Paper Datapack",
+                                "pack_format": 41
+                            }
+                        }""".getBytes(utf8),
+                "data/paper/chat_type/raw.json", """
+                        {
+                            "chat": {
+                                "parameters": [
+                                    "content"
+                                ],
+                                "translation_key": "%s"
+                            },
+                            "narration": {
+                                "parameters": [
+                                    "content"
+                                ],
+                                "translation_key": "%s"
+                            }
+                        }""".getBytes(utf8));
+        Function<List<String>, PackResources> opener = overlays -> new PackResources.MemoryPack(PAPER, files);
+        try (PackResources r = opener.apply(List.of())) {
+            PackMetadata meta = PackMetadata.read(r.getRootResource("pack.mcmeta"));
+            if (meta == null) return null;
+            Pack.Compatibility compat = Pack.Compatibility.of(meta.declaredRange(PAPER, log), DATA_PACK_FORMAT);
+            return new Pack(PAPER, Text.text(PAPER), Pack.Source.BUILT_IN, meta, compat, true, Pack.Position.TOP, true, opener);
+        } catch (Exception e) {
+            log.warn("Failed to read pack {} metadata", PAPER, e);
+            return null;
+        }
     }
 
     private Pack vanillaPack() {
@@ -193,7 +242,7 @@ public final class PackRepository {
             for (String d : overlays) o.add(new PackResources.ZipPack(id, zip, prefix + d + "/"));
             return new PackResources.Composite(main, o);
         } catch (IOException e) {
-            throw new java.io.UncheckedIOException("팩 " + id + " 을(를) 열 수 없다", e);
+            throw new java.io.UncheckedIOException("pack " + id + " cannot be opened", e);
         }
     }
 

@@ -13,6 +13,7 @@ import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.entity.ai.goal.*;
 import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Evoker")
 public class Evoker extends SpellcasterIllager {
     private Sheep wololoTarget;
 
@@ -63,9 +64,9 @@ public class Evoker extends SpellcasterIllager {
 
     @Override protected String getCastingSoundEvent() { return "entity.evoker.cast_spell"; }
 
-    void setWololoTarget(Sheep s) { wololoTarget = s; }
+    public void setWololoTarget(Sheep s) { wololoTarget = s; }
 
-    Sheep getWololoTarget() { return wololoTarget; }
+    public Sheep getWololoTarget() { return wololoTarget; }
 
     private static double distSqr(Entity a, Targetable b) {
         double dx = b.x() - a.x(), dy = b.y() - a.y(), dz = b.z() - a.z();
@@ -118,7 +119,7 @@ public class Evoker extends SpellcasterIllager {
                 if (B.isFaceSturdy(belowState, level, below, Dir.UP)) {
                     if (!level.isEmptyBlock(pos)) {
                         int state = level.getBlockState(pos);
-                        double[] b = B.behavior(state).getCollisionShape(state, level, pos, null).bounds();
+                        double[] b = B.behavior(state).getCollisionShape(state, level, pos, org.domi.furnace.server.block.CollisionContext.EMPTY).bounds();
                         if (b != null) yOffset = b[4];
                     }
                     found = true;
@@ -177,13 +178,18 @@ public class Evoker extends SpellcasterIllager {
     }
 
     class EvokerWololoSpellGoal extends SpellcasterUseSpellGoal {
+        private final TargetingConditions wololoTargeting =
+                TargetingConditions.forNonCombat().range(16.0).selector(t -> t instanceof Sheep sh && sh.getColor() == DyeColor.BLUE);
+
         @Override
         public boolean canUse() {
             if (getTarget() != null) return false;
             if (isCastingSpell()) return false;
             if (tickCount < nextAttackTickCount) return false;
             if (!level.gameRule("mobGriefing")) return false;
-            List<Sheep> list = level.getEntitiesOfClass(Sheep.class, boundingBox().inflate(16.0, 4.0, 16.0), s -> s.getColor() == DyeColor.BLUE);
+            // ServerLevel.getNearbyEntities(Sheep, wololoTargeting, this, 상자): 상자 안 양을 넣은 순서대로 조건(거리 16·시야·파란 양)으로 거른다.
+            List<Sheep> list = new java.util.ArrayList<>();
+            for (Sheep s : level.getEntitiesOfClass(Sheep.class, boundingBox().inflate(16.0, 4.0, 16.0), x -> true)) if (wololoTargeting.test(Evoker.this, s)) list.add(s);
             if (list.isEmpty()) return false;
             wololoTarget = list.get(random.nextInt(list.size()));
             return true;

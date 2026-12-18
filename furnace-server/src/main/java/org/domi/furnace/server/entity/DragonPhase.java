@@ -66,7 +66,7 @@ public abstract class DragonPhase {
 
     /** EndPodiumFeature.getLocation(origin) 칸의 높이 지도 위치(MOTION_BLOCKING_NO_LEAVES). */
     static Pos podiumTop(EnderDragon d) {
-        Pos o = d.getFightOrigin();
+        Pos o = d.getPodium();
         return new Pos(o.x(), d.level().getMotionBlockingNoLeavesHeight(o.x(), o.z()), o.z());
     }
 
@@ -551,7 +551,7 @@ public abstract class DragonPhase {
         @Override
         public void end() {
             if (flame != null) {
-                flame.discard();
+                flame.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                 flame = null;
             }
         }

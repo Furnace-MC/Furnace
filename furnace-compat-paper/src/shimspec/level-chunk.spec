@@ -1,0 +1,132 @@
+# 레벨·청크·저장 영역(5번) — 손 shim 을 명세 형식으로 옮긴 것(영역 스레드, 2026-11-27). 머리는 잠금, 몸통은 src/shims/java 조각. 멤버 줄은 아직 없다
+import org.domi.furnace.compat.nms.NmsLevelFields
+class net.minecraft.world.level.BlockGetter
+class net.minecraft.world.level.ChunkPos
+class net.minecraft.world.level.GameRules
+class net.minecraft.world.level.ItemLike
+class net.minecraft.world.level.LevelTimeAccess
+  dayTime                                                  # 바닐라가 추상 — 추상 선언(Paper 몸통 getMoonPhase·getTimeOfDay 가 부른다, 손 LevelAccessor 가 구현)
+class net.minecraft.world.level.LevelHeightAccessor
+class net.minecraft.world.level.LevelSettings
+class net.minecraft.world.level.StructureManager
+class net.minecraft.world.level.biome.Biome
+class net.minecraft.world.level.biome.BiomeManager
+class net.minecraft.world.level.biome.BiomeSource
+  collectPossibleBiomes                                    # 바닐라가 추상 — 추상 선언(손 조각의 possibleBiomes 가 부른다)
+  getNoiseBiome                                            # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 바이옴 원천을 부른다)
+class net.minecraft.world.level.biome.BiomeSpecialEffects
+class net.minecraft.world.level.biome.Biomes
+class net.minecraft.world.level.border.BorderStatus
+  GROWING
+  SHRINKING
+  STATIONARY
+class net.minecraft.world.level.border.WorldBorder
+class net.minecraft.world.level.chunk.ChunkAccess
+class net.minecraft.world.level.chunk.ChunkGenerator
+  fillFromNoise                                            # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  buildSurface                                             # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  applyCarvers                                             # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  spawnOriginalMobs                                        # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  getGenDepth                                              # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  getSeaLevel                                              # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  getMinY                                                  # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  getBaseHeight                                            # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+  getBaseColumn                                            # 바닐라가 추상 — 추상 선언(Terra 생성기 바꿔 끼우기가 바뀐 생성기를 부른다)
+class net.minecraft.world.level.chunk.DataLayer
+class net.minecraft.world.level.chunk.GlobalPalette
+class net.minecraft.world.level.chunk.HashMapPalette
+class net.minecraft.world.level.chunk.LevelChunk
+class net.minecraft.world.level.chunk.LevelChunkSection
+class net.minecraft.world.level.chunk.LinearPalette
+class net.minecraft.world.level.chunk.MissingPaletteEntryException
+class net.minecraft.world.level.chunk.Palette
+class net.minecraft.world.level.chunk.PaletteResize
+class net.minecraft.world.level.chunk.PalettedContainer
+class net.minecraft.world.level.chunk.PalettedContainerRO
+class net.minecraft.world.level.chunk.SingleValuePalette
+class net.minecraft.world.level.chunk.status.ChunkDependencies
+class net.minecraft.world.level.chunk.status.ChunkStatus
+class net.minecraft.world.level.chunk.status.ChunkStep
+class net.minecraft.world.level.chunk.storage.ChunkIOErrorReporter
+class net.minecraft.world.level.chunk.storage.ChunkSerializer
+  write -> @hand read=any
+class net.minecraft.world.level.chunk.storage.RegionFile
+class net.minecraft.world.level.chunk.storage.RegionFileVersion
+class net.minecraft.world.level.entity.EntityAccess
+class net.minecraft.world.level.entity.LevelEntityGetter
+class net.minecraft.world.level.lighting.LayerLightEventListener
+class net.minecraft.world.level.lighting.LevelLightEngine
+class net.minecraft.world.level.lighting.LightEventListener
+class net.minecraft.world.level.material.EmptyFluid
+class net.minecraft.world.level.material.FlowingFluid
+class net.minecraft.world.level.material.Fluid
+class net.minecraft.world.level.material.FluidState
+class net.minecraft.world.level.material.Fluids
+class net.minecraft.world.level.material.LavaFluid
+class net.minecraft.world.level.material.MapColor
+class net.minecraft.world.level.material.WaterFluid
+class net.minecraft.world.level.saveddata.maps.MapDecorationTypes
+class net.minecraft.world.level.storage.DataVersion
+class net.minecraft.world.level.storage.LevelData
+class net.minecraft.world.level.storage.LevelResource
+class net.minecraft.world.level.storage.LevelStorageSource
+# 저장 데이터 Factory 의 자료 고침 종류(DimensionDataStorage)
+ref net.minecraft.util.datafix.DataFixTypes
+# 월드 저장 손잡이의 레벨 폴더(Paper 몸통이 경로를 푼다)
+ref net.minecraft.world.level.storage.LevelStorageSource$LevelDirectory
+  <init>
+  iconFile
+class net.minecraft.world.level.storage.PrimaryLevelData
+class net.minecraft.world.level.storage.ServerLevelData
+class net.minecraft.world.level.storage.WorldData
+class net.minecraft.world.level.storage.WritableLevelData
+class net.minecraft.world.level.LightLayer
+  SKY
+  BLOCK
+class net.minecraft.world.level.material.PushReaction
+  NORMAL
+  DESTROY
+  BLOCK
+  IGNORE
+  PUSH_ONLY
+class net.minecraft.world.level.GameType
+  SURVIVAL = (0, "survival")
+  CREATIVE = (1, "creative")
+  ADVENTURE = (2, "adventure")
+  SPECTATOR = (3, "spectator")
+class net.minecraft.world.level.EmptyBlockGetter
+  INSTANCE
+class net.minecraft.world.level.LevelAccessor
+class net.minecraft.world.level.LevelWriter
+class net.minecraft.world.level.CommonLevelAccessor
+class net.minecraft.world.level.LevelReader
+class net.minecraft.world.level.ServerLevelAccessor
+class net.minecraft.world.level.WorldGenLevel
+ref net.minecraft.util.profiling.ProfilerFiller
+ref net.minecraft.util.profiling.InactiveProfiler
+  INSTANCE
+class net.minecraft.world.level.Level
+  levelData:Lnet/minecraft/world/level/storage/WritableLevelData; => NmsLevelFields.levelData read=any
+  # Paper 표지: 월드별 pvp — 서버 월드 값(World.isPvp/setPvp)을 읽고 쓴다(설계 level-shim-roots-design 2.1)
+  pvpMode:Z => NmsLevelFields.pvpMode port write   # 서버 setPvp 는 아무 스레드라 접근자 검사가 필요 없다
+class net.minecraft.world.level.chunk.ChunkSource
+class net.minecraft.world.level.storage.loot.parameters.LootContextParam
+class net.minecraft.world.level.storage.loot.parameters.LootContextParams
+class net.minecraft.world.level.storage.loot.parameters.LootContextParamSet
+class net.minecraft.world.level.storage.loot.parameters.LootContextParamSets
+class net.minecraft.world.level.storage.loot.LootParams
+class net.minecraft.world.level.storage.loot.LootTable
+# 길 종류 캐시(ServerLevel.pathTypesByPosCache — 설계 level-shim-roots-design 1.1): 손 하위 클래스 NmsPathTypeCache 가 늘 계산(서버 길찾기와 같은 답)
+ref net.minecraft.world.level.pathfinder.PathType
+ref net.minecraft.world.level.pathfinder.PathTypeCache
+  <init>
+  getOrCompute
+  invalidate
+ref net.minecraft.world.level.pathfinder.WalkNodeEvaluator
+  <init>
+  getPathTypeFromState
+# EntityLookup#getEntitiesWithoutDragonParts 가 거른다
+ref net.minecraft.world.entity.boss.EnderDragonPart
+# 습격(ServerLevel.raids — 설계 level-shim-roots-design 1.2): 서버 습격을 비추는 손 보기. 틱·파도·저장은 서버(부르면 H7 덫)
+class net.minecraft.world.entity.raid.Raid
+class net.minecraft.world.entity.raid.Raids

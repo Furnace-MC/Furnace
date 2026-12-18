@@ -2,6 +2,7 @@
 // 저장 시 모르는 필드(다른 서버·모드·향후 기능이 쓴 값)를 그대로 되돌려 쓴다.
 package org.domi.furnace.server.world.storage;
 
+import org.domi.furnace.api.GameVersion;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,10 +14,11 @@ import org.domi.furnace.server.world.GameMode;
 import org.domi.furnace.server.world.WorldBorder;
 import org.domi.furnace.server.world.gen.carver.LegacyRandom;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.storage.PrimaryLevelData")
 public final class LevelData {
 
-    public static final int DATA_VERSION = 3955;
-    public static final String VERSION_NAME = "1.21.1";
+    public static final int DATA_VERSION = GameVersion.DATA_VERSION;
+    public static final String VERSION_NAME = GameVersion.MINECRAFT;
     /** 바닐라 ANVIL_VERSION_ID. */
     public static final int ANVIL_VERSION = 19133;
 
@@ -31,9 +33,17 @@ public final class LevelData {
     public int spawnX, spawnY, spawnZ;
     public float spawnAngle;
     public GameMode gameType;
-    public Difficulty difficulty;
-    public boolean difficultyLocked;
+    public volatile Difficulty difficulty;
+    public volatile boolean difficultyLocked;
+    /**
+     * 주 월드의 다른 차원(네더·엔드) 난이도. Paper 는 world_nether·world_the_end 의 level.dat 마다 따로 두지만 바닐라 배치에는 그 파일이 없어
+     * 주 level.dat 의 furnace:dimension_difficulty {차원: 번호} 에 둔다(바닐라·Paper 는 모르는 키라 무시).
+     */
+    public final java.util.concurrent.ConcurrentHashMap<String, Difficulty> dimensionDifficulty = new java.util.concurrent.ConcurrentHashMap<>();
+    public static final String DIMENSION_DIFFICULTY = "furnace:dimension_difficulty";
     public boolean hardcore;
+    /** 주 월드의 네더·엔드 hardcore(Paper: 그 차원 level.dat 의 hardcore). 없으면 주 월드 값. */
+    public final java.util.concurrent.ConcurrentHashMap<String, Boolean> dimensionHardcore = new java.util.concurrent.ConcurrentHashMap<>();
     public boolean allowCommands;
     public boolean initialized;
     public long gameTime;
@@ -121,7 +131,17 @@ public final class LevelData {
         d.gameType = GameMode.byId(num(data, "GameType", 0).intValue());
         d.difficulty = data.contains("Difficulty") ? Difficulty.byId(num(data, "Difficulty", 2).intValue()) : Difficulty.NORMAL;
         d.difficultyLocked = bool(data, "DifficultyLocked", false);
+        if (data.contains(DIMENSION_DIFFICULTY)) {
+            for (var e : data.getCompound(DIMENSION_DIFFICULTY).tags().entrySet()) {
+                if (e.getValue() instanceof Number n) d.dimensionDifficulty.put(e.getKey(), Difficulty.byId(n.intValue()));
+            }
+        }
         d.hardcore = bool(data, "hardcore", false);
+        if (data.contains("FurnaceDimensionHardcore")) {
+            for (var e : data.getCompound("FurnaceDimensionHardcore").tags().entrySet()) {
+                if (e.getValue() instanceof Number n) d.dimensionHardcore.put(e.getKey(), n.intValue() != 0);
+            }
+        }
         d.allowCommands = bool(data, "allowCommands", d.gameType == GameMode.CREATIVE);
         d.initialized = bool(data, "initialized", true);
         d.gameTime = num(data, "Time", 0L).longValue();
@@ -286,6 +306,16 @@ public final class LevelData {
         d.put("initialized", b(initialized));
         d.put("Difficulty", (byte) difficulty.id());
         d.put("DifficultyLocked", b(difficultyLocked));
+        if (!dimensionDifficulty.isEmpty()) {
+            NbtCompound dims = new NbtCompound();
+            new java.util.TreeMap<>(dimensionDifficulty).forEach((k, v) -> dims.put(k, (byte) v.id()));
+            d.putCompound(DIMENSION_DIFFICULTY, dims);
+        }
+        if (!dimensionHardcore.isEmpty()) {
+            NbtCompound dims = new NbtCompound();
+            new java.util.TreeMap<>(dimensionHardcore).forEach((k, v) -> dims.put(k, b(v)));
+            d.putCompound("FurnaceDimensionHardcore", dims);
+        }
         NbtCompound version = new NbtCompound();
         version.putString("Name", VERSION_NAME);
         version.putInt("Id", DATA_VERSION);

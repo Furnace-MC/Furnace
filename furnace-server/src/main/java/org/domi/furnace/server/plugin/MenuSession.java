@@ -4,6 +4,7 @@
 // 메뉴에 되돌려 쓴다 — 보는 사람마다 용기 사본이 있어도 클릭이 한 줄로 서서 같은 아이템을 둘이 꺼내는 일이 없다.
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.server.i18n.Lang;
 import java.util.List;
 import org.domi.furnace.api.menu.ClickKind;
 import org.domi.furnace.api.menu.Menu;
@@ -26,7 +27,7 @@ public final class MenuSession implements Menu.Listener {
     private final PlayerHandle player;
     private final Menu api;
     private final PluginHost host;
-    private final SimpleContainer container;
+    private final SessionContainer container;
     private AbstractContainerMenu menu;   // 연결 스레드(menuLock)에서만
     private boolean attached;
     /** Player#retitleMenu 로 이 사람 창에만 준 제목(null 이면 Menu 제목을 따른다). Paper InventoryView#setTitle 처럼 창이 닫히면 사라진다. */
@@ -41,7 +42,7 @@ public final class MenuSession implements Menu.Listener {
         this.player = player;
         this.api = api;
         this.host = host;
-        this.container = new SimpleContainer(api.size());
+        this.container = new SessionContainer(api.size());
         refresh();
     }
 
@@ -79,7 +80,47 @@ public final class MenuSession implements Menu.Listener {
         List<org.domi.furnace.api.item.ItemStack> all = api.items();
         ItemStack[] conv = new ItemStack[all.size()];
         for (int i = 0; i < conv.length; i++) conv[i] = ApiConvert.item(all.get(i), items());
-        for (int i = 0; i < conv.length; i++) container.set(i, conv[i]);
+        container.internal++;
+        try {
+            for (int i = 0; i < conv.length; i++) container.set(i, conv[i]);
+        } finally {
+            container.internal--;
+        }
+    }
+
+    /**
+     * 이 사람 창의 용기. 보관함 메뉴면 클릭·되받기 밖에서 바뀐 칸(이식 다리가 창 컨테이너를 바로 고친 것 — kinds/container.md)은 곧바로 Menu 에 되써 Bukkit 인벤토리와
+     * 다른 보는 사람에게 간다(Paper 는 NMS 컨테이너가 곧 그 인벤토리다). 모든 접근은 이 사람 menuLock 안(클릭·되받기·이식 줄 모두) — 잠금 차례는 menuLock → 보관함 잠금.
+     */
+    private final class SessionContainer extends SimpleContainer {
+        /** 클릭·되받기 중(Menu 와 맞추는 쪽이 따로 있다). */
+        int internal;
+
+        SessionContainer(int size) { super(size); }
+
+        @Override public void set(int index, ItemStack stack) {
+            super.set(index, stack);
+            pushBack(index);
+        }
+
+        @Override public ItemStack remove(int index, int amount) {
+            ItemStack r = super.remove(index, amount);
+            pushBack(index);
+            return r;
+        }
+
+        @Override public ItemStack removeNoUpdate(int index) {
+            ItemStack r = super.removeNoUpdate(index);
+            pushBack(index);
+            return r;
+        }
+
+        private void pushBack(int index) {
+            if (internal > 0 || !api.isStorage() || index < 0 || index >= size()) return;   // 보관함이 아닌 메뉴는 보는 사람마다 사본(클릭과 같은 규칙)
+            synchronized (api.storageLock()) {
+                api.set(index, ApiConvert.item(get(index), items()));
+            }
+        }
     }
 
     /** 연결 스레드에서: 서버 메뉴를 만든다. */
@@ -102,7 +143,7 @@ public final class MenuSession implements Menu.Listener {
             refresh();   // 만든 뒤 열릴 때까지 사이에 바뀐 것
             menu.broadcastChanges();
         } catch (RuntimeException e) {
-            log.warn("메뉴 새로고침 실패: {}", e.toString());
+            log.warn(Lang.t("menu.refresh-failed", e.toString()));
         }
         syncTitle();     // open_screen 을 보낸 뒤 리스너가 붙기 전에 바뀐 제목
         api.viewerOpened(player);
@@ -123,6 +164,15 @@ public final class MenuSession implements Menu.Listener {
      * 클릭이 바꾼 위쪽 칸을 메뉴에 되돌려 쓴다. 클릭 처리 중 처리기가 Menu#set 으로 바꾼 칸은 그 값이 이긴다(클릭이 그 칸을 바꾸지 않았다면).
      */
     public void runStorageClick(Runnable body) {
+        container.internal++;
+        try {
+            runStorageClick0(body);
+        } finally {
+            container.internal--;
+        }
+    }
+
+    private void runStorageClick0(Runnable body) {
         synchronized (api.storageLock()) {
             refresh();   // 다른 보는 사람·플러그인이 바꾼 것 — 이 사람 용기에 아직 오지 않았을 수 있다
             int n = container.size();
@@ -146,15 +196,20 @@ public final class MenuSession implements Menu.Listener {
         try {
             conv = ApiConvert.item(item, items());
         } catch (IllegalArgumentException e) {
-            log.warn("메뉴 칸 {} 을 보일 수 없다: {}", slot, e.getMessage());
+            log.warn(Lang.t("menu.slot-failed", slot, e.getMessage()));
             return;
         }
         var host0 = player.handle().inventoryHost();
         if (host0 == null) return;
         host0.execute(() -> {
-            synchronized (player.handle().menuLock()) {
+            try (var menuHeld = player.handle().menuLock().hold()) {
                 if (menu == null) return;
-                container.set(slot, conv);
+                container.internal++;
+                try {
+                    container.set(slot, conv);
+                } finally {
+                    container.internal--;
+                }
                 menu.broadcastChanges();
             }
         });
@@ -171,7 +226,7 @@ public final class MenuSession implements Menu.Listener {
         var host0 = player.handle().inventoryHost();
         if (host0 == null) return;
         host0.execute(() -> {
-            synchronized (player.handle().menuLock()) { syncTitle(); }
+            try (var menuHeld = player.handle().menuLock().hold()) { syncTitle(); }
         });
     }
 

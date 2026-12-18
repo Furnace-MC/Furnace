@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
@@ -15,6 +16,8 @@ import java.util.function.Function;
 import org.domi.furnace.api.item.AttributeModifiers;
 import org.domi.furnace.api.item.DyedColor;
 import org.domi.furnace.api.item.ItemComponent;
+import org.domi.furnace.api.item.ItemComponentPatch;
+import org.domi.furnace.api.item.ItemComponentPatchDecoding;
 import org.domi.furnace.api.item.ItemComponents;
 import org.domi.furnace.api.item.ItemEnchantments;
 import org.domi.furnace.api.item.ItemStack;
@@ -160,19 +163,19 @@ public final class ItemSupportImpl implements ItemSupport {
 
     private static ComponentType type(ItemComponent<?> c) {
         ComponentType t = DataComponents.byName(c.id());
-        if (t == null) throw new IllegalArgumentException("알 수 없는 컴포넌트: " + c.id());
+        if (t == null) throw new IllegalArgumentException("unknown component: " + c.id());
         return t;
     }
 
     @SuppressWarnings("unchecked")
     private static <T> Adapter<T> adapter(ItemComponent<T> c) {
         Adapter<?> a = ADAPTERS.get(c.id());
-        if (a == null) throw new IllegalArgumentException("타입 있는 값을 지원하지 않는 컴포넌트: " + c.id() + " — ItemComponent.raw 를 쓴다");
+        if (a == null) throw new IllegalArgumentException("this component has no typed value support: " + c.id() + " - use ItemComponent.raw");
         return (Adapter<T>) a;
     }
 
     private static IllegalArgumentException bad(ItemComponent<?> c, RuntimeException e) {
-        return new IllegalArgumentException(c.id() + " 값이 규칙에 맞지 않는다: " + e.getMessage(), e);
+        return new IllegalArgumentException(c.id() + " value does not satisfy the rules: " + e.getMessage(), e);
     }
 
     /** 스택에 붙은 값(정규), 없으면 아이템 기본값, 지워졌으면 null. */
@@ -192,7 +195,7 @@ public final class ItemSupportImpl implements ItemSupport {
             Object v = effective(stack, t);
             if (v == null) return null;
             if (component.isRaw()) {
-                if (t.isTransient()) throw new IllegalArgumentException(t.name() + " 는 저장하지 않는 컴포넌트라 문자열로 읽을 수 없다");
+                if (t.isTransient()) throw new IllegalArgumentException(t.name() + " is a transient component and cannot be read as a string");
                 return (T) Snbt.write(t.persistent().toNbt(v));
             }
             return adapter(component).read().apply(v);
@@ -205,7 +208,7 @@ public final class ItemSupportImpl implements ItemSupport {
     @SuppressWarnings("unchecked")
     public <T> ItemStack set(ItemStack stack, ItemComponent<T> component, T value) {
         ComponentType t = type(component);
-        if (t.isTransient()) throw new IllegalArgumentException(t.name() + " 는 저장하지 않는 컴포넌트다");
+        if (t.isTransient()) throw new IllegalArgumentException(t.name() + " is a transient component");
         Object norm;
         try {
             Object in = component.isRaw() ? Snbt.parse((String) value) : adapter(component).write().apply(value);
@@ -233,6 +236,123 @@ public final class ItemSupportImpl implements ItemSupport {
         TreeSet<String> r = new TreeSet<>(s.removedComponents());
         r.remove(id);
         return new ItemStack(s.type(), s.amount(), m, r);
+    }
+
+    // ------------------------------------------------------------------ 패치 저장 꼴(DataComponentPatch.CODEC)
+
+    @Override
+    public org.domi.furnace.api.nbt.NbtCompound encodeComponentPatch(Map<String, String> components, Set<String> removed) {
+        try {
+            Map<String, Object> raw = new LinkedHashMap<>();
+            for (var e : components.entrySet()) {
+                ComponentType t = DataComponents.require(e.getKey());
+                raw.put(t.name(), Snbt.parse(e.getValue()));
+            }
+            for (String id : removed) raw.put(DataComponents.require(id).name(), null);
+            return ApiNbt.toApi(org.domi.furnace.server.item.ComponentPatch.of(raw).toNbt());
+        } catch (CodecException | org.domi.furnace.api.nbt.SnbtParseException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public Map<String, Object> encodeComponentPatchValues(Map<String, String> components, Set<String> removed) {
+        try {
+            Map<String, Object> raw = new LinkedHashMap<>();
+            for (var e : components.entrySet()) {
+                ComponentType t = DataComponents.require(e.getKey());
+                raw.put(t.name(), Snbt.parse(e.getValue()));
+            }
+            for (String id : removed) raw.put(DataComponents.require(id).name(), null);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> tree = (Map<String, Object>) jsonTree(org.domi.furnace.server.item.ComponentPatch.of(raw).toCodecMap());
+            return tree;
+        } catch (CodecException | org.domi.furnace.api.nbt.SnbtParseException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+    }
+
+    /** 정규 값 → 플러그인 API 가 줄 수 있는 JSON 꼴 값(맵·리스트·문자열·참거짓·수, NBT 로 저장되는 부분은 API NBT). */
+    private static Object jsonTree(Object v) {
+        if (v instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (var e : m.entrySet()) out.put((String) e.getKey(), jsonTree(e.getValue()));
+            return out;
+        }
+        if (v instanceof java.util.List<?> l) {
+            java.util.List<Object> out = new java.util.ArrayList<>(l.size());
+            for (Object o : l) out.add(jsonTree(o));
+            return out;
+        }
+        if (v instanceof String || v instanceof Boolean || v instanceof Number) return v;
+        if (v instanceof NbtCompound || v instanceof org.domi.furnace.server.net.io.nbt.NbtList || v instanceof org.domi.furnace.server.net.io.nbt.NbtArray
+                || v instanceof byte[] || v instanceof int[] || v instanceof long[]) {
+            return ApiNbt.toApiValue(v);
+        }
+        throw new IllegalStateException("Unsupported component value: " + v.getClass().getName());
+    }
+
+    @Override
+    public ItemComponentPatchDecoding decodeComponentPatchPartial(org.domi.furnace.api.nbt.NbtCompound nbt) {
+        var partial = org.domi.furnace.server.item.ComponentPatch.fromCodecPartial(ApiNbt.toServer(nbt));
+        Map<String, String> set = new LinkedHashMap<>();
+        Set<String> gone = new java.util.LinkedHashSet<>();
+        for (var e : partial.patch().entries().entrySet()) {
+            if (e.getValue() == null) gone.add(e.getKey());
+            else set.put(e.getKey(), Snbt.write(DataComponents.require(e.getKey()).persistent().toNbt(e.getValue())));
+        }
+        return new ItemComponentPatchDecoding(new ItemComponentPatch(set, gone), partial.errors(), partial.failedKeys());
+    }
+
+    @Override
+    public <T> String componentSnbt(ItemComponent<T> component, T value) {
+        ComponentType t = type(component);
+        if (t.isTransient()) throw new IllegalArgumentException(t.name() + " is a transient component");
+        try {
+            Object in = component.isRaw() ? Snbt.parse((String) value) : adapter(component).write().apply(value);
+            return Snbt.write(t.persistent().toNbt(t.normalize(in)));
+        } catch (CodecException | ClassCastException e) {
+            throw bad(component, e);
+        }
+    }
+
+    @Override
+    public byte[] encodeComponentValue(String component, String snbt) {
+        io.netty.buffer.ByteBuf out = io.netty.buffer.Unpooled.buffer();
+        try {
+            ComponentType t = DataComponents.require(component);
+            t.network().write(out, t.normalize(Snbt.parse(snbt)));
+            byte[] b = new byte[out.readableBytes()];
+            out.readBytes(b);
+            return b;
+        } catch (CodecException | org.domi.furnace.api.nbt.SnbtParseException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        } finally {
+            out.release();
+        }
+    }
+
+    @Override
+    public org.domi.furnace.api.item.ItemComponentWireValue decodeComponentValue(String component, java.nio.ByteBuffer bytes) {
+        io.netty.buffer.ByteBuf in = io.netty.buffer.Unpooled.wrappedBuffer(bytes.slice());
+        try {
+            ComponentType t = DataComponents.require(component);
+            Object v = t.network().read(in);
+            Object nbt = t.isTransient() ? v : t.persistent().toNbt(v);
+            return new org.domi.furnace.api.item.ItemComponentWireValue(Snbt.write(nbt), in.readerIndex());
+        } catch (CodecException | IndexOutOfBoundsException e) {
+            throw new IllegalArgumentException(e.getMessage(), e);
+        } finally {
+            in.release();
+        }
+    }
+
+    @Override
+    public ItemStack applyComponentPatch(ItemStack stack, ItemComponentPatch patch) {
+        ItemStack out = stack;
+        for (var e : patch.set().entrySet()) out = set(out, ItemComponent.raw(e.getKey()), e.getValue());
+        for (String id : patch.removed()) out = remove(out, ItemComponent.raw(id));
+        return out;
     }
 
     // ------------------------------------------------------------------ 영속 데이터

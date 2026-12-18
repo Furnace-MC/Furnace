@@ -31,6 +31,7 @@ import org.domi.furnace.server.trade.MerchantOffer;
 import org.domi.furnace.server.trade.MerchantOffers;
 import org.domi.furnace.server.trade.VillagerTrades;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.npc.WanderingTrader")
 public final class WanderingTrader extends PathfinderMob implements Merchant, InventoryCarrier {
     /** canBeLeashed(디컴파일 y): AbstractVillager(cmf)는 못 맨다. */
     @Override
@@ -39,13 +40,15 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
 
 
     /** AgeableMob 16 아기 여부, AbstractVillager 17 불만 카운터. */
-    public static final int DATA_BABY = 16, DATA_UNHAPPY = 17;
+    public static final int DATA_BABY = EntityDataIds.AgeableMob_DATA_BABY_ID, DATA_UNHAPPY = EntityDataIds.AbstractVillager_DATA_UNHAPPY_COUNTER;
     private static final int NUMBER_OF_TRADE_OFFERS = 5;
 
     private MenuPlayer tradingPlayer;
     /** null = 아직 안 만들었다(처음 필요할 때 만든다). */
     private MerchantOffers offers;
     private int despawnDelay;
+    /** Paper WanderingTrader.canDrinkPotion/canDrinkMilk: 끄면 밤·낮 투명 물약·우유 마시기를 하지 않는다(API). */
+    public boolean canDrinkPotion = true, canDrinkMilk = true;
     /** AbstractVillager.inventory: 8칸(방랑 상인은 줍지 않지만 저장·명령으로 채울 수 있다). */
     private final MobInventory inventory = new MobInventory(8);
     private Pos wanderTarget;
@@ -83,9 +86,9 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
         goalSelector.addGoal(0, new FloatGoal(this));
         goalSelector.addGoal(0, new UseItemGoal<>(this, ItemTools.with(new ItemStack(ItemContext.id("minecraft:item", "potion"), 1),
                 "minecraft:potion_contents", Map.of("potion", "minecraft:invisibility")), "entity.wandering_trader.disappeared",
-                t -> t.level().isNight() && !t.isInvisible()));
+                t -> t.canDrinkPotion && t.level().isNight() && !t.isInvisible()));
         goalSelector.addGoal(0, new UseItemGoal<>(this, new ItemStack(ItemContext.id("minecraft:item", "milk_bucket"), 1),
-                "entity.wandering_trader.reappeared", t -> t.level().isDay() && t.isInvisible()));
+                "entity.wandering_trader.reappeared", t -> t.canDrinkMilk && t.level().isDay() && t.isInvisible()));
         goalSelector.addGoal(1, new TradeWithPlayerGoal<>(this));
         goalSelector.addGoal(1, new AvoidEntityGoal(this, Zombie.class, 8.0F, 0.5, 0.5));
         goalSelector.addGoal(1, new AvoidEntityGoal(this, Evoker.class, 12.0F, 0.5, 0.5));
@@ -142,7 +145,7 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
         offer.increaseUses();
         if (offer.shouldRewardExp()) {
             int xp = 3 + random.nextInt(4);
-            ExperienceOrb.award(level, x(), y() + 0.5, z(), xp);
+            ExperienceOrb.award(level, x(), y() + 0.5, z(), xp, ExperienceOrb.VILLAGER_TRADE, tradingPlayer == null ? null : ExperienceOrb.uuidOf(tradingPlayer.entityPlayer()), uuid());
         }
     }
 
@@ -200,35 +203,7 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
     public void tick() {
         super.tick();
         // 바닐라 maybeDespawn: 거래 중이 아니면 줄고, 0 이 되면 사라진다
-        if (despawnDelay > 0 && !isTrading() && --despawnDelay == 0) discard();
-    }
-
-    @Override
-    protected int getUseDuration(ItemStack s) {
-        String n = ItemTools.itemName(s);
-        return n.equals("minecraft:potion") || n.equals("minecraft:milk_bucket") ? 32 : super.getUseDuration(s);
-    }
-
-    /** 마시기 끝(바닐라 completeUsingItem): 물약은 효과를 받고 빈 병, 우유는 효과를 모두 지우고 양동이가 손에 남는다. */
-    @Override
-    protected void completeUsingItem() {
-        EquipmentSlot slot = getUsedItemHand() == 0 ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND;
-        ItemStack held = getItemBySlot(slot);
-        String leftover = null;
-        switch (ItemTools.itemName(held)) {
-            case "minecraft:potion" -> {
-                for (MobEffectInstance e : Consuming.potionEffects(held)) addEffect(e);
-                leftover = "glass_bottle";
-                gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.DRINK);   // PotionItem.finishUsingItem
-            }
-            case "minecraft:milk_bucket" -> {
-                removeAllEffects();
-                leftover = "bucket";
-            }
-            default -> { }
-        }
-        if (leftover != null) setItemSlot(slot, new ItemStack(ItemContext.id("minecraft:item", leftover), 1));
-        stopUsingItem();
+        if (despawnDelay > 0 && !isTrading() && --despawnDelay == 0) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
     }
 
     // ------------------------------------------------------------------ 저장

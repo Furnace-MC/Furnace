@@ -1,6 +1,7 @@
 // 운영 유지보수 옵션(furnace.properties): 빈 서버 일시정지와 주기 백업. 둘 다 기본 꺼짐(1.21.1 바닐라에 없는 동작).
 package org.domi.furnace.server.maintenance;
 
+import org.domi.furnace.server.i18n.Lang;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -13,14 +14,25 @@ import java.util.function.Consumer;
  * backupKeep: 남길 백업 수(넘으면 오래된 것부터 지운다, 0 = 지우지 않음). backupFormat: zip 또는 folder.
  * backupSkipIdle: 지난 백업 뒤 아무도 접속하지 않았으면 주기 백업을 건너뛴다. backupHoldTimeoutSeconds: 기준점을 잡는 동안 틱을
  *   붙잡는 최대 시간 — 넘으면 이번 백업을 포기한다.
+ * backupCompression: zip 안의 파일 압축. STORED = 다시 압축하지 않는다(지역 파일은 이미 압축돼 있어 CPU 가 크게 줄고 zip 은 커진다), FAST = 빠른 단계로 다시 압축.
  */
 public record MaintenanceOptions(int idlePauseSeconds, boolean idlePauseFlush,
                                  int backupIntervalMinutes, Path backupDirectory, int backupKeep, BackupFormat backupFormat,
-                                 boolean backupSkipIdle, int backupHoldTimeoutSeconds) {
+                                 boolean backupSkipIdle, int backupHoldTimeoutSeconds, BackupCompression backupCompression) {
 
     public enum BackupFormat { ZIP, FOLDER }
 
-    public static final MaintenanceOptions DEFAULT = new MaintenanceOptions(0, true, 0, Path.of("backups"), 10, BackupFormat.ZIP, true, 10);
+    /** zip 안의 파일 압축 방식(결정 D3 — 기본 STORED). */
+    public enum BackupCompression { STORED, FAST }
+
+    /** 압축 방식을 기본(STORED)으로 두는 생성자. */
+    public MaintenanceOptions(int idlePauseSeconds, boolean idlePauseFlush, int backupIntervalMinutes, Path backupDirectory, int backupKeep,
+                              BackupFormat backupFormat, boolean backupSkipIdle, int backupHoldTimeoutSeconds) {
+        this(idlePauseSeconds, idlePauseFlush, backupIntervalMinutes, backupDirectory, backupKeep, backupFormat, backupSkipIdle,
+                backupHoldTimeoutSeconds, BackupCompression.STORED);
+    }
+
+    public static final MaintenanceOptions DEFAULT = new MaintenanceOptions(0, true, 0, Path.of("backups"), 10, BackupFormat.ZIP, true, 10, BackupCompression.STORED);
 
     public boolean idlePauseEnabled() { return idlePauseSeconds > 0; }
 
@@ -42,11 +54,17 @@ public record MaintenanceOptions(int idlePauseSeconds, boolean idlePauseFlush,
         BackupFormat format = switch (fmt) {
             case "zip" -> BackupFormat.ZIP;
             case "folder" -> BackupFormat.FOLDER;
-            default -> throw new IllegalArgumentException("설정 'backup.format' 값 '" + fmt + "' 이(가) 잘못됐습니다: zip 또는 folder");
+            default -> throw new IllegalArgumentException(Lang.t("cfg.invalid-choice", "backup.format", fmt, "zip, folder"));
         };
         boolean skipIdle = bool(props, "backup.skip-if-no-players", DEFAULT.backupSkipIdle);
         int hold = integer(props, "backup.hold-timeout-seconds", DEFAULT.backupHoldTimeoutSeconds, 1, 600);
-        var o = new MaintenanceOptions(pause, flush, interval, directory, keep, format, skipIdle, hold);
+        String comp = props.getProperty("backup.compression", "stored").strip().toLowerCase(java.util.Locale.ROOT);
+        BackupCompression compression = switch (comp) {
+            case "stored" -> BackupCompression.STORED;
+            case "fast" -> BackupCompression.FAST;
+            default -> throw new IllegalArgumentException(Lang.t("cfg.invalid-choice", "backup.compression", comp, "stored, fast"));
+        };
+        var o = new MaintenanceOptions(pause, flush, interval, directory, keep, format, skipIdle, hold, compression);
         o.warnings(warn);
         return o;
     }
@@ -54,11 +72,11 @@ public record MaintenanceOptions(int idlePauseSeconds, boolean idlePauseFlush,
     /** 위험하거나 바닐라와 다른 설정이면 시작 로그에 경고한다. */
     void warnings(Consumer<String> warn) {
         if (idlePauseEnabled()) {
-            warn.accept("idle-pause.empty-seconds=" + idlePauseSeconds + ": 접속자가 없으면 게임 틱(시간·작물·강제 로드 청크·명령 블록)이 멈춘다 — 1.21.1 바닐라에는 없는 동작(1.21.2+ pause-when-empty-seconds)");
+            warn.accept(Lang.t("cfg.idle-pause", idlePauseSeconds));
         }
         if (backupEnabled()) {
-            if (backupIntervalMinutes < 5) warn.accept("backup.interval-minutes=" + backupIntervalMinutes + ": 백업이 잦다 — 기준점마다 틱이 잠깐 멈추고 월드 크기만큼 디스크를 읽는다");
-            if (backupKeep == 0) warn.accept("backup.keep=0: 오래된 백업을 지우지 않는다 — 디스크가 찰 수 있다");
+            if (backupIntervalMinutes < 5) warn.accept(Lang.t("cfg.backup-frequent", backupIntervalMinutes));
+            if (backupKeep == 0) warn.accept(Lang.t("cfg.backup-keep-all"));
         }
     }
 
@@ -69,9 +87,9 @@ public record MaintenanceOptions(int idlePauseSeconds, boolean idlePauseFlush,
         try {
             v = Integer.parseInt(raw.strip());
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("설정 '" + key + "' 가 숫자가 아님: " + raw, e);
+            throw new IllegalArgumentException(Lang.t("cfg.not-number", key, raw), e);
         }
-        if (v < min || v > max) throw new IllegalArgumentException("설정 '" + key + "' 값 " + v + " 이(가) 잘못됐습니다: " + min + "~" + max);
+        if (v < min || v > max) throw new IllegalArgumentException(Lang.t("cfg.out-of-range", key, v, min, max));
         return v;
     }
 
@@ -80,7 +98,7 @@ public record MaintenanceOptions(int idlePauseSeconds, boolean idlePauseFlush,
         if (v == null || v.isBlank()) return def;
         v = v.strip();
         if (!v.equalsIgnoreCase("true") && !v.equalsIgnoreCase("false")) {
-            throw new IllegalArgumentException("설정 '" + key + "' 값 '" + v + "' 이(가) 잘못됐습니다: true 또는 false");
+            throw new IllegalArgumentException(Lang.t("cfg.invalid-bool", key, v));
         }
         return Boolean.parseBoolean(v);
     }

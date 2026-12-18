@@ -21,13 +21,13 @@ public interface CommandRegistry {
 
     /**
      * 명령 문자열을 실행 큐에 넣는다(앞의 '/' 는 있어도 없어도 된다). 어느 스레드에서 불러도 되며 전역 스레드로 넘어가 실행된다.
-     * 돌려주는 값은 접수 여부(true)다 — 명령 결과는 실행이 끝난 뒤 정해지므로 여기서 알 수 없다.
+     * 돌려주는 값은 접수 여부(true)다. 명령 결과는 실행이 끝난 뒤 정해지므로 여기서 알 수 없다.
      */
     boolean dispatch(CommandSender sender, String commandLine);
 
     /**
      * 명령 트리의 루트에 그 이름의 명령이 있는가(바닐라·플러그인·"플러그인:이름" 모두, 대소문자 구분). 어느 스레드에서 불러도 된다.
-     * 없는 이름을 {@link #dispatch} 하면 바닐라 오류 문장만 나온다 — Bukkit.dispatchCommand 가 false 를 돌려줄지 가릴 때 쓴다.
+     * 없는 이름을 {@link #dispatch} 하면 바닐라 오류 문장만 나온다. Bukkit.dispatchCommand 가 false 를 돌려줄지 가릴 때 쓴다.
      */
     boolean hasCommand(String name);
 
@@ -43,6 +43,41 @@ public interface CommandRegistry {
     default Collection<String> register(FurnacePlugin plugin, CommandBuilder root) {
         return register(plugin, root, "", List.of());
     }
+
+    /** 루트 아래 그 이름 노드의 주인. */
+    enum RootKind { NONE, VANILLA, PLUGIN }
+
+    /** 루트에 그 이름(대소문자 구분, "플러그인:이름" 포함)의 노드가 있으면 누구 것인가. 어느 스레드에서 불러도 된다. */
+    RootKind rootKind(String name);
+
+    /** 명령 트리 루트의 자식 이름 전부(바닐라·플러그인·"플러그인:이름", 트리 순서). 어느 스레드에서 불러도 된다. */
+    Collection<String> rootNames();
+
+    /**
+     * Brigadier 의 루트 addChild 와 같은 등록(Paper Commands 등록기가 쓴다): 이름은 그대로 쓰고, 같은 이름 노드가 없으면 붙여 이 플러그인 것으로 하고,
+     * 있으면 합친다(새 노드에 실행기가 있으면 바꾸고 자식은 같은 규칙으로 합침). 같은 CommandBuilder 객체는 늘 같은 서버 노드가 되므로
+     * 리다이렉트로 이미 붙인 노드를 가리킬 수 있다. 접속자들의 명령 트리를 다시 보낸다.
+     */
+    void addRoot(FurnacePlugin plugin, CommandBuilder node);
+
+    /** 루트에서 그 이름 노드를 뺀다(바닐라 명령이어도 — Brigadier removeCommand). 없으면 false. */
+    boolean removeRoot(FurnacePlugin plugin, String name);
+
+    /**
+     * 바닐라 인자 형 하나를 reader 의 커서에서 읽는다(Paper ArgumentTypes 의 parse). 읽은 만큼 커서를 옮기고 {@link VanillaArg} 표의 값을 돌려준다.
+     * 틀린 입력은 바닐라 문구의 {@link CommandParseException}. 어느 스레드에서 불러도 된다(DIMENSION 은 서버 월드 목록을 본다).
+     */
+    Object parseVanilla(CommandBuilder.ArgType.Vanilla type, CommandBuilder.ArgReader reader);
+
+    /**
+     * 바닐라 인자 형의 자동완성(input 의 start 부터). 선택자·좌표 따위는 출처를 본다(null 이면 출처 없이 — 바닐라에서 출처가 서버 출처가 아닐 때처럼).
+     * 어느 스레드에서 불러도 된다.
+     */
+    java.util.concurrent.CompletableFuture<java.util.List<CommandBuilder.Suggestion>> suggestVanilla(CommandBuilder.ArgType.Vanilla type, CommandSourceView source,
+                                                                                                    String input, int start);
+
+    /** 바닐라 인자 형의 예시(바닐라 getExamples). */
+    java.util.Collection<String> vanillaExamples(CommandBuilder.ArgType.Vanilla type);
 
     /** 이 플러그인이 등록한 명령 하나(이름 또는 "플러그인:이름")를 빼고 접속자들의 트리를 다시 보낸다. 없으면 false. */
     boolean unregister(FurnacePlugin plugin, String name);

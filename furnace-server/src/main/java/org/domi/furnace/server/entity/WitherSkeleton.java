@@ -6,6 +6,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.effect.MobEffect;
 import org.domi.furnace.server.effect.MobEffectInstance;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.WitherSkeleton")
 public class WitherSkeleton extends AbstractSkeleton {
 
     public WitherSkeleton(ChunkLevel level, int id) {
@@ -38,8 +39,8 @@ public class WitherSkeleton extends AbstractSkeleton {
     @Override
     public boolean doHurtTarget(Targetable t) {
         if (!super.doHurtTarget(t)) return false;
-        if (t instanceof LivingEntity le) le.addEffect(new MobEffectInstance(MobEffect.WITHER, 200));
-        else if (t instanceof Player p) p.vitals().addEffect(new MobEffectInstance(MobEffect.WITHER, 200));
+        if (t instanceof LivingEntity le) le.addEffect(new MobEffectInstance(MobEffect.WITHER, 200), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
+        else if (t instanceof Player p) p.vitals().addEffect(new MobEffectInstance(MobEffect.WITHER, 200), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
         return true;
     }
 

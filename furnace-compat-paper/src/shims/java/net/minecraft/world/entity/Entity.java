@@ -1,0 +1,1642 @@
+package net.minecraft.world.entity;
+
+import java.util.UUID;
+import net.minecraft.world.level.Level;
+import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.craftbukkit.entity.CraftEntity;
+import org.domi.furnace.compat.nms.UnsupportedNmsCall;
+
+/**
+ * 엔티티 shim(Mojang 이름, H6 최소 표면): {@code CraftEntity#getHandle()} 이 돌려준다. 서버 엔티티 객체가 아니라 그 Bukkit 객체를 거쳐
+ * Furnace 엔티티 핸들(만든 시점의 스냅샷)을 읽는다 — 위치는 그 스냅샷 값이다. 같은 엔티티는 같은 shim 이다(CraftEntity 마다 하나).
+ * 바닐라처럼 equals 는 같은 엔티티인가(바닐라는 네트워크 id, 여기는 UUID)다.
+ */
+class Entity {
+
+    private static final System.Logger LOG = System.getLogger("FurnaceCompat");
+
+    /** 월드의 엔티티면 그 Bukkit 객체. {@link EntityType#create} 로 만들어 아직 월드에 없으면 null — 넣는 순간 묶인다. */
+    private volatile CraftEntity bukkit;
+    /** 아직 월드에 없는 엔티티의 상태(T-212). 월드에 넣으면 null. */
+    private volatile Detached detached;
+
+    /** Paper 필드: 월드 생성 중에 넣는 엔티티인가(이벤트를 미룬다). 넣을 때 거짓이 된다(Paper addEntity 와 같다). */
+    public boolean generation;
+    /** Paper 필드: 스폰 이유. NMS 로 만든 엔티티를 넣을 때 엔티티에 붙는다. 월드의 엔티티 shim 에서는 읽어도 null 이다(채워 두지 않는다). */
+    public org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason spawnReason;
+
+    /**
+     * 생성기 전용 생성자(T-232): 엔티티 객체는 그 종류의 바닐라 클래스로 만든다({@link org.domi.furnace.compat.nms.NmsEntityKinds}). 재료는 표지에 실려 온다 —
+     * 월드의 엔티티면 그 Bukkit 객체, {@link EntityType#create} 로 만든 아직 월드에 없는 엔티티면 종류와 레벨(바닐라 생성자처럼 자리 0,0,0·방향 0).
+     * 플러그인이 상속해 새 엔티티를 만드는 것은 지원하지 않는다(설계 등급 C, 몹 상속은 T-237 설계 뒤).
+     */
+    protected Entity(org.domi.furnace.compat.nms.ShimCtor tag) {
+        Object p = tag.payload();
+        if (p instanceof CraftEntity c) this.bukkit = c;
+        else if (p instanceof org.domi.furnace.compat.nms.NmsEntityKinds.Fresh f) this.detached = new Detached(f.type(), f.level(), this);
+        else throw new IllegalArgumentException("entity shim made without a Bukkit entity or a fresh entity: " + p);
+    }
+
+    /**
+     * CraftBukkit 이 더한 메서드: 이 엔티티의 Bukkit 객체. 아직 월드에 넣지 않은 엔티티도 Paper 처럼 그 종류의 CraftEntity 를 준다 —
+     * 월드 밖 엔티티의 상태 손잡이({@link org.domi.furnace.compat.nms.DetachedEntityHandle})를 감싸고, 쓰기는 기록해 두었다가 넣을 때 서버가 재생한다.
+     * 넣은 뒤에도 같은 객체다(넣기 전에 UUID 로 예약해 스폰 이벤트의 getEntity() 도 이 객체).
+     */
+    public CraftEntity getBukkitEntity() {
+        CraftEntity b = bukkit;
+        if (b != null) return b;
+        Detached d = detached;
+        if (d == null) {   // 방금 넣어졌다
+            b = bukkit;
+            if (b != null) return b;
+            throw notInWorld("Entity#getBukkitEntity");
+        }
+        return d.craft(this);
+    }
+
+    /** 월드에 있는 엔티티의 Furnace 핸들(월드 밖 엔티티는 이 shim 의 월드 밖 분기가 따로 답한다 — 여기 오면 UnsupportedNmsCall). */
+    private org.domi.furnace.api.entity.Entity f() {
+        CraftEntity b = bukkit;
+        if (b == null) throw notInWorld("Entity");
+        return b.furnaceHandle();
+    }
+
+    private static UnsupportedNmsCall notInWorld(String what) {
+        return new UnsupportedNmsCall(what, "the entity was made with EntityType#create and is not in a world yet - Furnace makes the server entity when"
+                + " it is added (ServerLevel#addFreshEntity)");
+    }
+
+    public UUID getUUID() {
+        Detached d = detached;
+        if (d != null) {   // 바닐라 생성자가 UUID 를 고른다 — 세션 엔티티가 같은 씨앗으로 먼저 고른 값(넣은 엔티티와 같다), setUUID·load 가 정했으면 그것
+            synchronized (d) { return d.uuid(); }
+        }
+        return f().uniqueId();
+    }
+
+    public String getStringUUID() { return getUUID().toString(); }
+
+    /** 바닐라 {@code level().getServer()} — Furnace 의 월드는 모두 이 서버의 것이다(월드에 아직 없는 엔티티도). */
+    public net.minecraft.server.MinecraftServer getServer() { return net.minecraft.server.MinecraftServer.getServer(); }
+
+    public final double getX() { Detached d = detached; return d != null ? d.x : f().location().x(); }
+
+    public final double getY() { Detached d = detached; return d != null ? d.y : f().location().y(); }
+
+    public final double getZ() { Detached d = detached; return d != null ? d.z : f().location().z(); }
+
+    public float getYRot() { Detached d = detached; return d != null ? d.yRot : f().location().yaw(); }
+
+    public float getXRot() { Detached d = detached; return d != null ? d.xRot : f().location().pitch(); }
+
+    /** 바닐라 Entity#getYHeadRot: 살아 있는 엔티티의 머리 방향(그 밖은 0). */
+    public float getYHeadRot() { return f() instanceof org.domi.furnace.api.entity.LivingEntity ? f().headYaw() : 0.0F; }
+
+    /** CraftBukkit 이 더한 메서드: Bukkit Location 의 yaw 가 되는 값(살아 있는 엔티티는 머리 방향, 그 밖은 몸 방향). */
+    public float getBukkitYaw() { return f().headYaw(); }
+
+    /** 바닐라: 위치(스냅샷 값). */
+    public net.minecraft.world.phys.Vec3 position() { return new net.minecraft.world.phys.Vec3(getX(), getY(), getZ()); }
+
+    /** 바닐라: 발 밑 칸 좌표(각 축 내림). */
+    public net.minecraft.core.BlockPos blockPosition() { return net.minecraft.core.BlockPos.containing(getX(), getY(), getZ()); }
+
+    /** 바닐라: 있는 청크 좌표. */
+    public net.minecraft.world.level.ChunkPos chunkPosition() { return new net.minecraft.world.level.ChunkPos(blockPosition()); }
+
+    /** 바닐라: 엔티티 종류(키로 같은 객체). */
+    public EntityType<?> getType() {
+        Detached d = detached;
+        return d != null ? d.type : EntityType.of(net.minecraft.resources.ResourceLocation.parse(f().type()));
+    }
+
+    /** 바닐라 CommandSource: 엔티티는 명령 출력을 받지 않는다(플레이어만 {@code ServerPlayer} 가 덮는다). */
+    public void sendSystemMessage(net.minecraft.network.chat.Component message) {}
+
+    /** 바닐라: 게임 규칙 sendCommandFeedback(서버 월드가 아니면 참). */
+    public boolean acceptsSuccess() {
+        return !(level() instanceof net.minecraft.server.level.ServerLevel sl) || sl.getGameRules().getBoolean(net.minecraft.world.level.GameRules.RULE_SENDCOMMANDFEEDBACK);
+    }
+
+    public boolean acceptsFailure() { return true; }
+
+    public boolean shouldInformAdmins() { return true; }
+
+    /** 이 엔티티가 있는 월드의 shim(아직 월드에 없으면 만들 때 준 레벨). */
+    public Level level() {
+        Detached d = detached;
+        return d != null ? d.level : ((CraftWorld) getBukkitEntity().getWorld()).getHandle();
+    }
+
+    /** 바닐라: 지워졌는가(스냅샷 시점, 이 shim 으로 {@link #discard} 했으면 참). */
+    public final boolean isRemoved() {
+        // 바닐라 생성자로 만든 월드에 없는 플레이어(FAWE 가짜 플레이어): 지워지지 않았다(Paper 는 final 이라 ServerPlayer 가 덮지 않는다)
+        if (this instanceof net.minecraft.server.level.ServerPlayer sp && sp.furnaceDetached()) return false;
+        Detached d = detached;
+        return d != null ? d.removed : discarded || !f().isValid();
+    }
+
+    /** 이 shim 의 {@link #discard} 가 엔티티를 지웠다(스냅샷은 그 뒤에도 살아 있는 값이다). */
+    private volatile boolean discarded;
+
+    private org.domi.furnace.api.world.World furnaceWorld() { return ((CraftWorld) getBukkitEntity().getWorld()).furnaceHandle(); }
+
+    /**
+     * 바닐라 {@code Entity#save}(T-212): 그 엔티티를 가진 스레드에서 서버가 저장한 NBT("id" 포함, 승객까지)를 tag 에 넣고 참. 승객·플레이어·저장하지 않는
+     * 상태·이미 사라진 엔티티는 거짓(tag 는 그대로). 스레드 규칙은 {@link org.domi.furnace.compat.nms.NmsEntities}(FAWE 작업 스레드는 주인을 기다린다).
+     * 내용은 서버가 월드에 저장하는 꼴과 같다 — Paper 가 더하는 Bukkit·Spigot·Paper 키(WorldUUID·Spigot.ticksLived·Paper.Origin 등)는 없다.
+     */
+    public boolean save(net.minecraft.nbt.CompoundTag tag) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#save");
+        if (detached != null) {   // 월드 밖: 세션 엔티티를 저장한다(지워졌거나 탈것에 탔으면 거짓 — 바닐라 save 와 같다)
+            if (detached.removed || detached.vehicleNow() != null) return false;
+            return detachedSave(tag, true);
+        }
+        var h = f();
+        if (h instanceof org.domi.furnace.api.entity.Player) return false;   // 플레이어는 저장하지 않는 종류(바닐라 getEncodeId null)
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.api.nbt.NbtCompound saved = org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, "Entity#save", () -> b.entitySaveNow(h));
+        if (saved == null) return false;
+        net.minecraft.nbt.CompoundTag t = net.minecraft.nbt.CompoundTag.fromFurnace(saved);
+        for (String k : t.getAllKeys()) tag.put(k, t.get(k));
+        return true;
+    }
+
+    /** 월드 밖 엔티티의 저장: 서버 빈 레벨 세션의 엔티티를 저장한 NBT 를 tag 에 넣는다. 저장하지 않는 종류면 거짓. */
+    private boolean detachedSave(net.minecraft.nbt.CompoundTag tag, boolean withId) {
+        org.domi.furnace.api.nbt.NbtCompound saved;
+        synchronized (detached) { saved = detached.session().save(withId); }
+        if (saved == null) return false;
+        net.minecraft.nbt.CompoundTag t = net.minecraft.nbt.CompoundTag.fromFurnace(saved);
+        for (String k : t.getAllKeys()) tag.put(k, t.get(k));
+        // 탄 승객(Passengers)은 서버 샌드박스가 거울 연결로 직접 저장한다(저장하지 않는 것은 빼고 탄 순서로)
+        return true;
+    }
+
+    /**
+     * 바닐라 {@code Entity#discard}(T-212): 지움 이유 DISCARDED 로 지운다 — Paper 도 원인 없는 discard 에는 EntityRemoveEvent 를 내지 않는다. 이미 사라졌으면
+     * 아무 일 없다. 스레드 규칙은 {@link #save} 와 같다(FAWE 는 동기 작업 = 전역 스레드의 빌림 구간에서 부른다).
+     */
+    public final void discard() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#discard");
+        Detached d = detached;
+        if (d != null) {   // 바닐라: 넣기 전에 지운 엔티티는 addFreshEntity 가 거짓
+            d.removed = true;
+            d.onRemoved(true, true);
+            return;
+        }
+        var h = f();
+        if (h instanceof org.domi.furnace.api.entity.Player) {
+            throw new org.domi.furnace.compat.nms.UnsupportedNmsCall("Entity#discard", "discarding a player entity is not supported - kick the player instead");
+        }
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, "Entity#discard", () -> {
+            b.entityDiscardNow(h);
+            return null;
+        });
+        discarded = true;
+    }
+
+    /**
+     * 바닐라 {@code Entity#saveAsPassenger}(NMS shim 5e-3 — Axiom 이 엔티티를 복사할 때 쓴다): {@link #save} 와 같되 승객이어도 저장한다("id" 와 승객까지).
+     * 플레이어·저장하지 않는 지움 이유·이미 사라진 엔티티는 거짓(tag 는 그대로). 스레드 규칙은 {@link #save} 와 같다.
+     */
+    public boolean saveAsPassenger(net.minecraft.nbt.CompoundTag tag) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#saveAsPassenger");
+        if (detached != null) return !detached.removed && detachedSave(tag, true);
+        var h = f();
+        if (h instanceof org.domi.furnace.api.entity.Player) return false;
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.api.nbt.NbtCompound saved = org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, "Entity#saveAsPassenger",
+                () -> b.entitySaveAsPassengerNow(h));
+        if (saved == null) return false;
+        net.minecraft.nbt.CompoundTag t = net.minecraft.nbt.CompoundTag.fromFurnace(saved);
+        for (String k : t.getAllKeys()) tag.put(k, t.get(k));
+        return true;
+    }
+
+    /**
+     * 바닐라 {@code Entity#remove(reason)}(NMS shim 5e-3 — Axiom 엔티티 지우기): 그 이유로 지운다(이벤트 없음 — Paper 도 원인이 없으면 EntityRemoveEvent 를
+     * 내지 않는다). 아직 월드에 없는 엔티티는 지운 것으로만 표시한다(넣으면 거짓). 플레이어는 지원하지 않는다({@link #discard} 와 같다).
+     */
+    public void remove(RemovalReason reason) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#remove");
+        Detached d = detached;
+        if (d != null) {
+            d.removed = true;
+            d.onRemoved(reason.destroy, reason != RemovalReason.UNLOADED_TO_CHUNK);
+            return;
+        }
+        var h = f();
+        if (h instanceof org.domi.furnace.api.entity.Player) {
+            throw new org.domi.furnace.compat.nms.UnsupportedNmsCall("Entity#remove", "removing a player entity is not supported - kick the player instead");
+        }
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, "Entity#remove", () -> {
+            b.entityRemoveNow(h, reason.name());
+            return null;
+        });
+        discarded = true;
+    }
+
+    /**
+     * Paper {@code Entity#discard(cause)}: {@code remove(DISCARDED, cause)} 와 같다 — 원인이 있으면 지우기 직전 EntityRemoveEvent 를 낸다.
+     * 아직 월드에 없는 엔티티도 지우기 직전에 이벤트를 내고 지운 것으로 표시한다.
+     */
+    public final void discard(org.bukkit.event.entity.EntityRemoveEvent.Cause cause) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#discard");
+        if (cause == null) {
+            discard();
+            return;
+        }
+        remove(RemovalReason.DISCARDED, cause);
+    }
+
+    /** Paper {@code Entity#remove(reason, cause)}: 원인이 있으면 지우기 직전 EntityRemoveEvent(취소 없음). 범위는 {@link #remove(RemovalReason)} 와 같다. */
+    public void remove(RemovalReason reason, org.bukkit.event.entity.EntityRemoveEvent.Cause cause) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#remove");
+        if (cause == null) {
+            remove(reason);
+            return;
+        }
+        Detached d = detached;
+        if (d != null) {   // Paper setRemoved: 지우기 직전에 알린다(월드 밖 엔티티도 — 이미 지워졌어도 원인이 있으면 낸다). 잠금 밖에서 — 처리기는 플러그인 코드다
+            org.bukkit.Bukkit.getPluginManager().callEvent(new org.bukkit.event.entity.EntityRemoveEvent(getBukkitEntity(), cause));
+            d.removed = true;
+            d.onRemoved(true, true);   // remove(DISCARDED, cause)
+            return;
+        }
+        var h = f();
+        if (h instanceof org.domi.furnace.api.entity.Player) {
+            throw new org.domi.furnace.compat.nms.UnsupportedNmsCall("Entity#remove", "removing a player entity is not supported - kick the player instead");
+        }
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, "Entity#remove", () -> {
+            b.entityRemoveNow(h, reason.name(), cause.name());
+            return null;
+        });
+        discarded = true;
+    }
+
+    /** 바닐라 Entity: 지워지지 않았는가. LivingEntity 는 체력도 본다. */
+    public boolean isAlive() { return !isRemoved(); }
+
+    /** 네트워크 엔티티 id(바닐라 getId — Bukkit getEntityId 와 같은 번호). 아직 월드에 없는 엔티티는 만들 때 받은 번호(넣은 뒤에도 같다). */
+    public int getId() {
+        if (detached != null) return detached.entityId;
+        return f().entityId();
+    }
+
+    // ------------------------------------------------------------------ 모습·탑승 읽기 (NMS shim 5번 묶음)
+
+    /** 바닐라 getBlockX·Y·Z: 지금 칸 좌표(내림). */
+    public final int getBlockX() { return net.minecraft.util.Mth.floor(getX()); }
+
+    public final int getBlockY() { return net.minecraft.util.Mth.floor(getY()); }
+
+    public final int getBlockZ() { return net.minecraft.util.Mth.floor(getZ()); }
+
+    /** 바닐라: 그 레벨의 레지스트리 묶음. */
+    public net.minecraft.core.RegistryAccess registryAccess() { return level().registryAccess(); }
+
+    /** 바닐라: 그 레벨의 피해 출처 만들기. */
+    public net.minecraft.world.damagesource.DamageSources damageSources() { return level().damageSources(); }
+
+    /** 마지막으로 읽은 모습 — 그 뒤 엔티티가 사라지면 이 값으로 답한다(바닐라도 지운 엔티티의 필드는 그대로 읽힌다). 틀린 스레드에는 쓰지 않는다. */
+    private volatile org.domi.furnace.api.internal.ChunkInternals.EntityLook lastLook;
+
+    private static final org.domi.furnace.api.internal.ChunkInternals.EntityLook FRESH =
+            new org.domi.furnace.api.internal.ChunkInternals.EntityLook((byte) 0, 0, 0, 0, 0, false, false, 0, null, java.util.List.of(), 0, 0, 0, (byte) 0);
+
+    /**
+     * 지금 모습. 플레이어는 아무 스레드에서 최근 값(Paper 처럼 경쟁 읽기). 다른 엔티티는 주인 스레드에서 읽고, 다른 스레드 규칙은
+     * {@link org.domi.furnace.compat.nms.NmsEntities}(틱 스레드가 아니면 기다리고, 다른 region·전역 스레드는 ThreadOwnershipException).
+     * 아직 월드에 없는 엔티티는 바닐라 생성자의 모습(플래그 0·서 있음·속도 0·탑승 없음). 그때 몸 크기 칸은 0 이다 — 크기는 {@link #furnaceDims} 가 따로 답한다.
+     */
+    protected org.domi.furnace.api.internal.ChunkInternals.EntityLook furnaceLook(String what) {
+        Detached dl = detached;
+        if (dl != null) {
+            if (dl.data != null) {   // 칸을 꺼내 줬으면 칸이 한 곳의 정답이다(플러그인이 칸에 바로 쓴 깃발·자세도)
+                byte flags = org.domi.furnace.compat.nms.NmsEntityData.sharedFlags(dl.data);
+                int pose = org.domi.furnace.compat.nms.NmsEntityData.pose(dl.data);
+                return flags == 0 && pose == 0 ? FRESH : new org.domi.furnace.api.internal.ChunkInternals.EntityLook(flags, pose, 0, 0, 0, false, false, 0, null, java.util.List.of(), 0, 0, 0, (byte) 0);
+            }
+            return dl.flags == 0 ? FRESH
+                    : new org.domi.furnace.api.internal.ChunkInternals.EntityLook(dl.flags, 0, 0, 0, 0, false, false, 0, null, java.util.List.of(), 0, 0, 0, (byte) 0);
+        }
+        var h = f();
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.api.internal.ChunkInternals.EntityLook l;
+        try {
+            l = h instanceof org.domi.furnace.api.entity.Player ? b.entityLook(h)
+                    : org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, what, () -> b.entityLook(h));
+        } catch (org.domi.furnace.api.concurrent.ThreadOwnershipException wrongThread) {
+            throw wrongThread;   // 틀린 스레드는 예전 값으로 덮지 않는다(같은 IllegalStateException 계열이라 먼저 거른다)
+        } catch (IllegalStateException gone) {
+            l = lastLook;
+            if (l == null) throw gone;
+            return l;
+        }
+        lastLook = l;
+        return l;
+    }
+
+    /**
+     * 지금 몸 크기 {너비, 키, 눈높이}. 월드의 엔티티는 {@link #furnaceLook} 의 서버 값. 아직 월드에 없는 엔티티는 서버가 빈 레벨에서 기록을 재생한 엔티티의 값이다
+     * (자세·아기·크기 칸에 따른 서버 refreshDimensions 규칙 그대로 — 엔티티 번호·월드 난수는 건드리지 않는다).
+     */
+    private float[] furnaceDims(String what) {
+        Detached dl = detached;
+        if (dl != null) {
+            synchronized (dl) { return dl.session().dimensions(); }
+        }
+        var l = furnaceLook(what);
+        return new float[] {l.bbWidth(), l.bbHeight(), l.eyeHeight()};
+    }
+
+    /**
+     * 바닐라 getBoundingBox: 지금 충돌 상자(사본). 월드의 엔티티는 주인 스레드에서 서버 값, 플레이어는 아무 스레드에서 최근 값(Paper 처럼 경쟁 읽기),
+     * 아직 월드에 없는 엔티티는 기록을 재생한 서버 엔티티의 값. Paper 는 final 이지만 상속 가능 shim 이라 바닐라처럼 final 이 아니다.
+     */
+    public net.minecraft.world.phys.AABB getBoundingBox() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getBoundingBox");
+        org.domi.furnace.api.world.Aabb b;
+        Detached d = detached;
+        if (d != null) {
+            synchronized (d) { b = d.session().boundingBox(); }
+        } else {
+            var h = f();
+            b = h instanceof org.domi.furnace.api.entity.Player p ? p.boundingBox()
+                    : org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, "Entity#getBoundingBox", () -> h.stateNow().orElseThrow(
+                            () -> new IllegalStateException("entity was removed")).boundingBox());
+        }
+        return new net.minecraft.world.phys.AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
+    }
+
+    /** 바닐라 getBbWidth: 지금 몸 너비. */
+    public final float getBbWidth() { org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getBbWidth"); return furnaceDims("Entity#getBbWidth")[0]; }
+
+    /** 바닐라 getBbHeight: 지금 몸 키. */
+    public final float getBbHeight() { org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getBbHeight"); return furnaceDims("Entity#getBbHeight")[1]; }
+
+    /** 바닐라 getEyeHeight(): 지금 눈높이(자세에 따라 — 웅크린 플레이어 1.27). */
+    public final float getEyeHeight() { org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getEyeHeight"); return furnaceDims("Entity#getEyeHeight")[2]; }
+
+    private boolean sharedFlag(int bit, String what) { return (furnaceLook(what).sharedFlags() & 1 << bit) != 0; }
+
+    /** 바닐라 isCrouching: 자세가 웅크림. */
+    public boolean isCrouching() { org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#isCrouching"); return furnaceLook("Entity#isCrouching").pose() == Pose.CROUCHING.ordinal(); }
+
+    /** 바닐라 isSwimming: 공유 플래그 4. 플레이어는 날거나 관전 중이면 거짓(Player 가 덮는다). */
+    public boolean isSwimming() { org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#isSwimming"); return sharedFlag(4, "Entity#isSwimming"); }
+
+    /** 바닐라 isInvisible: 공유 플래그 5. */
+    public boolean isInvisible() { org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#isInvisible"); return sharedFlag(5, "Entity#isInvisible"); }
+
+    /** 바닐라 hasPermissions(단계): 권한 단계가 그 이상인가. 엔티티는 0, 플레이어는 op 단계. */
+    public boolean hasPermissions(int level) { org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#hasPermissions"); return furnaceLook("Entity#hasPermissions").permissionLevel() >= level; }
+
+    /** 바닐라: 엔티티는 관전자가 아니다(ServerPlayer 가 덮는다). */
+    public boolean isSpectator() { return false; }
+
+    /**
+     * 바닐라 getKnownMovement: 조종하는 플레이어가 있으면 그가 알린 움직임, 아니면 지금 속도. 플레이어는 클라이언트가 알린 움직임 — Furnace 는 마지막
+     * 이동 패킷이 옮긴 거리(새 자리 − 이전 자리)를 쓴다. 바닐라는 처리기가 따로 재는 값이라 한 틱에 이동 패킷이 여럿이거나 순간이동 직후에는 다를 수
+     * 있다(가정 — 바닐라 대조 시험 없음).
+     */
+    public net.minecraft.world.phys.Vec3 getKnownMovement() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getKnownMovement");
+        var l = furnaceLook("Entity#getKnownMovement");
+        return new net.minecraft.world.phys.Vec3(l.knownX(), l.knownY(), l.knownZ());
+    }
+
+    /** 바닐라 getVehicle: 탄 탈것(없으면 null). 탈것은 같은 region 에 있다. */
+    public Entity getVehicle() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getVehicle");
+        Detached d = detached;
+        if (d != null) synchronized (Detached.LINKS) { return d.vehicle; }   // 월드 밖에서 태운 묶음 — loadEntityRecursive 로 태운 묶음(넣을 때 서버가 태운다)
+        java.util.UUID v = furnaceLook("Entity#getVehicle").vehicle();
+        return v == null ? null : byUuid(v, "Entity#getVehicle");
+    }
+
+    /** 호환 모듈 전용: 바닐라 {@code passengers} 필드 값(필드 리다이렉트) — 지금 바로 탄 승객의 변경 불가 목록 사본(탄 순서). */
+    public com.google.common.collect.ImmutableList<Entity> furnacePassengersField() {
+        Detached d = detached;
+        if (d != null) return com.google.common.collect.ImmutableList.copyOf(d.passengersCopy());
+        return com.google.common.collect.ImmutableList.copyOf(passengersNow("Entity.passengers"));
+    }
+
+    /** 바닐라 isPassenger: 탈것이 있는가. */
+    public boolean isPassenger() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#isPassenger");
+        Detached d = detached;
+        return d != null ? d.vehicleNow() != null : furnaceLook("Entity#isPassenger").vehicle() != null;
+    }
+
+    /** 바닐라 hasPassenger(조건): 바로 탄 승객 중 조건에 맞는 것이 있는가. */
+    public boolean hasPassenger(java.util.function.Predicate<Entity> predicate) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#hasPassenger");
+        for (Entity p : passengersNow("Entity#hasPassenger")) if (predicate.test(p)) return true;
+        return false;
+    }
+
+    /** 바닐라 getSelfAndPassengers: 자기 다음에 승객마다 그 승객과 그 위 승객(깊이 우선, 타는 순서). */
+    public java.util.stream.Stream<Entity> getSelfAndPassengers() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getSelfAndPassengers");
+        Detached d = detached;
+        if (d != null) return java.util.stream.Stream.concat(java.util.stream.Stream.of(this), d.passengersCopy().stream().flatMap(Entity::getSelfAndPassengers));
+        return java.util.stream.Stream.concat(java.util.stream.Stream.of(this),
+                passengersNow("Entity#getSelfAndPassengers").stream().flatMap(Entity::getSelfAndPassengers));
+    }
+
+    /** 바닐라 getIndirectPassengers: 승객과 그 위 승객 모두(자기 빼고). 돌 때마다 지금 승객을 다시 본다(바닐라도 스트림을 새로 만든다). */
+    public Iterable<Entity> getIndirectPassengers() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getIndirectPassengers");
+        Detached d = detached;
+        if (d != null) return () -> d.passengersCopy().stream().flatMap(Entity::getSelfAndPassengers).iterator();
+        return () -> passengersNow("Entity#getIndirectPassengers").stream().flatMap(Entity::getSelfAndPassengers).iterator();
+    }
+
+    private java.util.List<Entity> passengersNow(String what) {
+        var ids = furnaceLook(what).passengers();
+        if (ids.isEmpty()) return java.util.List.of();
+        java.util.List<Entity> out = new java.util.ArrayList<>(ids.size());
+        for (var id : ids) {
+            Entity e = byUuid(id, what);
+            if (e != null) out.add(e);
+        }
+        return out;
+    }
+
+    /**
+     * 이미 만든 Bukkit 객체가 있으면 그것(어느 스레드나 된다), 없으면 그 월드에서 찾는다. 다른 region·전역 스레드에서 다른 region 의 엔티티를 찾아야 하면
+     * {@link #furnaceLook} 과 같이 ThreadOwnershipException(조용히 null 을 주면 isPassenger() 참과 모순). 틱 스레드가 아니면 주인 region 을 기다린다.
+     * 그 사이 사라진 엔티티는 null(바닐라도 사라진 탈것은 목록에서 빠진다).
+     */
+    private Entity byUuid(java.util.UUID id, String what) {
+        CraftEntity cached = org.domi.furnace.compat.paper.Compat.cachedEntity(id);
+        if (cached != null) return cached.getHandle();
+        var w = furnaceWorld();
+        java.util.Optional<org.domi.furnace.api.entity.Entity> now;
+        try {
+            now = w.entityByUuidNow(id);
+        } catch (org.domi.furnace.api.concurrent.ThreadOwnershipException wrongThread) {
+            if (org.domi.furnace.compat.thread.PrimaryThread.isPrimary() || org.domi.furnace.api.Furnace.server().scheduler().isTickThread()) {
+                throw new org.domi.furnace.api.concurrent.ThreadOwnershipException(what + ": entity " + id + " belongs to another region - call it on its"
+                        + " owning region (current thread: " + Thread.currentThread().getName() + ")");
+            }
+            var e = org.domi.furnace.compat.paper.Compat.entityByUuid(w, id);   // 틱 스레드가 아니다: 주인 region 에 물어 기다린다
+            return e instanceof CraftEntity c ? c.getHandle() : null;
+        }
+        var e = now.map(org.domi.furnace.compat.paper.Compat::entity).orElse(null);
+        return e instanceof CraftEntity c ? c.getHandle() : null;
+    }
+
+    // ------------------------------------------------------------------ 월드의 엔티티 바꾸기 (NMS shim 5b — Axiom 엔티티 조작)
+
+    /**
+     * 월드에 있는 엔티티에 바닐라 조작 하나. 스레드 규칙은 {@link #save} 와 같다({@link org.domi.furnace.compat.nms.NmsEntities}). 플레이어는 저장 읽기만
+     * 되고(아무 스레드), 이동·탑승은 UnsupportedNmsCall — 플레이어는 접속 처리기를 거쳐 움직인다. 엔티티가 사라졌거나 서버가 거절한 조작도 UnsupportedNmsCall.
+     */
+    private Object furnaceEdit(String what, org.domi.furnace.api.internal.ChunkInternals.EntityEdit op) {
+        if (detached != null) throw notInWorld(what);
+        var h = f();
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        boolean player = h instanceof org.domi.furnace.api.entity.Player;
+        if (player && !(op instanceof org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SaveWithoutId)) {
+            throw new UnsupportedNmsCall(what, "moving or mounting a connected player this way is not supported - use the Bukkit API (teleport, addPassenger)");
+        }
+        try {
+            return player ? b.entityEditNow(h, op) : org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, what, () -> b.entityEditNow(h, op));
+        } catch (org.domi.furnace.api.concurrent.ThreadOwnershipException wrongThread) {
+            throw wrongThread;
+        } catch (IllegalArgumentException | IllegalStateException refused) {
+            throw new UnsupportedNmsCall(what, String.valueOf(refused.getMessage()));
+        }
+    }
+
+    /** 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsLinkedNavigation}): 서버 몹 길찾기의 조작 하나. 월드 밖이면 UnsupportedNmsCall, 스레드 규칙은 다른 조작과 같다. */
+    public Object furnaceNavEdit(String what, org.domi.furnace.api.internal.ChunkInternals.NavEdit edit) {
+        return furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.OnNav(edit));
+    }
+
+    /** 호환 모듈 전용({@code Mob#getPathfindingMalus}·{@code setPathfindingMalus}): 서버 몹 길 종류 비용 표의 읽기·쓰기 하나. 규칙은 {@link #furnaceNavEdit} 와 같다. */
+    public Object furnaceMalusEdit(String what, String type, boolean set, float value) {
+        return furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.OnMalus(type, set, value));
+    }
+
+    /** 호환 모듈 전용(Paper {@code valid}·{@code inWorld} 필드): 월드에 들어가 지워지지 않았는가. 월드 밖(만들기만 한) 엔티티는 거짓 — Paper 도 {@code addFreshEntity} 전에는 거짓이다. */
+    public boolean furnaceInWorld() {
+        if (detached != null || bukkit == null) return false;
+        return f().isValid();
+    }
+
+    /** 호환 모듈 전용(Paper {@code Entity.dimensions} 필드): 지금 몸 크기 {너비, 키, 눈높이}(서버 값 또는 월드 밖 재생 값). */
+    public float[] furnaceDimsField() { return furnaceDims("Entity#dimensions"); }
+
+    /** 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsLinkedSensing}): 서버 몹의 시야 확인 하나(틱마다 비우는 캐시 포함). 규칙은 {@link #furnaceNavEdit} 와 같다. */
+    public boolean furnaceSightEdit(String what, java.util.UUID target) {
+        return (Boolean) furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.OnSight(target));
+    }
+
+    /** 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsLinkedAnger}): 서버 워든 분노 관리의 조작 하나(op 는 EntityEdit.OnAnger). 규칙은 {@link #furnaceNavEdit} 와 같다. */
+    public Object furnaceAngerEdit(String what, String op, java.util.UUID target, int amount) {
+        return furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.OnAnger(op, target, amount));
+    }
+
+    /** 호환 모듈 전용(필드 리다이렉트 {@code Raider.raid}): 서버 습격자가 속한 습격의 공개 사본(없으면 null). 규칙은 {@link #furnaceNavEdit} 와 같다. */
+    public org.domi.furnace.api.world.RaidInfo furnaceRaidEdit(String what) {
+        return (org.domi.furnace.api.world.RaidInfo) furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.OnRaid());
+    }
+
+    /** 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsEntityContainer}): 서버 엔티티의 칸에 대한 작업 하나를 주인 스레드에서 돈다. 월드 밖이면 UnsupportedNmsCall. */
+    public <T> T furnaceContainerCall(String what, java.util.function.Function<org.domi.furnace.api.inventory.Inventory, T> task) {
+        if (detached != null) throw notInWorld(what);
+        var h = f();
+        return org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, what,
+                () -> task.apply(h.containerNow().orElseThrow(() -> new UnsupportedNmsCall(what, "the entity has no inventory"))));
+    }
+
+    /** 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsLinkedControls}): 서버 몹 제어(which — ControlEdit.MOVE 등)의 조작 하나. 규칙은 {@link #furnaceNavEdit} 와 같다. */
+    public Object furnaceControlEdit(String what, int which, org.domi.furnace.api.internal.ChunkInternals.ControlEdit edit) {
+        return furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.OnControl(which, edit));
+    }
+
+    /** 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsLinkedBrain}): 서버 몹 두뇌의 조작 하나. 월드 밖이면 UnsupportedNmsCall, 스레드 규칙은 다른 조작과 같다. */
+    public Object furnaceBrainEdit(String what, org.domi.furnace.api.internal.ChunkInternals.BrainEdit edit) {
+        return furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.OnBrain(edit));
+    }
+
+    /** 호환 모듈 전용(소유 규칙 {@link org.domi.furnace.compat.nms.NmsEntityOwner}): 월드에 있는 엔티티의 Furnace 핸들, 아직 월드에 없으면 null. */
+    public org.domi.furnace.api.entity.Entity furnaceHandleOrNull() { return detached != null ? null : f(); }
+
+    /**
+     * 호환 모듈 전용: 바닐라 {@code clearContent}(상자 배·상자/깔때기 수레 — 연결 명세가 {@code NmsEntityOps} 로 잇는다). 주인 스레드에서 서버가 전리품 표를 풀고
+     * 칸을 비운다. 아직 월드에 없는 엔티티는 UnsupportedNmsCall(칸은 넣을 때 서버가 만든다).
+     */
+    public void furnaceClearContent() { furnaceEdit("Clearable#clearContent", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.ClearContent()); }
+
+    /** 바닐라 {@code saveWithoutId(tag)}: "id" 없는 저장 NBT 를 tag 에 넣고 tag 를 돌려준다(/data get entity 와 같은 내용). */
+    public net.minecraft.nbt.CompoundTag saveWithoutId(net.minecraft.nbt.CompoundTag tag) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#saveWithoutId");
+        if (detached != null) {
+            detachedSave(tag, false);
+            return tag;
+        }
+        var saved = (org.domi.furnace.api.nbt.NbtCompound) furnaceEdit("Entity#saveWithoutId", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SaveWithoutId());
+        net.minecraft.nbt.CompoundTag t = net.minecraft.nbt.CompoundTag.fromFurnace(saved);
+        for (String k : t.getAllKeys()) tag.put(k, t.get(k));
+        return tag;
+    }
+
+    /** 바닐라 {@code setPosRaw}: 자리만 바꾼다(이전 자리·회전은 그대로). */
+    public final void setPosRaw(double x, double y, double z) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setPosRaw");
+        furnaceEdit("Entity#setPosRaw", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetPosRaw(x, y, z));
+    }
+
+    /**
+     * 바닐라 {@code teleportTo(level, x, y, z, 상대, yRot, xRot)}: 같은 레벨이면 moveTo(위아래 각은 ±90 으로 자름)·승객 자리·머리 각도를 맞추고 참. 플레이어가
+     * 아닌 엔티티에서 바닐라도 상대 표시는 쓰지 않는다. 다른 레벨로 옮기기는 아직 없다(UnsupportedNmsCall — Bukkit {@code teleport} 를 쓴다).
+     */
+    public boolean teleportTo(net.minecraft.server.level.ServerLevel level, double x, double y, double z, java.util.Set<RelativeMovement> relative,
+                              float yRot, float xRot) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#teleportTo");
+        if (detached == null && !java.util.Objects.equals(level.getWorld().furnaceHandle(), furnaceWorld())) {
+            throw new UnsupportedNmsCall("Entity#teleportTo", "moving an entity to another level this way is not available yet - use the Bukkit teleport API");
+        }
+        furnaceEdit("Entity#teleportTo", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.TeleportSameLevel(x, y, z, yRot, xRot));
+        return true;
+    }
+
+    /** 바닐라 {@code setYHeadRot}: 살아 있는 엔티티의 머리 각도(다른 엔티티는 바닐라도 아무 일 없다). */
+    public void setYHeadRot(float yHeadRot) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setYHeadRot");
+        Detached d = detached;
+        if (d != null) {   // 아직 월드에 없는 엔티티: 넣을 때 재생한다(Axiom 이 loadEntityRecursive 의 처리 함수에서 부른다)
+            d.add(new org.domi.furnace.api.internal.ChunkInternals.EntityOp.SetYHeadRot(yHeadRot));
+            return;
+        }
+        furnaceEdit("Entity#setYHeadRot", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetYHeadRot(yHeadRot));
+    }
+
+    // ------------------------------------------------------------------ 단순 설정 (엔티티 영역 구멍 — FancyNpcs·LagFixer·GSit 등)
+
+    /**
+     * 단순 설정 하나: 월드의 엔티티는 주인 스레드에서 서버가 바로 바꾸고({@link #furnaceEdit} 와 같은 규칙 — 접속한 플레이어는 UnsupportedNmsCall),
+     * 아직 월드에 없는 엔티티는 기록했다가 넣을 때 서버가 차례로 재생한다.
+     */
+    private void furnaceSet(String what, org.domi.furnace.api.internal.ChunkInternals.EntityOp op) {
+        Detached d = detached;
+        if (d != null) {
+            d.add(op);
+            return;
+        }
+        furnaceEdit(what, (org.domi.furnace.api.internal.ChunkInternals.EntityEdit) op);
+    }
+
+    private void furnaceSetFlag(String what, org.domi.furnace.api.internal.ChunkInternals.EntityFlag flag, boolean value) {
+        Detached d = detached;
+        if (d != null) {
+            int bit = switch (flag) {
+                case ON_FIRE -> 0;
+                case INVISIBLE -> 5;
+                case GLOWING_TAG -> 6;
+                default -> -1;
+            };
+            if (bit >= 0) d.flags = (byte) (value ? d.flags | 1 << bit : d.flags & ~(1 << bit));
+        }
+        furnaceSet(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetFlag(flag, value));
+    }
+
+    /** 바닐라 {@code Entity#setPos(x, y, z)}: 자리와 경계 상자(회전·이전 자리는 그대로). */
+    public void setPos(double x, double y, double z) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setPos");
+        Detached d = detached;
+        if (d != null) {
+            d.x = x;
+            d.y = y;
+            d.z = z;
+        }
+        furnaceSet("Entity#setPos", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetPos(x, y, z));
+    }
+
+    /** 바닐라 {@code Entity#setPos(Vec3)}. */
+    public final void setPos(net.minecraft.world.phys.Vec3 pos) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setPos");
+        setPos(pos.x, pos.y, pos.z);
+    }
+
+    /**
+     * Paper {@code Entity#setPose}: 고정 자세({@code fixedPose})면 그대로, 같은 자세면 아무것도 안 하고, 아니면 플러그인 EntityPoseChangeEvent 뒤 바꾼다.
+     * 서버 엔티티의 setPose 를 그대로 부른다(월드 밖 엔티티는 기록했다가 넣을 때 재생). 접속한 플레이어는 UnsupportedNmsCall(플레이어 자세는 서버가 매 틱 계산).
+     */
+    public void setPose(Pose pose) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setPose");
+        furnaceSet("Entity#setPose", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetPose(pose.ordinal()));
+    }
+
+    /** 바닐라 {@code Entity#setRot(yRot, xRot)}: 각각 360 으로 나눈 나머지. */
+    public void setRot(float yRot, float xRot) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setRot");
+        setYRot(yRot % 360.0F);
+        setXRot(xRot % 360.0F);
+    }
+
+    /** 바닐라 {@code Entity#setYRot}: 유한하지 않은 값은 기록을 남기고 버린다. */
+    public void setYRot(float yRot) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setYRot");
+        if (!Float.isFinite(yRot)) {
+            org.slf4j.LoggerFactory.getLogger(Entity.class).error("Invalid entity rotation: {}, discarding.", yRot);
+            return;
+        }
+        Detached d = detached;
+        if (d != null) d.yRot = yRot;
+        furnaceSet("Entity#setYRot", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetRot(yRot, null));
+    }
+
+    /** 바닐라 {@code Entity#setXRot}: 유한하지 않은 값은 기록을 남기고 버린다. */
+    public void setXRot(float xRot) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setXRot");
+        if (!Float.isFinite(xRot)) {
+            org.slf4j.LoggerFactory.getLogger(Entity.class).error("Invalid entity rotation: {}, discarding.", xRot);
+            return;
+        }
+        Detached d = detached;
+        if (d != null) d.xRot = xRot;
+        furnaceSet("Entity#setXRot", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetRot(null, xRot));
+    }
+
+    /** 바닐라 {@code Entity#teleportTo(x, y, z)}: 지금 각도로 그 자리에 놓고 승객도 따라 옮긴다. 접속한 플레이어는 UnsupportedNmsCall(Bukkit teleport). */
+    public void teleportTo(double x, double y, double z) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#teleportTo");
+        if (detached != null) {   // 승객은 넣을 때 서버가 태우며 자리를 맞춘다
+            moveTo(x, y, z, getYRot(), getXRot());
+            return;
+        }
+        furnaceEdit("Entity#teleportTo", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.TeleportTo(x, y, z));
+    }
+
+    /** 바닐라 {@code Entity#setInvisible}(공유 플래그 5). */
+    public void setInvisible(boolean invisible) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setInvisible");
+        furnaceSetFlag("Entity#setInvisible", org.domi.furnace.api.internal.ChunkInternals.EntityFlag.INVISIBLE, invisible);
+    }
+
+    /** 바닐라 {@code Entity#setGlowingTag}(공유 플래그 6). */
+    public final void setGlowingTag(boolean glowing) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setGlowingTag");
+        furnaceSetFlag("Entity#setGlowingTag", org.domi.furnace.api.internal.ChunkInternals.EntityFlag.GLOWING_TAG, glowing);
+    }
+
+    /** 바닐라 {@code Entity#setSharedFlagOnFire}(공유 플래그 0 = 값 또는 HasVisualFire). */
+    public void setSharedFlagOnFire(boolean onFire) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setSharedFlagOnFire");
+        furnaceSetFlag("Entity#setSharedFlagOnFire", org.domi.furnace.api.internal.ChunkInternals.EntityFlag.ON_FIRE, onFire);
+    }
+
+    /** 바닐라 {@code Entity#setSilent}. */
+    public void setSilent(boolean silent) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setSilent");
+        furnaceSetFlag("Entity#setSilent", org.domi.furnace.api.internal.ChunkInternals.EntityFlag.SILENT, silent);
+    }
+
+    /** 바닐라 {@code Entity#setOnGround}. */
+    public void setOnGround(boolean onGround) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setOnGround");
+        furnaceSetFlag("Entity#setOnGround", org.domi.furnace.api.internal.ChunkInternals.EntityFlag.ON_GROUND, onGround);
+    }
+
+    /** 바닐라 {@code Entity#setCustomNameVisible}. */
+    public void setCustomNameVisible(boolean visible) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setCustomNameVisible");
+        furnaceSetFlag("Entity#setCustomNameVisible", org.domi.furnace.api.internal.ChunkInternals.EntityFlag.CUSTOM_NAME_VISIBLE, visible);
+    }
+
+    /** 바닐라 {@code Entity#setCustomName}(null 이면 지움). */
+    public void setCustomName(net.minecraft.network.chat.Component name) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setCustomName");
+        furnaceSet("Entity#setCustomName", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetCustomName(
+                name == null ? null : net.minecraft.network.chat.Component.furnace(name)));
+    }
+
+    /** 바닐라 {@code Entity#setTicksFrozen}. */
+    public void setTicksFrozen(int ticks) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setTicksFrozen");
+        furnaceSet("Entity#setTicksFrozen", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetTicksFrozen(ticks));
+    }
+
+    // ------------------------------------------------------------------ 필드 리다이렉트·속도 (설계 shell-refs-and-field-redirect 4장, PR E1)
+
+    /**
+     * 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsEntityFields}): 바닐라 인스턴스 필드 하나 읽기. 월드의 엔티티는 주인 스레드에서 서버 값
+     * ({@link #furnaceEdit} 와 같은 스레드 규칙), 아직 월드에 없는 엔티티는 재생 상태(지금까지 쓴 값·load 한 값, 아무것도 없으면 바닐라 생성 직후 값).
+     * 접속한 플레이어는 서버 속도 그림자(PlayerMotion)와 hurtMarked 로 이어진다(어느 스레드에서든 읽고, 쓰기는 주인 스레드 작업 순서로).
+     */
+    public Object furnaceField(String what, org.domi.furnace.api.internal.ChunkInternals.EntityField field) {
+        Detached d = detached;
+        if (d != null) {
+            synchronized (d) { return d.session().field(field); }
+        }
+        if (f() instanceof org.domi.furnace.api.entity.Player p) {
+            // 플레이어(접속·가짜): 서버 플레이어가 스스로 잠가 어느 스레드에서든
+            return org.domi.furnace.compat.nms.NmsChunks.bridge().playerField(p, field);
+        }
+        return furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.GetField(field));
+    }
+
+    /** 호환 모듈 전용: 바닐라 인스턴스 필드 하나 쓰기(스레드·월드 밖 규칙은 {@link #furnaceField}, 월드 밖은 기록했다가 넣을 때 재생). */
+    public void furnaceSetField(String what, org.domi.furnace.api.internal.ChunkInternals.EntityField field, Object value) {
+        if (detached == null && f() instanceof org.domi.furnace.api.entity.Player p) {
+            org.domi.furnace.compat.nms.NmsChunks.bridge().setPlayerField(p, field, value);
+            return;
+        }
+        furnaceSet(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetField(field, value));
+    }
+
+    /**
+     * 호환 모듈 전용({@link org.domi.furnace.compat.nms.NmsEntityFields#named}): 서버 엔티티 클래스의 같은 이름 원시형 필드 읽기(명세 {@code => server} 줄).
+     * 스레드·월드 밖 규칙은 {@link #furnaceField} 와 같다. 접속한 플레이어는 아직 UnsupportedNmsCall(플레이어 필드는 서버가 잠금으로 따로 다룬다 — E2).
+     */
+    public Object furnaceNamedField(String what, String key) {
+        Detached d = detached;
+        if (d != null) {
+            synchronized (d) { return d.session().namedField(key); }
+        }
+        if (f() instanceof org.domi.furnace.api.entity.Player) throw new UnsupportedNmsCall(what, "this field of a connected player is not linked yet");
+        return furnaceEdit(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.GetNamedField(key));
+    }
+
+    /** 이 엔티티의 {@code random} 보기(한 번 만든다 — 바닐라처럼 같은 객체). */
+    private volatile net.minecraft.util.RandomSource furnaceRandomView;
+
+    /** 호환 모듈 전용: 바닐라 {@code Entity.random} 필드 값(필드 리다이렉트). 서버 엔티티 난수를 그대로 돌리는 보기. */
+    public net.minecraft.util.RandomSource furnaceRandomField() {
+        net.minecraft.util.RandomSource v = furnaceRandomView;
+        if (v == null) {
+            synchronized (this) {
+                v = furnaceRandomView;
+                if (v == null) furnaceRandomView = v = new org.domi.furnace.compat.nms.NmsEntityRandom(this);
+            }
+        }
+        return v;
+    }
+
+    /** 서버 난수 보기 위의 호출 한 번(월드 밖이면 세션 잠금 안에서 샌드박스 난수로 돌리고 상태를 기록해 넣을 때 잇는다). */
+    private volatile org.domi.furnace.api.internal.ChunkInternals.EntityRandomView furnaceAttachedRandom;
+
+    public <T> T furnaceRandomCall(String what, java.util.function.Function<org.domi.furnace.api.internal.ChunkInternals.EntityRandomView, T> call) {
+        Detached d = detached;
+        if (d != null) {
+            synchronized (d) {
+                var r = d.session().random();
+                T v = call.apply(r);
+                d.add(r.state());
+                return v;
+            }
+        }
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, what);
+        var h = f();
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        // 주인 스레드에서 돌린다(작업 스레드면 주인 region 에 맡겨 기다린다 — 플레이어도 같은 길)
+        return org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, what, () -> {
+            var r = furnaceAttachedRandom;
+            if (r == null) {
+                furnaceAttachedRandom = r = (org.domi.furnace.api.internal.ChunkInternals.EntityRandomView)
+                        b.entityEditNow(h, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.GetRandom());
+            }
+            return call.apply(r);
+        });
+    }
+
+    /** 호환 모듈 전용: {@link #furnaceNamedField} 의 쓰기(월드 밖은 기록했다가 넣을 때 재생). */
+    public void furnaceSetNamedField(String what, String key, Object value) {
+        if (detached == null && f() instanceof org.domi.furnace.api.entity.Player) throw new UnsupportedNmsCall(what, "this field of a connected player is not linked yet");
+        furnaceSet(what, new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.SetNamedField(key, value));
+    }
+
+    /** 바닐라 {@code Entity#getDeltaMovement}: 엔티티의 지금 속도(사본). */
+    public net.minecraft.world.phys.Vec3 getDeltaMovement() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getDeltaMovement");
+        double[] v = (double[]) furnaceField("Entity#getDeltaMovement", org.domi.furnace.api.internal.ChunkInternals.EntityField.DELTA_MOVEMENT);
+        return new net.minecraft.world.phys.Vec3(v[0], v[1], v[2]);
+    }
+
+    /** 바닐라 {@code Entity#setDeltaMovement(Vec3)}. */
+    public void setDeltaMovement(net.minecraft.world.phys.Vec3 velocity) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setDeltaMovement");
+        furnaceSetField("Entity#setDeltaMovement", org.domi.furnace.api.internal.ChunkInternals.EntityField.DELTA_MOVEMENT,
+                new double[] {velocity.x, velocity.y, velocity.z});
+    }
+
+    /** 바닐라 {@code Entity#setDeltaMovement(x, y, z)}: {@code setDeltaMovement(new Vec3(x, y, z))}. */
+    public void setDeltaMovement(double x, double y, double z) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setDeltaMovement");
+        setDeltaMovement(new net.minecraft.world.phys.Vec3(x, y, z));
+    }
+
+    /** 바닐라 {@code Entity#addDeltaMovement(Vec3)}: {@code setDeltaMovement(getDeltaMovement().add(v))}. */
+    public void addDeltaMovement(net.minecraft.world.phys.Vec3 v) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#addDeltaMovement");
+        if (detached == null && f() instanceof org.domi.furnace.api.entity.Player p) {   // 플레이어: 읽고 더하기를 서버 쪽 한 작업으로(다른 region 에서 연달아 불러도 안 사라진다)
+            org.domi.furnace.compat.nms.NmsChunks.bridge().addPlayerDeltaMovement(p, v.x, v.y, v.z);
+            return;
+        }
+        setDeltaMovement(getDeltaMovement().add(v));
+    }
+
+    /** 바닐라 {@code Entity#getTicksRequiredToFreeze}: 140. */
+    public int getTicksRequiredToFreeze() { return 140; }
+
+    /** 바닐라 {@code startRiding(vehicle)}: 강제 없이. */
+    public boolean startRiding(Entity vehicle) { org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#startRiding"); return startRiding(vehicle, false); }
+
+    /** 바닐라 {@code startRiding(vehicle, force)}: 탔으면 참. 탈것은 같은 region 의 월드 엔티티(플레이어 탈것은 아직 없다). */
+    public boolean startRiding(Entity vehicle, boolean force) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#startRiding");
+        if (detached != null || vehicle.detached != null) {
+            // 한쪽만 월드 밖인 탑승은 Paper 도 뜻이 정해진 동작이 아니다(월드 밖 승객이 월드 탈것의 승객 목록에 끼고 어느 쪽도 틱·저장이 맞지 않는다) — 분명히 던진다
+            if (detached == null || vehicle.detached == null) throw notInWorld("Entity#startRiding between an entity in a world and one that is not");
+            return detached.linkRide(vehicle.detached, force);
+        }
+        return (Boolean) furnaceEdit("Entity#startRiding", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.StartRiding(vehicle.f(), force));
+    }
+
+    /** 바닐라 {@code stopRiding}: 탈것에서 내린다. */
+    public void stopRiding() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#stopRiding");
+        if (detached != null) { detached.linkDismount(); return; }
+        furnaceEdit("Entity#stopRiding", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.StopRiding());
+    }
+
+    /** 바닐라 {@code ejectPassengers}: 탄 것을 모두 내린다. */
+    public void ejectPassengers() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#ejectPassengers");
+        if (detached != null) { detached.linkEject(); return; }
+        furnaceEdit("Entity#ejectPassengers", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.EjectPassengers());
+    }
+
+    // ------------------------------------------------------------------ 엔티티 데이터 (엔티티 데이터 설계 3.2 — FancyNpcs)
+
+    /**
+     * 바닐라 {@code getEntityData}. 아직 월드에 없는 엔티티: 서버가 그 종류를 빈 레벨에서 만들어 지금까지의 조작을 재생한 칸으로 채운 바닐라 모양
+     * {@link net.minecraft.network.syncher.SynchedEntityData}(itemsById·DataItem 반사 그대로). 같은 엔티티는 같은 객체이고, 조작이 붙으면 그 자리에서
+     * 다시 채운다. {@code set} 은 차례대로 기록돼 월드에 넣을 때 서버 칸에 그대로 쓰인다(종류별 훅을 지난다). 반사로 DataItem 값을 바로 고친 것은
+     * 기록되지 않는다. 월드의 엔티티(플레이어 제외)는 서버가 주인 스레드에서 갱신하는 최근 사본을 보는 {@link org.domi.furnace.compat.nms.NmsWorldEntityData}
+     * (설계 D5 — 처음 한 번만 주인 region 을 기다리고, 그 뒤 읽기는 막히지 않는다). 접속한 플레이어는 아직 UnsupportedNmsCall.
+     */
+    public net.minecraft.network.syncher.SynchedEntityData getEntityData() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "Entity#getEntityData");
+        Detached d = detached;
+        if (d == null) return worldEntityData();
+        synchronized (d) {
+            if (d.data == null) {
+                var session = d.session();
+                d.data = org.domi.furnace.compat.nms.NmsEntityData.build(this, d.kind(), session);
+            }
+            return d.data;
+        }
+    }
+
+    private static UnsupportedNmsCall worldEntityData(String what) {
+        return new UnsupportedNmsCall(what, "this data slot object belonged to the entity before it was added to a world and no longer reaches it -"
+                + " call getEntityData() again for the slots of the entity in the world");
+    }
+
+    /** 월드 엔티티의 칸 보기(D5). 처음 한 번 주인 스레드에서 서버 보기를 받는다(같은 엔티티는 서버도 같은 보기를 준다). */
+    private volatile org.domi.furnace.compat.nms.NmsWorldEntityData worldData;
+
+    private net.minecraft.network.syncher.SynchedEntityData worldEntityData() {
+        var w = worldData;
+        if (w != null) return w;
+        var h = f();
+        if (h instanceof org.domi.furnace.api.entity.Player) {
+            throw new UnsupportedNmsCall("Entity#getEntityData", "the data slots of a connected player are not reachable yet");
+        }
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.api.internal.ChunkInternals.WatchedEntityData watched;
+        try {
+            watched = org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, "Entity#getEntityData", () -> b.watchEntityData(h));
+        } catch (org.domi.furnace.api.concurrent.ThreadOwnershipException wrongThread) {
+            throw wrongThread;
+        } catch (IllegalArgumentException | IllegalStateException refused) {
+            throw new UnsupportedNmsCall("Entity#getEntityData", String.valueOf(refused.getMessage()));
+        }
+        synchronized (this) {
+            if (worldData == null) worldData = org.domi.furnace.compat.nms.NmsWorldEntityData.of(this, EntityType.getKey(getType()).toString(), watched);
+            return worldData;
+        }
+    }
+
+    /**
+     * 호환 모듈 전용(몹 목표 설계 M1): 월드에 있는 이 엔티티의 주인 스레드에서 {@code task} 를 돌린다. 규칙은 다른 월드 엔티티 조작과 같다
+     * (주인이면 바로, 틱이 아닌 스레드는 주인을 기다림, 다른 region·전역 스레드는 ThreadOwnershipException). 아직 월드에 없으면 UnsupportedNmsCall.
+     */
+    public <T> T furnaceOnOwner(String what, java.util.function.Function<org.domi.furnace.api.entity.Entity, T> task) {
+        if (detached != null) throw notInWorld(what);
+        var h = f();
+        return org.domi.furnace.compat.nms.NmsEntities.call(furnaceWorld(), h, what, () -> task.apply(h));
+    }
+
+    /**
+     * 호환 모듈 전용(몹 목표 설계 M3): 선택기 조작 하나의 경로. 월드의 엔티티면 {@link #furnaceOnOwner} 로 {@code world}. 아직 월드에 없으면 {@code sandbox}
+     * (아무 스레드 — 잠금은 {@link org.domi.furnace.compat.nms.NmsGoals.Sandbox#locked}). 넣는 도중 스폰 이벤트 전에 넣을 엔티티가 정해지면 그 엔티티로
+     * {@code world}(이벤트 처리기가 넣기 전 객체를 써도 넣을 엔티티를 본다 — 설계 검토 3).
+     */
+    public <T> T furnaceGoals(String what, java.util.function.Function<org.domi.furnace.api.entity.Entity, T> world,
+                              java.util.function.Function<org.domi.furnace.compat.nms.NmsGoals.Sandbox, T> sandbox) {
+        for (;;) {
+            Detached d = detached;
+            if (d == null) return furnaceOnOwner(what, world);
+            var pending = d.pending;
+            if (pending != null) return org.domi.furnace.compat.nms.NmsEntities.call(d.addWorld, pending, what, () -> world.apply(pending));
+            try {
+                return sandbox.apply(d.goals());
+            } catch (org.domi.furnace.compat.nms.NmsGoals.Moved moved) {
+                // 넣을 엔티티가 막 정해졌다 — 다시 고른다
+            }
+        }
+    }
+
+    /** 호환 모듈 전용(월드 엔티티 칸 쓰기, D5): 주인 스레드에서 서버 칸 조작 하나. 규칙은 다른 월드 엔티티 조작과 같다. 서버 칸이 바뀌었으면 참. */
+    public boolean furnaceDataEdit(String what, org.domi.furnace.api.internal.ChunkInternals.EntityEdit op) { return Boolean.TRUE.equals(furnaceEdit(what, op)); }
+
+    /** 호환 모듈 전용: {@code SynchedEntityData#set} 이 값을 바꾸기 전에 부른다. 월드에 넣은 뒤 남은 칸 객체에 쓰면 UnsupportedNmsCall(서버에 닿지 않는 쓰기를 막는다). */
+    public void furnaceBeforeDataSet() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "SynchedEntityData#set");
+        if (detached == null) throw worldEntityData("SynchedEntityData#set");
+    }
+
+    /**
+     * 호환 모듈 전용: {@code SynchedEntityData#set} 이 값을 바꾼 뒤(바닐라 onSyncedDataUpdated 자리) 부른다. 쓰기를 차례대로 기록하고 칸을 서버 재생으로 다시 채운다.
+     * 바닐라 종류별 훅(크기·상자)은 월드에 넣을 때 서버가 같은 차례로 돌린다(기록은 force — 바닐라에서 훅이 불린 쓰기만 기록되므로 재생도 훅을 부른다).
+     */
+    public void furnaceDataWritten(net.minecraft.network.syncher.EntityDataAccessor<?> accessor, Object value) {
+        Detached d = detached;
+        if (d == null) throw worldEntityData("SynchedEntityData#set");
+        d.add(org.domi.furnace.compat.nms.NmsEntityData.setOp(accessor, value));
+    }
+
+    /** 바닐라 {@code SyncedDataHolder#onSyncedDataUpdated(accessor)}: 칸 쓰기 훅. shim 엔티티의 칸 쓰기는 {@link #furnaceDataWritten} 이 받는다(바닐라 훅 효과는 서버가 낸다). */
+    public void onSyncedDataUpdated(net.minecraft.network.syncher.EntityDataAccessor<?> accessor) {}
+
+    /** 바닐라 {@code SyncedDataHolder#onSyncedDataUpdated(list)}: 클라이언트가 받은 값에 반응한다 — 서버에서는 불리지 않는다. */
+    public void onSyncedDataUpdated(java.util.List<net.minecraft.network.syncher.SynchedEntityData.DataValue<?>> values) {}
+
+    // ------------------------------------------------------------------ 아직 월드에 없는 엔티티 (T-212: FAWE //paste -e)
+
+    /**
+     * 바닐라 {@code Entity#load(tag)}. {@link EntityType#create} 로 만든 엔티티는 조작을 기록해 두었다가 월드에 넣을 때 서버 엔티티에 같은 차례로 재생한다.
+     * 월드의 엔티티는 주인 스레드에서 바로 싣는다(/data 와 같은 길) — 단 tag 의 UUID 가 지금과 다르면 UnsupportedNmsCall(서버의 엔티티 색인이 깨진다).
+     */
+    public void load(net.minecraft.nbt.CompoundTag tag) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#load");
+        if (detached == null) {
+            furnaceEdit("Entity#load", new org.domi.furnace.api.internal.ChunkInternals.EntityEdit.Load(tag.furnace()));
+            return;
+        }
+        Detached d = detachedFor("Entity#load");
+        d.add(new org.domi.furnace.api.internal.ChunkInternals.EntityOp.Load(tag.furnace()));
+        // 바닐라 load 의 자리·방향·UUID(넣을 region 을 고르고 게터가 같은 값을 주게)
+        net.minecraft.nbt.ListTag pos = tag.getList("Pos", 6), rot = tag.getList("Rotation", 5);
+        d.x = clamp(pos.getDouble(0), 3.0000512E7);
+        d.y = clamp(pos.getDouble(1), 2.0E7);
+        d.z = clamp(pos.getDouble(2), 3.0000512E7);
+        float yr = rot.getFloat(0), xr = rot.getFloat(1);
+        if (Float.isFinite(yr)) d.yRot = yr;
+        if (Float.isFinite(xr)) d.xRot = xr;
+        if (tag.hasUUID("UUID")) d.uuid = tag.getUUID("UUID");
+        furnaceDetachedLoaded(tag);
+    }
+
+    /** 아직 월드에 없는 엔티티의 {@link #load} 뒤: 종류별 조각이 바닐라 readAdditionalSaveData 의 값(걸이 방향 등)을 읽어 게터가 같은 값을 주게 한다. */
+    protected void furnaceDetachedLoaded(net.minecraft.nbt.CompoundTag tag) {}
+
+    /** 종류별 조각 전용: 아직 월드에 없는 엔티티인가(EntityType#create 로 만들어 넣기 전). */
+    protected boolean furnaceNotInWorld() { return detached != null; }
+
+    /** 종류별 조각 전용: 아직 월드에 없는 엔티티의 각도(바닐라 setDirection 이 바꾸는 yRot·xRot). */
+    protected void furnaceDetachedRot(float yRot, float xRot) {
+        Detached d = detachedFor("Entity#setRot");
+        d.yRot = yRot;
+        d.xRot = xRot;
+    }
+
+    /** 종류별 조각 전용: 아직 월드에 없는 엔티티에 조작 하나를 기록한다(넣을 때 서버가 차례로 재생). */
+    protected void furnaceDetachedOp(String what, org.domi.furnace.api.internal.ChunkInternals.EntityOp op) { detachedFor(what).add(op); }
+
+    /** 종류별 조각 전용: 월드에 있는 엔티티에 바닐라 조작 하나({@link #furnaceEdit} 와 같은 스레드 규칙). */
+    protected Object furnaceEditOf(String what, org.domi.furnace.api.internal.ChunkInternals.EntityEdit op) { return furnaceEdit(what, op); }
+
+    /** 바닐라 {@code Entity#absMoveTo(x, y, z, yRot, xRot)}. 아직 월드에 없는 엔티티에만 된다({@link #load} 와 같은 규칙). */
+    public void absMoveTo(double x, double y, double z, float yRot, float xRot) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#absMoveTo");
+        Detached d = detachedFor("Entity#absMoveTo");
+        d.add(new org.domi.furnace.api.internal.ChunkInternals.EntityOp.AbsMoveTo(x, y, z, yRot, xRot));
+        d.x = Math.clamp(x, -3.0E7, 3.0E7);
+        d.y = y;
+        d.z = Math.clamp(z, -3.0E7, 3.0E7);
+        d.yRot = yRot % 360.0F;
+        d.xRot = Math.clamp(xRot, -90.0F, 90.0F) % 360.0F;
+    }
+
+    /**
+     * 바닐라 {@code Entity#moveTo(pos)}: 방향은 그대로 두고 그 자리로 옮긴다(이벤트·탈것 내림 없는 "자리 바꿈"). 월드의 엔티티는 Furnace 가 자리만 바꾸는 길이
+     * teleport 뿐이라 그것으로 옮긴다 — 부른 스레드가 주인이면 곧바로, 아니면 주인에게 맡긴다(Bukkit {@code teleport} 와 같은 규칙). 플레이어는 클라이언트에
+     * 알리는 길이 teleport 라 UnsupportedNmsCall 이다. 아직 월드에 없는 엔티티는 {@link #absMoveTo} 처럼 기록해 넣을 때 재생한다.
+     */
+    public void moveTo(net.minecraft.world.phys.Vec3 pos) { moveTo(pos.x, pos.y, pos.z); }
+
+    /** 바닐라 {@code Entity#moveTo(x, y, z)}: 방향은 그대로. {@link #moveTo(net.minecraft.world.phys.Vec3)} 참고. */
+    public void moveTo(double x, double y, double z) { moveTo(x, y, z, getYRot(), getXRot()); }
+
+    /** 바닐라 {@code Entity#moveTo(x, y, z, yRot, xRot)}. {@link #moveTo(net.minecraft.world.phys.Vec3)} 참고. */
+    public void moveTo(double x, double y, double z, float yRot, float xRot) {
+        if (detached != null) {
+            absMoveTo(x, y, z, yRot, xRot);
+            return;
+        }
+        if (f() instanceof org.domi.furnace.api.entity.Player) {
+            throw new UnsupportedNmsCall("Entity#moveTo", "moving a player this way would not tell the client - use the Bukkit teleport");
+        }
+        getBukkitEntity().teleport(new org.bukkit.Location(getBukkitEntity().getWorld(), x, y, z, yRot, xRot));
+    }
+
+    /** 바닐라 {@code Entity#setUUID}. 아직 월드에 없는 엔티티에만 된다({@link #load} 와 같은 규칙). */
+    public void setUUID(UUID uuid) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Entity#setUUID");
+        Detached d = detachedFor("Entity#setUUID");
+        d.add(new org.domi.furnace.api.internal.ChunkInternals.EntityOp.SetUuid(uuid));
+        d.uuid = uuid;
+    }
+
+    private Detached detachedFor(String what) {
+        Detached d = detached;
+        if (d == null) {
+            throw new UnsupportedNmsCall(what, "only an entity made with EntityType#create (not in a world yet) can be changed this way - for an entity in"
+                    + " a world use the Bukkit API or Furnace Entity#editNbt");
+        }
+        return d;
+    }
+
+    private static double clamp(double v, double bound) { return Math.clamp(v, -bound, bound); }
+
+    /**
+     * 호환 모듈 전용: Paper {@code ServerLevel#addEntity}(events = 참: {@code addFreshEntity(entity, reason)}) 와 {@code EntityLookup#addNewEntity}(거짓: 이벤트 없음).
+     * 그 자리의 주인 region 에서 서버 엔티티를 만들어 기록한 조작을 재생해 넣고, 넣었으면 이 shim 을 그 엔티티의 {@code getHandle()} 로 묶는다.
+     */
+    public boolean furnaceAddToWorld(net.minecraft.server.level.ServerLevel level, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason, boolean events) {
+        return furnaceAddResult(level, reason, events) == AddResult.ADDED;
+    }
+
+    /** 넣기 결과: 넣음, 같은 UUID 가 이미 있음(서버가 거절), 그 밖의 거절(이벤트 취소·지워짐·청크 없음). */
+    enum AddResult { ADDED, UUID_TAKEN, REFUSED }
+
+    private AddResult furnaceAddResult(net.minecraft.server.level.ServerLevel level, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason, boolean events) {
+        if (events) generation = false;
+        Detached d = detached;
+        if (d == null) {
+            if (!events) return AddResult.UUID_TAKEN;   // Paper: 이미 있는 UUID 라 거절
+            LOG.log(System.Logger.Level.ERROR, "Attempted Double World add on " + this, new Throwable());
+            return AddResult.ADDED;
+        }
+        if (events && spawnReason == null) spawnReason = reason;
+        if (d.removed) return AddResult.REFUSED;
+        if (events && this instanceof net.minecraft.world.entity.item.ItemEntity item) {
+            // Paper ServerLevel#addEntity: 지운 것 다음에 빈 아이템이면 거짓, 그다음 captureDrops 가 차 있으면 세상에 넣지 않고 목록에 싣고 참(스폰 이벤트 없음)
+            var capture = level.furnaceCaptureDrops();
+            if (capture != null) {
+                if (item.getItem().isEmpty()) return AddResult.REFUSED;
+                capture.add(item);
+                return AddResult.ADDED;
+            }
+        }
+        String id = EntityType.getKey(d.type).toString();
+        int x = (int) Math.floor(d.x), y = (int) Math.floor(d.y), z = (int) Math.floor(d.z);
+        var world = level.getWorld().furnaceHandle();
+        var ops = d.beginAdd(world);
+        String why = spawnReason == null ? null : spawnReason.name();
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.api.internal.ChunkInternals.NmsEntityAdd r;
+        try {
+            r = org.domi.furnace.compat.nms.NmsOwner.call(world, x, y, z, "ServerLevel#addFreshEntity", () -> b.addNmsEntityNow(world, x, z, id, ops, why, events));
+        } catch (RuntimeException | Error ex) {
+            d.endAdd(false);
+            throw ex;
+        }
+        if (r.added() == null) {
+            if (r.discarded()) d.removed = true;   // Paper doEntityAddEventCalling: 이벤트 취소·처리기가 지움이면 그 엔티티를 discard
+            d.endAdd(false);
+            if (r.discarded()) d.onRemoved(true, true);
+            return r.uuidTaken() ? AddResult.UUID_TAKEN : AddResult.REFUSED;
+        }
+        CraftEntity c = d.addedCraft(r.added());
+        c.adoptHandle(this);
+        bukkit = c;
+        detached = null;
+        d.endAdd(true);
+        return AddResult.ADDED;
+    }
+
+    /**
+     * Paper {@code tryAddFreshEntityWithPassengers} 의 넣기 부분: 서버가 UUID 겹침으로 거절했으면 거짓(사전 검사와 넣기 사이에 다른 region 이 같은 UUID 를 쥔 경우도 —
+     * Paper 의 한 스레드 순서로는 검사가 먼저 거짓이 된 것과 같다), 스폰 이벤트 취소는 Paper 처럼 참.
+     */
+    public boolean furnaceTryAddWithPassengers(net.minecraft.server.level.ServerLevel level, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason) {
+        if (furnaceHasDetachedPassengers()) return furnaceAddToWorldWithPassengers(level, reason) != org.domi.furnace.api.internal.ChunkInternals.GroupResult.UUID_TAKEN;
+        return furnaceAddResult(level, reason, true) != AddResult.UUID_TAKEN;
+    }
+
+    /** 호환 모듈 전용: 이 엔티티가 고른 UUID(아직 월드에 없고 정하지 않았으면 null — 넣을 때 무작위로 정해진다). */
+    public UUID furnaceKnownUuid() {
+        Detached d = detached;
+        return d != null ? d.uuid : f().uniqueId();
+    }
+
+    /** 이 패키지 전용: 바닐라 loadEntityRecursive 의 강제 태우기 — 둘 다 아직 월드에 없을 때 기록만 하고 넣을 때 서버가 태운다. */
+    void furnaceRideDetached(Entity vehicle) {
+        Detached d = detachedFor("Entity#startRiding"), v = vehicle.detachedFor("Entity#startRiding");
+        d.linkRide(v, true);   // loadEntityRecursive 는 강제로 태운다(거절되면 연결하지 않는다 — 순환·같은 탈것)
+    }
+
+    /** 호환 모듈 전용: 아직 월드에 없는 승객이 달려 있는가. */
+    public boolean furnaceHasDetachedPassengers() {
+        Detached d = detached;
+        return d != null && !d.passengersCopy().isEmpty();
+    }
+
+    /**
+     * 호환 모듈 전용: Paper {@code addFreshEntityWithPassengers(entity, reason)} 를 {@code EntityType#loadEntityRecursive} 로 만든 탈것·승객 묶음에.
+     * 뿌리 자리의 주인 region 에서 서버가 묶음을 만들어 태운 뒤 함께 넣는다(이벤트 냄). 넣은 엔티티마다 이 shim 들을 그 엔티티의 getHandle 로 묶는다.
+     * 스폰 이벤트를 하나라도 취소하면 묶음 전체를 넣지 않는다(Paper 는 하나씩 넣는다 — user-todo 5e-3 ②).
+     */
+    public org.domi.furnace.api.internal.ChunkInternals.GroupResult furnaceAddToWorldWithPassengers(net.minecraft.server.level.ServerLevel level, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason) {
+        Detached d = detached;
+        if (d == null || d.removed) {
+            return switch (furnaceAddResult(level, reason, true)) {
+                case ADDED -> org.domi.furnace.api.internal.ChunkInternals.GroupResult.ADDED;
+                case UUID_TAKEN -> org.domi.furnace.api.internal.ChunkInternals.GroupResult.UUID_TAKEN;
+                case REFUSED -> org.domi.furnace.api.internal.ChunkInternals.GroupResult.CANCELLED;   // 지워진 엔티티 등 — 아무것도 안 넣었다
+            };
+        }
+        java.util.List<Entity> order = getSelfAndPassengers().toList();
+        for (Entity e : order) {
+            e.generation = false;
+            if (e.spawnReason == null) e.spawnReason = reason;
+        }
+        int x = (int) Math.floor(d.x), y = (int) Math.floor(d.y), z = (int) Math.floor(d.z);
+        var world = level.getWorld().furnaceHandle();
+        var spec = furnaceSpec(world);
+        String why = spawnReason == null ? null : spawnReason.name();
+        var b = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        org.domi.furnace.api.internal.ChunkInternals.NmsGroupAdd group;
+        try {
+            group = org.domi.furnace.compat.nms.NmsOwner.call(world, x, y, z, "ServerLevel#addFreshEntityWithPassengers",
+                    () -> b.addNmsEntityWithPassengersNow(world, x, z, spec, why));
+        } catch (RuntimeException | Error ex) {
+            for (Entity e : order) e.detached.endAdd(false);
+            throw ex;
+        }
+        var added = group.added();
+        for (int i = 0; i < order.size(); i++) {
+            var h = added.get(i);
+            Entity e = order.get(i);
+            Detached ed = e.detached;
+            if (h == null) {
+                ed.endAdd(false);
+                continue;
+            }
+            CraftEntity c = ed.addedCraft(h);
+            c.adoptHandle(e);
+            e.bukkit = c;
+            e.detached = null;
+            ed.endAdd(true);
+        }
+        return group.result();
+    }
+
+    /** 넣을 묶음(넣기를 시작한다 — 끝은 {@link Detached#endAdd}). */
+    private org.domi.furnace.api.internal.ChunkInternals.NmsEntitySpec furnaceSpec(org.domi.furnace.api.world.World world) {
+        Detached d = detached;
+        java.util.List<Entity> riders = d.passengersCopy();
+        java.util.List<org.domi.furnace.api.internal.ChunkInternals.NmsEntitySpec> ps = new java.util.ArrayList<>(riders.size());
+        for (Entity p : riders) ps.add(p.furnaceSpec(world));
+        return new org.domi.furnace.api.internal.ChunkInternals.NmsEntitySpec(EntityType.getKey(d.type).toString(), d.beginAdd(world), ps);
+    }
+
+    /** 바닐라 지움 이유(이름·순서·두 판정이 1.21.1 과 같다). */
+    public enum RemovalReason {
+        KILLED(true, false), DISCARDED(true, false), UNLOADED_TO_CHUNK(false, true), UNLOADED_WITH_PLAYER(false, false), CHANGED_DIMENSION(false, false);
+
+        private final boolean destroy, save;
+
+        RemovalReason(boolean destroy, boolean save) {
+            this.destroy = destroy;
+            this.save = save;
+        }
+
+        public boolean shouldDestroy() { return destroy; }
+
+        public boolean shouldSave() { return save; }
+    }
+
+    /** 아직 월드에 없는 엔티티의 상태. 바닐라 생성자처럼 자리 0,0,0·방향 0 에서 시작한다. 한 스레드가 만들고 넣는다(FAWE 동기 작업). */
+    private static final class Detached implements org.domi.furnace.compat.nms.DetachedEntityHandle.Backing {
+        final EntityType<?> type;
+        final Level level;
+        final java.util.List<org.domi.furnace.api.internal.ChunkInternals.EntityOp> ops = new java.util.ArrayList<>();
+        double x, y, z;
+        float yRot, xRot;
+        UUID uuid;
+        boolean removed;
+        /** 바닐라 생성자 뒤 바꾼 공유 플래그(불 0·투명 5·발광 6) — 게터가 바닐라와 같은 값을 주게 한다. */
+        byte flags;
+        final java.util.List<Entity> passengers = new java.util.ArrayList<>();
+        Entity vehicle;
+        /** 월드 밖 상태 손잡이(처음 {@code getBukkitEntity()} 때 만든다)와 그것을 감싼 Bukkit 엔티티. 잠금 안에서 만든다. */
+        private org.domi.furnace.compat.nms.DetachedEntityHandle handle;
+        private CraftEntity craft;
+        /** 넣기가 끝난 뒤의 서버 엔티티(넣은 뒤 옛 핸들·속성 객체의 쓰기를 거기로 넘긴다). */
+        private volatile org.domi.furnace.api.entity.Entity sealedTarget;
+
+        /** 이 엔티티의 Bukkit 엔티티(처음이면 만든다). shim 을 그 getHandle() 로 삼는다. */
+        synchronized CraftEntity craft(Entity shim) {
+            if (craft == null) {
+                handle = org.domi.furnace.compat.nms.DetachedEntityHandle.create(this);
+                craft = org.domi.furnace.compat.paper.Compat.detachedEntity(handle);
+                craft.adoptHandle(shim);
+            }
+            return craft;
+        }
+
+        /**
+         * Paper {@code LivingEntity#addEffect}·{@code removeEffect}·{@code removeAllEffects} 의 EntityPotionEffectEvent: 월드 밖 엔티티도 부른 때 낸다(월드 검사 없음).
+         * 서버 세션이 효과를 바꾸는 호출 안에서(그 스레드·세션 잠금 안에서) 부른다. -1 취소, 아니면 덮을지(1/0). 재생(넣을 때)은 이 결정을 이벤트 없이 쓴다.
+         */
+        private int potionDecision(org.domi.furnace.api.entity.MobEffect oldEffect, org.domi.furnace.api.entity.MobEffect newEffect,
+                                   org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause cause,
+                                   org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action action, boolean override) {
+            if (!(craft(shim) instanceof org.bukkit.entity.LivingEntity le)) return override ? 1 : 0;
+            var ev = new org.bukkit.event.entity.EntityPotionEffectEvent(le,
+                    oldEffect == null ? null : org.bukkit.craftbukkit.entity.CraftLivingEntity.toBukkit(oldEffect),
+                    newEffect == null ? null : org.bukkit.craftbukkit.entity.CraftLivingEntity.toBukkit(newEffect),
+                    org.bukkit.event.entity.EntityPotionEffectEvent.Cause.valueOf(cause.name()),
+                    org.bukkit.event.entity.EntityPotionEffectEvent.Action.valueOf(action.name()), override);
+            org.bukkit.Bukkit.getPluginManager().callEvent(ev);
+            return ev.isCancelled() ? -1 : ev.isOverride() ? 1 : 0;
+        }
+
+        // ---- DetachedEntityHandle.Backing
+
+        @Override public Object lock() { return this; }
+
+        @Override
+        public UUID uuid() {
+            UUID u = uuid;
+            return u != null ? u : session().entityUuid();
+        }
+
+        @Override public String kind() { return EntityType.getKey(type).toString(); }
+        @Override public int entityId() { return entityId; }
+        @Override public void recordApplied(org.domi.furnace.api.internal.ChunkInternals.EntityOp op) { ops.add(op); }
+
+        @Override
+        public org.domi.furnace.api.world.Location location() {
+            return new org.domi.furnace.api.world.Location(level.getWorld().furnaceHandle().dimension(), x, y, z, yRot, xRot);
+        }
+
+        @Override
+        public synchronized Object recordForResult(org.domi.furnace.api.internal.ChunkInternals.EntityOp.StateCall op) {
+            session();
+            replay(op);   // 순서: 세션에 먼저(실패하면 기록하지 않는다)
+            Object r = session.lastResult();
+            ops.add(op);
+            return r;
+        }
+
+        @Override
+        public org.domi.furnace.api.entity.Entity target() {
+            org.domi.furnace.api.entity.Entity p = pending;
+            return p != null ? p : sealedTarget;
+        }
+
+        @Override public synchronized boolean adding() { return adding; }
+
+        @Override public boolean removed() { return removed; }
+
+        @Override public synchronized void markRemoved() { removed = true; }
+
+        private final org.domi.furnace.compat.nms.DeferredEntityTasks tasks = new org.domi.furnace.compat.nms.DeferredEntityTasks();
+
+        @Override public org.domi.furnace.compat.nms.DeferredEntityTasks deferredTasks() { return tasks; }
+
+        @Override public void retireTasks() { onRemoved(true, true); }   // 핸들의 remove(= discard): 내리고 승객을 내보내고 스케줄러 retire
+
+        /**
+         * 지웠다고 표시한 뒤(Paper setRemoved): 지움 이유가 destroy 면 탄 탈것에서 내리고(stopRiding), 내리는 이유가 아니면(청크 언로드 제외) 승객을 모두 내린 뒤 스케줄러를 retire 한다.
+         * 잠금 밖에서 부른다(retired 콜백은 플러그인 코드).
+         */
+        void onRemoved(boolean destroy, boolean ejectRiders) {
+            if (destroy) linkDismount();
+            if (ejectRiders) linkEject();
+            tasks.retire();
+        }
+
+        /** 월드 밖 엔티티끼리의 탑승 연결을 바꿀 때(탈것·승객 두 엔티티의 목록을 함께 바꾸므로) 잡는 전역 잠금. 잠금 순서는 늘 (shim·세션 잠금 → LINKS)이고 이 잠금 안에서는 다른 잠금을 잡지 않는다(서버 탑승 거울은 세션 잠금 없이 돈다). */
+        static final Object LINKS = new Object();
+
+        /** 탈것·승객 목록은 LINKS 안에서만 읽는다(읽는 쪽은 사본을 쓴다). */
+        Entity vehicleNow() { synchronized (LINKS) { return vehicle; } }
+
+        java.util.List<Entity> passengersCopy() { synchronized (LINKS) { return new java.util.ArrayList<>(passengers); } }
+
+        @Override public boolean hasLinks() { synchronized (LINKS) { return vehicle != null || !passengers.isEmpty(); } }
+
+        private static org.domi.furnace.api.entity.Entity apiOf(Entity e) {
+            Detached d = e.detached;
+            d.craft(e);
+            synchronized (d) { return d.handle; }
+        }
+
+        @Override public Object bukkitEntity() { return craft(shim); }
+
+        @Override
+        public java.util.List<org.domi.furnace.api.entity.Entity> linkedPassengers() {
+            java.util.List<Entity> ps = passengersCopy();
+            java.util.List<org.domi.furnace.api.entity.Entity> out = new java.util.ArrayList<>(ps.size());
+            for (Entity p : ps) if (p.detached != null) out.add(apiOf(p));
+            return out;
+        }
+
+        @Override
+        public org.domi.furnace.api.entity.Entity linkedVehicle() {
+            Entity v = vehicleNow();
+            return v == null || v.detached == null ? null : apiOf(v);
+        }
+
+        /** Paper startRiding(vehicle, true) 의 월드 밖 판: 같은 탈것이면 거짓, 탈것 사슬에 내가 있으면 거짓, 타 있으면 먼저 내리고 태운다(월드 밖은 valid 가 아니라 탑승 이벤트가 없다). */
+        @Override
+        public boolean linkRide(org.domi.furnace.compat.nms.DetachedEntityHandle.Backing vehicleBacking, boolean force) {
+            Detached v = (Detached) vehicleBacking;
+            // 세션은 LINKS 를 잡기 전에 연다 — 효과 처리기(PR 699 potionHook)는 shim·세션 잠금을 쥔 채 플러그인 코드를 부르고, 그 코드가 addPassenger 로 LINKS 를 기다릴 수 있다.
+            // LINKS 안에서 shim·세션 잠금을 기다리면 그 순서가 뒤집혀 교착한다. 그래서 순서는 늘 (shim·세션 잠금 → LINKS) 이고 LINKS 안에서는 다른 잠금을 잡지 않는다.
+            org.domi.furnace.api.internal.ChunkInternals.DetachedEntityData mine, theirs;
+            synchronized (this) { mine = session(); }
+            synchronized (v) { theirs = v.session(); }
+            synchronized (LINKS) {
+                if (v.shim == vehicle) return false;
+                for (Entity e = v.shim; e.detached != null && e.detached.vehicle != null; e = e.detached.vehicle) if (e.detached.vehicle == shim) return false;
+                // 규칙 판정(force 가 아니면 canRide·canAddPassenger — 보트 2명·수레 1명·다시 타기 기다림)은 서버: 두 샌드박스에 같은 연결을 거울처럼 둔다
+                if (!mine.ride(theirs, force)) return false;
+                if (vehicle != null && vehicle.detached != null) vehicle.detached.passengers.remove(shim);
+                vehicle = v.shim;
+                v.passengers.add(shim);
+                return true;
+            }
+        }
+
+        @Override
+        public boolean linkDismount() {
+            synchronized (LINKS) {
+                if (vehicle == null) return false;
+                if (vehicle.detached != null) vehicle.detached.passengers.remove(shim);
+                vehicle = null;
+                var mine = sessionIfOpen();
+                if (mine != null) mine.dismount();   // 샌드박스의 거울(다시 타기 기다림 60 도 거기서 센다)
+                return true;
+            }
+        }
+
+        @Override
+        public boolean linkEject() {
+            synchronized (LINKS) {
+                if (passengers.isEmpty()) return false;
+                var mine = sessionIfOpen();
+                if (mine != null) mine.eject();
+                for (int i = passengers.size() - 1; i >= 0; i--) {   // 바닐라 ejectPassengers: 뒤에서부터
+                    Entity p = passengers.get(i);
+                    if (p.detached != null) p.detached.vehicle = null;
+                }
+                passengers.clear();
+                return true;
+            }
+        }
+
+        /** 스폰 이벤트 전 서버가 넣을 엔티티를 알릴 때: 그 엔티티를 이미 만든 Bukkit 엔티티에 묶고(UUID 예약) 쓰기를 넘기기 시작한다. */
+        private void bind(org.domi.furnace.api.entity.Entity fresh) {
+            pending = fresh;
+            CraftEntity c;
+            synchronized (this) {
+                c = craft;
+            }
+            if (c != null) {
+                Object prev = org.domi.furnace.compat.paper.Compat.bindEntity(c, fresh);
+                synchronized (this) {
+                    boundPrevious = prev;
+                    boundUuid = fresh.uniqueId();
+                }
+            }
+        }
+
+        /** 묶기 전 UUID 표 칸(넣기가 실패하면 되돌린다)과 그 UUID. */
+        private Object boundPrevious;
+        private UUID boundUuid;
+
+        /** {@link #getEntityData()} 를 부른 뒤의 칸(엔티티 데이터 설계 3.2). 서버가 빈 레벨에서 ops 를 재생해 채운다 — 조작이 붙을 때마다 다시 채운다. */
+        net.minecraft.network.syncher.SynchedEntityData data;
+        /** data 를 채우는 서버 재생 상태 — 조작이 붙으면 그 조작만 재생한다(처음부터 다시 재생하지 않는다). */
+        volatile org.domi.furnace.api.internal.ChunkInternals.DetachedEntityData session;
+
+        /** 바닐라 생성자가 받은 엔티티 번호(서버 전역 발급기에서 만들 때 잡는다). 넣은 뒤에도 같은 번호다. */
+        final int entityId;
+
+        /** 이 월드 밖 엔티티의 shim(효과 이벤트의 Bukkit 엔티티를 {@link #craft} 로 얻는다). */
+        private final Entity shim;
+
+        Detached(EntityType<?> type, Level level, Entity shim) {
+            this.type = type;
+            this.level = level;
+            this.shim = shim;
+            // 바닐라 Entity 생성자: 번호(Entity.ENTITY_COUNTER)를 만들 때 받는다 — 같은 순서로 서버 발급기에서 받아 넣을 때 EntityId 로 같은 번호를 쓴다
+            var world = ((net.minecraft.server.level.ServerLevel) level).getWorld().furnaceHandle();
+            this.entityId = org.domi.furnace.compat.nms.NmsChunks.bridge().reserveEntityId(world, EntityType.getKey(type).toString());
+            ops.add(new org.domi.furnace.api.internal.ChunkInternals.EntityOp.EntityId(entityId));
+        }
+
+        /**
+         * 조작 하나를 기록한다. 재생 상태가 있으면(칸을 꺼내 줬거나 선택기를 봤으면) 그 조작을 서버에서 재생하고, 칸을 꺼내 줬으면 그 자리에서 다시 채운다
+         * (setter·load 의 칸 효과가 바닐라처럼 바로 보이게).
+         */
+        synchronized void add(org.domi.furnace.api.internal.ChunkInternals.EntityOp op) {
+            ops.add(op);
+            replay(op);
+        }
+
+        private void replay(org.domi.furnace.api.internal.ChunkInternals.EntityOp op) {
+            if (data != null) org.domi.furnace.compat.nms.NmsEntityData.refresh(data, kind(), session, op);
+            else if (session != null) session.apply(op);
+        }
+
+        /** 이미 열린 샌드박스 세션(없으면 null — 탑승 연결을 만들면 둘 다 열리므로 없으면 연결도 없었다). */
+        private org.domi.furnace.api.internal.ChunkInternals.DetachedEntityData sessionIfOpen() { return session; }
+
+        /** 서버 재생 상태(처음이면 연다). 잠금 안에서. */
+        @Override
+        public org.domi.furnace.api.internal.ChunkInternals.DetachedEntityData session() {
+            if (session == null) {
+                // 생성자 난수 선택(좀비 주민 직업 등)을 미리 본 칸과 넣은 엔티티가 같게: 엔티티 난수 씨앗을 정해 맨 앞에 둔다(바닐라 RandomSource.create() 처럼 씨앗 없는 난수)
+                // (맨 앞 묶음은 EntityId 하나 — 그 앞에 둔다)
+                if (ops.stream().limit(2).noneMatch(o -> o instanceof org.domi.furnace.api.internal.ChunkInternals.EntityOp.EntityRandom)) {
+                    ops.add(0, new org.domi.furnace.api.internal.ChunkInternals.EntityOp.EntityRandom(java.util.concurrent.ThreadLocalRandom.current().nextLong()));
+                }
+                session = org.domi.furnace.compat.nms.NmsEntityData.open(kind(), ops);
+                session.potionHook(this::potionDecision);
+            }
+            return session;
+        }
+
+        // ---- 몹 목표(M3): 선택기는 재생 상태의 샌드박스 몹을 본다. 넣는 동안(adding) 다른 스레드의 조작은 거절하고, 스폰 이벤트 전 넣을 엔티티가 정해지면(pending) 그쪽으로.
+
+        /** 넣는 중(주인 스레드가 ops 를 가져간 뒤 결과까지). 잠금 안에서 바꾼다. */
+        boolean adding;
+        /** 넣는 중 재생을 마친 넣을 엔티티(스폰 이벤트 전에 서버가 알린다). */
+        volatile org.domi.furnace.api.entity.Entity pending;
+        volatile org.domi.furnace.api.world.World addWorld;
+        /** 넣기 결과를 알려 줄 목표 재료. */
+        final java.util.List<org.domi.furnace.compat.nms.NmsGoals.Backing> goalBackings = new java.util.ArrayList<>();
+        private GoalBox goals;
+
+        synchronized GoalBox goals() {
+            if (goals == null) goals = new GoalBox();
+            return goals;
+        }
+
+        /** 넣기 시작: 기록을 가져가고 넣을 엔티티를 받을 훅을 붙인다. */
+        synchronized java.util.List<org.domi.furnace.api.internal.ChunkInternals.EntityOp> beginAdd(org.domi.furnace.api.world.World world) {
+            adding = true;
+            addWorld = world;
+            var out = new java.util.ArrayList<>(ops);
+            out.add(new org.domi.furnace.api.internal.ChunkInternals.EntityOp.AddHook(this::bind));
+            return java.util.List.copyOf(out);
+        }
+
+        /** 넣은 엔티티의 Bukkit 엔티티: 넣기 전에 만든 것이 있으면 그것(예약), 없으면 보통 길. */
+        synchronized CraftEntity addedCraft(org.domi.furnace.api.entity.Entity fresh) {
+            if (craft != null) return craft;
+            return (CraftEntity) org.domi.furnace.compat.paper.Compat.entity(fresh);
+        }
+
+        /** 넣기 끝: 목표 재료의 경로를 정리한다(실패면 샌드박스로). */
+        void endAdd(boolean added) {
+            CraftEntity revert = null;
+            org.domi.furnace.api.entity.Entity was;
+            synchronized (this) {
+                for (var b : goalBackings) org.domi.furnace.compat.nms.NmsGoals.addFinished(b, added);
+                if (added) goalBackings.clear();
+                was = pending;
+                if (added) sealedTarget = was;
+                else if (craft != null) {
+                    revert = craft;
+                    // 확인과 되돌림을 한 잠금 안에서: 취소·UUID 겹침으로 넣지 못했으면 UUID 표를 묶기 전으로
+                    if (boundUuid != null) org.domi.furnace.compat.paper.Compat.unbindEntity(craft, boundUuid, boundPrevious);
+                }
+                boundUuid = null;
+                boundPrevious = null;
+                pending = null;
+                adding = false;
+            }
+            // 넣지 못했으면(취소·실패) Paper 처럼 월드 밖 그대로 — Bukkit 엔티티가 다시 월드 밖 핸들을 가리킨다
+            if (revert != null && was != null) revert.furnaceHandle(handle);
+            if (added && was != null) tasks.forwardTo(was);   // 쌓아 둔 스케줄러 예약은 넣은 엔티티로(잠금 밖에서)
+        }
+
+        final class GoalBox implements org.domi.furnace.compat.nms.NmsGoals.Sandbox {
+            @Override
+            public <T> T locked(String what, java.util.function.Function<org.domi.furnace.api.internal.ChunkInternals.MobGoals, T> task) {
+                synchronized (Detached.this) {
+                    if (adding) {
+                        if (pending != null) throw new org.domi.furnace.compat.nms.NmsGoals.Moved();
+                        throw new org.domi.furnace.compat.nms.UnsupportedNmsCall(what, "the mob is being added to a world on another thread - call it after the add");
+                    }
+                    var g = session().mobGoals();
+                    if (g == null) throw new org.domi.furnace.compat.nms.UnsupportedNmsCall(what, "entity " + kind() + " is not a mob on the server");
+                    return task.apply(g);
+                }
+            }
+
+            @Override
+            public void record(org.domi.furnace.api.internal.ChunkInternals.EntityOp op) {
+                if (!Thread.holdsLock(Detached.this)) throw new IllegalStateException("goal edit outside the lock");
+                session();
+                Detached.this.replay(op);   // 순서: 샌드박스에 먼저(실패하면 기록하지 않는다)
+                ops.add(op);
+            }
+
+            @Override
+            public Object ref(Object ref) { return session().goalRef(ref); }
+
+            @Override
+            public void track(org.domi.furnace.compat.nms.NmsGoals.Backing b) { goalBackings.add(b); }
+        }
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        return detached == null && o instanceof Entity e && e.detached == null && e.getUUID().equals(getUUID());
+    }
+
+    @Override
+    public int hashCode() { return detached != null ? System.identityHashCode(this) : getUUID().hashCode(); }
+
+    @Override
+    public String toString() {
+        Detached d = detached;
+        if (d != null) {
+            return String.format(java.util.Locale.ROOT, "%s['%s'/%s, l='%s', x=%.2f, y=%.2f, z=%.2f]", getClass().getSimpleName(), EntityType.getKey(d.type),
+                    d.uuid, d.level, d.x, d.y, d.z);
+        }
+        var l = f().location();
+        return String.format(java.util.Locale.ROOT, "%s['%s'/%s, l='%s', x=%.2f, y=%.2f, z=%.2f]", getClass().getSimpleName(), getBukkitEntity().getName(), getUUID(), l.world(), l.x(), l.y(), l.z());
+    }
+}

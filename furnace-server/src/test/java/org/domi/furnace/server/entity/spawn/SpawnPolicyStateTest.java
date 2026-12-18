@@ -86,11 +86,12 @@ class SpawnPolicyStateTest {
     void validation() {
         var wsp = new WorldSpawnPolicy();
         assertThrows(IllegalArgumentException.class, () -> wsp.setCap(MobCategory.MONSTER, -1));
-        assertThrows(IllegalArgumentException.class, () -> wsp.setCap(MobCategory.MONSTER, SpawnConfig.MAX_CAP + 1));
         assertThrows(IllegalArgumentException.class, () -> wsp.setCap(MobCategory.MISC, 5), "MISC 는 자연 스폰이 없다");
         assertThrows(IllegalArgumentException.class, () -> wsp.setPlayerCap(UUID.randomUUID(), MobCategory.MISC, 5));
         wsp.setCap(MobCategory.MONSTER, SpawnConfig.MAX_CAP);
         assertEquals(SpawnConfig.MAX_CAP, wsp.state().cap(MobCategory.MONSTER));
+        wsp.setCap(MobCategory.MONSTER, 50_000);   // 플러그인 값은 Paper 처럼 상한 없이 따른다
+        assertEquals(50_000, wsp.state().cap(MobCategory.MONSTER));
     }
 
     @Test
@@ -200,8 +201,8 @@ class SpawnPolicyStateTest {
         List<String> warns = new ArrayList<>();
         SpawnConfig.from(props("spawn.limit.monster", "500", "spawn.limit.monsterz", "5"), warns::add);
         assertEquals(2, warns.size(), warns.toString());
-        assertTrue(warns.stream().anyMatch(w -> w.contains("3배") && w.contains("spawn.limit.monster")), warns.toString());
-        assertTrue(warns.stream().anyMatch(w -> w.contains("알 수 없는") && w.contains("monsterz")), warns.toString());
+        assertTrue(warns.stream().anyMatch(w -> w.contains("3 times") && w.contains("spawn.limit.monster")), warns.toString());
+        assertTrue(warns.stream().anyMatch(w -> w.contains("Unknown setting key") && w.contains("monsterz")), warns.toString());
         assertThrows(IllegalArgumentException.class, () -> SpawnConfig.from(props("spawn.limit.monster", "-1"), w -> {}));
         assertThrows(IllegalArgumentException.class, () -> SpawnConfig.from(props("spawn.limit.monster", "abc"), w -> {}));
         assertThrows(IllegalArgumentException.class, () -> SpawnConfig.from(props("spawn.player-limit.creature", "10001"), w -> {}));

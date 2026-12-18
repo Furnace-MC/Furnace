@@ -1,12 +1,14 @@
 // 바닐라 TargetGoal: 공격 대상을 고르고 유지하는 목표의 기반 — 계속 조건(사거리·시야 기억·팀), 경로 도달 가능성 캐시.
 package org.domi.furnace.server.entity.ai.goal;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import org.domi.furnace.server.entity.Mob;
 import org.domi.furnace.server.entity.Targetable;
 import org.domi.furnace.server.entity.ai.Goal;
 import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 import org.domi.furnace.server.attribute.Attribute;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.goal.target.TargetGoal")
 public abstract class TargetGoal extends Goal {
     private static final int EMPTY_REACH_CACHE = 0, CAN_REACH_CACHE = 1, CANT_REACH_CACHE = 2;
     protected final Mob mob;
@@ -41,7 +43,7 @@ public abstract class TargetGoal extends Goal {
             if (mob.hasLineOfSight(target)) unseenTicks = 0;
             else if (++unseenTicks > reducedTickDelay(unseenMemoryTicks)) return false;
         }
-        mob.setTarget(target);
+        mob.setTarget(target, TargetReason.CLOSEST_ENTITY, true);
         return true;
     }
 
@@ -56,7 +58,7 @@ public abstract class TargetGoal extends Goal {
 
     @Override
     public void stop() {
-        mob.setTarget(null);
+        mob.setTarget(null, TargetReason.FORGOT_TARGET, true);
         targetMob = null;
     }
 

@@ -2,7 +2,8 @@
 // 플러그인이 부트스트랩 훅으로 더한 항목을 서버 시작 때 한 번 읽어 순서·내용을 정한다. /reload 로는 바뀌지 않는다(바닐라와 같다).
 //  - 순서: 파일 id 순(경로 → namespace, 바닐라 ResourceLocation 순서) = 클라가 받는 번호.
 //  - 바닐라 팩 그대로인 항목은 데이터 없이(클라가 아는 minecraft:core), 데이터 팩·플러그인 항목은 네트워크 NBT 를 싣는다.
-//  - 바이옴·차원 타입은 base 에 이미 붙어 온다(플러그인 W2 몫, 그대로 둔다). 피해 유형·채팅 유형은 아직 내장 목록.
+//  - 바이옴·차원 타입은 base 에 이미 붙어 온다(플러그인 W2 몫, 그대로 둔다). 피해 유형은 아직 내장 목록.
+//  - 채팅 유형은 목록·전송 데이터만 팩에서 읽는다(Paper 내장 팩의 paper:raw 포함). 서버가 쓰는 장식은 ChatType 에 아는 것뿐이다.
 // 차이: 바닐라는 항목 하나라도 읽지 못하면 월드를 열지 않는다. Furnace 는 그 항목만 빼고 오류를 남긴다.
 package org.domi.furnace.server.data;
 
@@ -23,14 +24,16 @@ import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.registry.RegistrySet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.resources.RegistryDataLoader")
 public final class DynamicRegistries {
 
     private static final Logger log = LoggerFactory.getLogger("Furnace");
 
     /** 데이터 팩에서 읽는 동기화 레지스트리. */
     public static final List<String> DATA_DRIVEN = List.of(
-            "minecraft:banner_pattern", "minecraft:enchantment", "minecraft:jukebox_song", "minecraft:painting_variant",
+            "minecraft:banner_pattern", "minecraft:chat_type", "minecraft:enchantment", "minecraft:jukebox_song", "minecraft:painting_variant",
             "minecraft:trim_material", "minecraft:trim_pattern", "minecraft:wolf_variant");
 
     /** 플러그인이 부트스트랩 훅으로 더한 항목(데이터 팩 JSON 과 같은 꼴). 같은 id 의 데이터 팩 파일이 있으면 그쪽이 이긴다. */
@@ -72,6 +75,12 @@ public final class DynamicRegistries {
 
     /** base(내장 목록)에서 데이터 주도 레지스트리를 rm·플러그인 항목으로 다시 만든다. */
     public static DynamicRegistries load(RegistrySet base, ResourceManager rm, List<Contribution> contributions) {
+        return load(base, rm, contributions, null);
+    }
+
+    /** 위와 같고, 형식 어댑터(editor, 없으면 null)가 마법부여 항목을 고치거나 더할 수 있다(Paper RegistryEvents.ENCHANTMENT). */
+    public static DynamicRegistries load(RegistrySet base, ResourceManager rm, List<Contribution> contributions,
+                                         org.domi.furnace.api.registry.RegistryEditor editor) {
         RegistrySet set = base;
         Map<String, Map<String, JsonObject>> defs = new HashMap<>();
         Map<String, Map<String, String>> sources = new HashMap<>();
@@ -110,6 +119,7 @@ public final class DynamicRegistries {
                     entries.put(id, new Def(json.getAsJsonObject(), PackRepository.VANILLA.equals(pack), pack));
                 }
             }
+            if (editor != null && registry.equals("minecraft:enchantment") && wantsEnchantments(editor)) editEnchantments(entries, editor);
             // 내장 목록(바닐라 core 팩)은 늘 있다 — 바닐라 데이터를 읽지 못하고 돌 때(시험 등)도 번호가 클라와 맞게 정의 없이 넣는다
             for (String b : base.entries(registry)) entries.putIfAbsent(ResourceId.parse(b), new Def(null, true, null));
             List<String> ids = new ArrayList<>(entries.size());
@@ -128,6 +138,63 @@ public final class DynamicRegistries {
             sources.put(registry, Collections.unmodifiableMap(src));
         }
         return new DynamicRegistries(set, defs, sources);
+    }
+
+    private static final String EDITOR_SOURCE = "plugin:paper-registry-events";
+
+    private static boolean wantsEnchantments(org.domi.furnace.api.registry.RegistryEditor editor) {
+        try {
+            return editor.wantsEnchantments();
+        } catch (RuntimeException e) {
+            log.error("A registry editor failed to answer for minecraft:enchantment", e);
+            return false;
+        }
+    }
+
+    /**
+     * Paper registerWithListeners / runFreezeListeners: 항목마다 추가 사건(정의를 바꿔 돌려주면 대체)을, 다 읽은 뒤 고정 사건(항목 더하기)을 부른다.
+     * 정의를 읽을 수 없는 항목(바닐라 데이터를 못 구한 환경의 내장 항목)은 사건을 건너뛴다. 어댑터가 던지면 오류를 남기고 그 항목은 그대로 둔다.
+     */
+    private static void editEnchantments(Map<ResourceId, Def> entries, org.domi.furnace.api.registry.RegistryEditor editor) {
+        for (var e : new ArrayList<>(entries.entrySet())) {
+            Def d = e.getValue();
+            if (d.json() == null) continue;
+            applyEnchantmentEdit(entries, e.getKey(), d, editor);
+        }
+        try {
+            editor.enchantmentsFreeze(new org.domi.furnace.api.registry.RegistryEditor.EnchantmentAdder() {
+                @Override
+                public void add(String key, org.domi.furnace.api.registry.EnchantmentDefinition definition) {
+                    ResourceId id = ResourceId.tryParse(key);
+                    if (id == null) throw new IllegalArgumentException("invalid key (namespace:path): " + key);
+                    if (entries.containsKey(id)) throw new IllegalArgumentException("Tried to register a duplicate key: " + id);
+                    Def added = new Def(EnchantmentCodec.json(definition), false, EDITOR_SOURCE);
+                    entries.put(id, added);
+                    applyEnchantmentEdit(entries, id, added, editor);
+                }
+
+                @Override
+                public boolean contains(String key) {
+                    ResourceId id = ResourceId.tryParse(key);
+                    return id != null && entries.containsKey(id);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.error("A registry editor failed while freezing minecraft:enchantment", e);
+        }
+    }
+
+    private static void applyEnchantmentEdit(Map<ResourceId, Def> entries, ResourceId id, Def d, org.domi.furnace.api.registry.RegistryEditor editor) {
+        try {
+            var old = EnchantmentCodec.definition(d.json());
+            var edited = editor.enchantmentAdded(id.toString(), old);
+            if (edited == null || edited.equals(old)) return;
+            JsonObject merged = d.json().deepCopy();   // 효과(effects) 같은 다루지 않는 필드는 그대로 둔다
+            for (var f : EnchantmentCodec.json(edited).entrySet()) merged.add(f.getKey(), f.getValue());
+            entries.put(id, new Def(merged, false, EDITOR_SOURCE));
+        } catch (RuntimeException e) {
+            log.error("A registry editor failed on the enchantment {}; it stays as defined", id, e);
+        }
     }
 
     public RegistrySet registries() { return registries; }
@@ -163,6 +230,7 @@ public final class DynamicRegistries {
                 yield range(o, "weight", 1, 1024) != null ? range(o, "weight", 1, 1024) : range(o, "max_level", 1, 255);
             }
             case "minecraft:banner_pattern" -> req(o, "asset_id", "translation_key");
+            case "minecraft:chat_type" -> req(o, "chat", "narration");
             case "minecraft:trim_material" -> req(o, "asset_name", "ingredient", "item_model_index", "description");
             case "minecraft:trim_pattern" -> req(o, "asset_id", "template_item", "description");
             case "minecraft:jukebox_song" -> req(o, "sound_event", "description", "length_in_seconds", "comparator_output");

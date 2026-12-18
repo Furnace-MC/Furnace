@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import org.domi.furnace.server.net.protocol.Packet;
 import org.domi.furnace.server.net.protocol.play.AddEntity;
-import org.domi.furnace.server.net.protocol.play.BundleDelimiter;
 import org.domi.furnace.server.net.protocol.play.MoveEntity;
 import org.domi.furnace.server.net.protocol.play.RemoveEntities;
 import org.domi.furnace.server.net.protocol.play.RotateHead;
@@ -18,6 +17,7 @@ import org.domi.furnace.server.net.protocol.play.SetEntityData;
 import org.domi.furnace.server.net.protocol.play.SetEntityMotion;
 import org.domi.furnace.server.net.protocol.play.TeleportEntity;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.behavior.EntityTracker")
 public final class EntityTracker {
 
     /** 보는 플레이어 쪽에서 필요한 것: 시야 거리(청크)·그 청크가 보내졌는지. */
@@ -25,6 +25,9 @@ public final class EntityTracker {
         int viewDistance(Player p);
 
         boolean chunkTracked(Player p, int chunkX, int chunkZ);
+
+        /** p 가 e 를 새로 보기 시작했다(seenBy 에 들어감) — 레벨이 플레이어별 "보는 엔티티" 색인을 고친다(T-017). */
+        default void startedSeeing(Player p, Entity e) {}
     }
 
     private final Entity entity;
@@ -33,6 +36,8 @@ public final class EntityTracker {
     private final boolean trackDelta;
     /** 보는 플레이어 → 이 region 에 없는 채로 지난 틱 수(넘겨진 플레이어를 잠시 기다린다). */
     private final Map<Player, Integer> seenBy = new LinkedHashMap<>();
+    /** seenBy 의 보는 사람 사본 — 바뀔 때만 다시 만든다. 다른 스레드가 읽는다(호환 계층의 NMS 추적 방송). */
+    private volatile List<Player> viewers = List.of();
     public long lastSectionKey;
     // ServerEntity
     private double baseX, baseY, baseZ;
@@ -74,16 +79,25 @@ public final class EntityTracker {
 
     public int seenByCount() { return seenBy.size(); }
 
+    /** 추적 거리(블록, 방송 비율 적용). */
+    public int range() { return range; }
+
+    /** 보는 사람마다(엔티티를 다른 레벨로 옮길 때 그 레벨 색인에 올린다). */
+    public void forEachViewer(java.util.function.Consumer<Player> out) {
+        for (Player p : seenBy.keySet()) out.accept(p);
+    }
+
     // ------------------------------------------------------------------ 보임(TrackedEntity.updatePlayer)
 
     public void updatePlayers(Iterable<Player> players, Viewers v) {
         for (Player p : players) updatePlayer(p, v);
     }
 
-    public void updatePlayer(Player p, Viewers v) {
+    /** 보임을 다시 정한다. 끝난 뒤 p 가 이 엔티티를 보는가(seenBy 에 있는가)를 돌려준다. */
+    public boolean updatePlayer(Player p, Viewers v) {
         if (p.isDisconnected()) {
-            seenBy.remove(p);
-            return;
+            if (seenBy.remove(p) != null) publish();
+            return false;
         }
         double dx = p.x() - entity.x(), dz = p.z() - entity.z();
         double r = Math.min(range, v.viewDistance(p) * 16);
@@ -92,19 +106,25 @@ public final class EntityTracker {
         if (visible) {
             if (!seenBy.containsKey(p)) {
                 seenBy.put(p, 0);
+                publish();
+                v.startedSeeing(p, entity);
                 addPairing(p);
             } else {
                 seenBy.put(p, 0);
             }
+            return true;
         } else if (seenBy.remove(p) != null) {
+            publish();
             removePairing(p);
         }
+        return false;
     }
 
     /**
      * region 이 매 틱: 이 region 에 없는 보는 사람(다른 region 으로 넘겨졌거나 나감)을 grace 틱 뒤 뺀다. 나간 사람에게는 보내지 않는다.
      */
     public void dropAbsent(java.util.function.Predicate<Player> present, int graceTicks) {
+        int before = seenBy.size();
         for (Iterator<Map.Entry<Player, Integer>> it = seenBy.entrySet().iterator(); it.hasNext(); ) {
             var e = it.next();
             Player p = e.getKey();
@@ -120,6 +140,7 @@ public final class EntityTracker {
                 e.setValue(e.getValue() + 1);
             }
         }
+        if (seenBy.size() != before) publish();
     }
 
     /** 엔티티가 없어졌다(broadcastRemoved) — 보는 사람 모두에게 지운다. */
@@ -130,22 +151,35 @@ public final class EntityTracker {
             entity.onStopSeenBy(p);
         }
         seenBy.clear();
+        publish();
     }
 
     public void removePlayer(Player p) {
-        if (seenBy.remove(p) != null) removePairing(p);
+        if (seenBy.remove(p) != null) {
+            publish();
+            removePairing(p);
+        }
     }
 
     /** 보는 사람 목록 사본(플러그인 모습 규칙이 바뀌어 다시 스폰할 때). */
     public List<Player> viewersSnapshot() { return new ArrayList<>(seenBy.keySet()); }
 
+    /** 보는 사람 사본(바닐라 seenBy) — 아무 스레드. 주인 스레드의 마지막 변경까지 보인다. */
+    public List<Player> viewersAnyThread() { return viewers; }
+
+    private void publish() { viewers = List.copyOf(seenBy.keySet()); }
+
     /** 패킷 없이 보는 사람에서 뺀다(차원 이동). */
     public void forgetPlayer(Player p) {
-        if (seenBy.remove(p) != null) entity.onStopSeenBy(p);
+        if (seenBy.remove(p) != null) {
+            publish();
+            entity.onStopSeenBy(p);
+        }
     }
 
     /** addPairing: 스폰 묶음(add_entity, 데이터, 속도). */
     private void addPairing(Player p) {
+        if (entity.level() != null) entity.level().gameEvents().playerTrackEntity(p, entity);   // 플러그인 PlayerTrackEntityEvent(구독자가 있을 때만)
         List<Packet> list = new ArrayList<>(4);
         Packet custom = entity.customSpawnPacket(baseX, baseY, baseZ);
         list.add(custom != null ? custom : new AddEntity(entity.id(), entity.uuid(), entity.type().id(), baseX, baseY, baseZ, xRotp, yRotp, yHeadRotp,
@@ -167,9 +201,7 @@ public final class EntityTracker {
         if (entity.isVehicle()) list.add(org.domi.furnace.server.net.protocol.play.SetPassengers.of(entity));
         if (entity.isPassenger()) list.add(org.domi.furnace.server.net.protocol.play.SetPassengers.of(entity.vehicle()));
         if (entity instanceof Leashable m && m.isLeashed()) list.add(new org.domi.furnace.server.net.protocol.play.SetEntityLink(entity.id(), m.getLeashHolder().id()));   // aqt.addPairing
-        p.send(BundleDelimiter.INSTANCE);
-        for (Packet pkt : list) p.send(pkt);
-        p.send(BundleDelimiter.INSTANCE);
+        p.sendBundle(list);   // ServerEntity.addPairing: ClientboundBundlePacket — 한 작업으로 써서 다른 패킷이 끼지 않는다
         entity.onStartSeenBy(p);
     }
 

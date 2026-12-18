@@ -2,6 +2,7 @@
 // 분기·반올림은 바닐라 ServerPlayer.checkMovementStatistics(aqv.b)·checkRidingStatistics(aqv.q)·Player.actuallyHurt(cmx.f) 바이트코드 대조 결과.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
@@ -28,7 +29,7 @@ class MovementDamageStatsTest {
     @BeforeAll
     static void install() {
         ItemContext.install(new org.domi.furnace.server.data.TagRegistries(
-                org.domi.furnace.server.net.registry.RegistrySet.load("registries/1.21.1.txt")));
+                org.domi.furnace.server.net.registry.RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     @BeforeEach
@@ -202,6 +203,15 @@ class MovementDamageStatsTest {
         creative.vitals().onMove(0, -6, 0, false, false, false, false, false, false, null, "minecraft:stone", false);
         creative.vitals().onMove(0, 0, 0, false, true, false, false, false, false, null, "minecraft:stone", false);
         assertEquals(0, creative.stats().get("minecraft:fall_one_cm"), "mayfly 면 causeFallDamage 가 통계 전에 끝난다");
+    }
+
+    @Test
+    void flyingFallDamageTrueCountsTheFallLikePaper() {
+        Player creative = newPlayer(GameMode.CREATIVE);
+        creative.vitals().setFlyingFallDamage(true);   // Paper Player.flyingFallDamage = TriState.TRUE
+        creative.vitals().onMove(0, -6, 0, false, false, false, false, false, false, null, "minecraft:stone", false);
+        creative.vitals().onMove(0, 0, 0, false, true, false, false, false, false, null, "minecraft:stone", false);
+        assertTrue(creative.stats().get("minecraft:fall_one_cm") > 0, "비행 가능이어도 낙하로 센다");
     }
 
     private void fall(double blocks) {

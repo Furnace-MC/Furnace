@@ -17,8 +17,9 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.camel.Camel")
 public class Camel extends AbstractHorse {
-    public static final int DATA_DASH = 18, DATA_LAST_POSE_CHANGE_TICK = 19;
+    public static final int DATA_DASH = EntityDataIds.Camel_DASH, DATA_LAST_POSE_CHANGE_TICK = EntityDataIds.Camel_LAST_POSE_CHANGE_TICK;
     public static final float BABY_SCALE = 0.45F;
     public static final int DASH_COOLDOWN_TICKS = 55;
     public static final int MAX_HEAD_Y_ROT = 30;
@@ -101,11 +102,11 @@ public class Camel extends AbstractHorse {
         else super.refreshBabyDimensions();
     }
 
-    /** 자세가 바뀌면 몸 크기를 다시 잰다(Entity.onSyncedDataUpdated(DATA_POSE) → refreshDimensions). */
+    /** Camel.onSyncedDataUpdated: 질주 칸이 바뀌면(첫 틱 제외) 쿨다운이 0 일 때 55. 서버에서도 불려 dash_ready 소리가 난다. 자세는 Entity 훅이 크기를 다시 잰다. */
     @Override
-    public void setPose(int pose) {
-        super.setPose(pose);
-        refreshBabyDimensions();
+    protected void onSyncedDataUpdated(int index) {
+        if (!firstTick && index == DATA_DASH) dashCooldown = dashCooldown == 0 ? DASH_COOLDOWN_TICKS : dashCooldown;
+        super.onSyncedDataUpdated(index);
     }
 
     @Override protected boolean canEatGrass() { return false; }
@@ -240,9 +241,9 @@ public class Camel extends AbstractHorse {
     protected boolean handleEating(Player p, ItemStack s) {
         if (!isFood(s)) return false;
         boolean canHeal = health() < maxHealth();
-        if (canHeal) heal(2.0F);
+        if (canHeal) heal(2.0F, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.EATING);
         boolean canAge = isTamed() && getAge() == 0 && canFallInLove();
-        if (canAge) setInLove(p);
+        if (canAge) setInLove(p, s);
         boolean baby = isBaby();
         if (baby) ageUp(10);
         if (!canHeal && !canAge && !baby) return false;
@@ -279,12 +280,7 @@ public class Camel extends AbstractHorse {
 
     public boolean isDashing() { return (Boolean) entityData.get(DATA_DASH); }
 
-    /** setDashing + onSyncedDataUpdated(DASH): 값이 바뀌면(첫 틱 제외) 질주 쿨다운이 0 일 때 55 로. 서버에서도 불려 dash_ready 소리가 난다. */
-    public void setDashing(boolean v) {
-        boolean changed = (Boolean) entityData.get(DATA_DASH) != v;
-        entityData.set(DATA_DASH, v);
-        if (changed && !firstTick) dashCooldown = dashCooldown == 0 ? DASH_COOLDOWN_TICKS : dashCooldown;
-    }
+    public void setDashing(boolean v) { entityData.set(DATA_DASH, v); }
 
     /** 마지막 자세가 바뀐 틱이 음수면 앉은 상태(양수면 선 상태). */
     public boolean isCamelSitting() { return (Long) entityData.get(DATA_LAST_POSE_CHANGE_TICK) < 0L; }
@@ -293,36 +289,44 @@ public class Camel extends AbstractHorse {
 
     public boolean isVisuallySittingDown() { return isCamelSitting() && getPoseTime() < SITTING_TO_STANDING_TICKS && getPoseTime() >= 0L; }
 
-    /** Camel.canCamelChangePose = wouldNotSuffocateAtTargetPose(앉았으면 선 자세, 아니면 앉은 자세): 그 자세 몸 상자(1e-7 줄임)에 블록 충돌이 없다. */
+    /** Camel.canCamelChangePose = wouldNotSuffocateAtTargetPose(앉았으면 선 자세, 아니면 앉은 자세): 그 자세 몸 상자에 블록 충돌(noBlockCollision(this, …))이 없다. */
     public boolean canChangePose() {
         float s = getAgeScale();
         float w = EntityType.CAMEL.width() * s, h = (isCamelSitting() ? EntityType.CAMEL.height() : SITTING_HEIGHT) * s;
         double hw = w / 2.0;
-        return level.noCollision(new AABB(x() - hw, y(), z() - hw, x() + hw, y() + h, z() + hw).deflate(1.0E-7));
+        return level.noBlockCollision(this, new AABB(x() - hw, y(), z() - hw, x() + hw, y() + h, z() + hw));
     }
 
-    public void sitDown() {
-        if (!isCamelSitting()) {
+    public void sitDown() { sitDown(level.gameTime()); }
+
+    public void standUp() { standUp(level.gameTime()); }
+
+    public void standUpInstantly() { standUpInstantly(level.gameTime()); }
+
+    /** 게임 시간을 받는 판: 월드 밖 낙타(플러그인 NPC)를 샌드박스에서 재생할 때 호출한 월드의 시간을 쓴다(바닐라는 엔티티의 level 시간). */
+    public void sitDown(long gameTime) {
+        // Paper: 서 있을 때만 EntityToggleSitEvent(취소면 그대로)
+        if (!isCamelSitting() && (level == null || level.gameEvents().entityToggleSit(this, true))) {
             makeSound("entity.camel.sit");
             setPose(POSE_SITTING);
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_ACTION);
-            resetLastPoseChangeTick(-level.gameTime());
+            resetLastPoseChangeTick(-gameTime);
         }
     }
 
-    public void standUp() {
-        if (isCamelSitting()) {
+    public void standUp(long gameTime) {
+        if (isCamelSitting() && (level == null || level.gameEvents().entityToggleSit(this, false))) {
             makeSound("entity.camel.stand");
             setPose(POSE_STANDING);
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_ACTION);
-            resetLastPoseChangeTick(level.gameTime());
+            resetLastPoseChangeTick(gameTime);
         }
     }
 
-    public void standUpInstantly() {
+    public void standUpInstantly(long gameTime) {
         setPose(POSE_STANDING);
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_ACTION);
-        resetLastPoseChangeTickToFullStand(level.gameTime());
+        resetLastPoseChangeTickToFullStand(gameTime);
     }
 
     private void resetLastPoseChangeTick(long t) { entityData.set(DATA_LAST_POSE_CHANGE_TICK, t); }

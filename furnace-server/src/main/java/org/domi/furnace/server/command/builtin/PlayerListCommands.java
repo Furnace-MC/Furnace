@@ -30,7 +30,9 @@ import org.domi.furnace.server.players.IpBanListEntry;
 import org.domi.furnace.server.players.PlayerLists;
 import org.domi.furnace.server.players.UserBanListEntry;
 import org.domi.furnace.server.players.UserWhiteListEntry;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort({"net.minecraft.server.commands.OpCommand", "net.minecraft.server.commands.DeOpCommands", "net.minecraft.server.commands.WhitelistCommand", "net.minecraft.server.commands.BanPlayerCommands", "net.minecraft.server.commands.BanIpCommands", "net.minecraft.server.commands.BanListCommands", "net.minecraft.server.commands.PardonCommand", "net.minecraft.server.commands.PardonIpCommand"})
 public final class PlayerListCommands {
 
     private static final SimpleCommandExceptionType ERROR_ALREADY_OP = err("commands.op.failed");
@@ -125,10 +127,10 @@ public final class PlayerListCommands {
 
     /** 바닐라 kickUnlistedPlayers — enforce-whitelist 이고 화이트리스트가 켜져 있으면 목록에 없는(OP 아닌) 접속자를 내보낸다. */
     public static void kickUnlistedPlayers(ServerCore server) {
-        if (!server.settings().get().enforceWhitelist || !server.lists().isUsingWhitelist()) return;
+        if (!server.enforceWhitelist() || !server.lists().isUsingWhitelist()) return;
         for (Player p : server.players()) {
             if (!server.lists().isWhiteListed(ServerCore.profileOf(p))) {
-                p.kick(new Disconnect(Text.translatable("multiplayer.disconnect.not_whitelisted")));
+                p.kick(new Disconnect(Text.translatable("multiplayer.disconnect.not_whitelisted")), org.domi.furnace.api.event.player.PlayerKickEvent.Cause.WHITELIST);
             }
         }
     }
@@ -240,7 +242,7 @@ public final class PlayerListCommands {
                 i++;
                 source.sendSuccess(() -> Text.translatable("commands.ban.success", name(p), Text.text(entry.getReason())), true);
                 Player online = source.getServer().playerByUuid(p.id());
-                if (online != null) online.kick(new Disconnect(Text.translatable("multiplayer.disconnect.banned")));
+                if (online != null) online.kick(new Disconnect(Text.translatable("multiplayer.disconnect.banned")), org.domi.furnace.api.event.player.PlayerKickEvent.Cause.BANNED);
             }
         }
         if (i == 0) throw ERROR_ALREADY_BANNED.create();
@@ -274,7 +276,7 @@ public final class PlayerListCommands {
         if (!affected.isEmpty()) {
             source.sendSuccess(() -> Text.translatable("commands.banip.info", affected.size(), EntitySelector.joinNames(affected)), true);
         }
-        for (Player p : affected) p.kick(new Disconnect(Text.translatable("multiplayer.disconnect.ip_banned")));
+        for (Player p : affected) p.kick(new Disconnect(Text.translatable("multiplayer.disconnect.ip_banned")), org.domi.furnace.api.event.player.PlayerKickEvent.Cause.IP_BANNED);
         return affected.size();
     }
 

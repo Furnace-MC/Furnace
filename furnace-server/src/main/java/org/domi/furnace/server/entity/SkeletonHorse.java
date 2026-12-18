@@ -7,6 +7,7 @@ import org.domi.furnace.server.attribute.AttributeMap;
 import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.horse.SkeletonHorse")
 public class SkeletonHorse extends AbstractHorse {
     private boolean isTrap;
     private int trapTime;
@@ -35,7 +36,7 @@ public class SkeletonHorse extends AbstractHorse {
     @Override
     public void tick() {
         super.tick();
-        if (isTrap() && trapTime++ >= 18000) discard();
+        if (isTrap() && trapTime++ >= 18000) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
     }
 
     @Override
@@ -53,6 +54,10 @@ public class SkeletonHorse extends AbstractHorse {
     }
 
     public boolean isTrap() { return isTrap; }
+
+    public int trapTime() { return trapTime; }
+
+    public void setTrapTime(int v) { trapTime = v; }
 
     private final TrapGoal trapGoal = new TrapGoal(this);
 
@@ -77,7 +82,7 @@ public class SkeletonHorse extends AbstractHorse {
             double x = horse.x(), y = horse.y(), z = horse.z(), d = 10.0;
             horse.level().forEachPlayerIn(new AABB(x - d, y - d, z - d, x + d, y + d, z + d), p -> {
                 double dx = p.x() - x, dy = p.y() - y, dz = p.z() - z;
-                if (p.vitals().health() > 0.0F && p.gameMode() != org.domi.furnace.server.world.GameMode.SPECTATOR && dx * dx + dy * dy + dz * dz < d * d) found[0] = true;
+                if (p.affectsSpawning() && p.vitals().health() > 0.0F && p.gameMode() != org.domi.furnace.server.world.GameMode.SPECTATOR && dx * dx + dy * dy + dz * dz < d * d) found[0] = true;
             });
             return found[0];
         }
@@ -92,7 +97,7 @@ public class SkeletonHorse extends AbstractHorse {
             LightningBolt bolt = new LightningBolt(level, level.nextEntityId());
             bolt.moveTo(horse.x(), horse.y(), horse.z(), bolt.yRot(), bolt.xRot());
             bolt.setVisualOnly(true);
-            level.addFreshEntity(bolt);
+            level.strikeLightning(bolt, org.domi.furnace.server.plugin.GameEvents.LIGHTNING_TRAP);
             Skeleton rider = createSkeleton(diff, horse);
             rider.startRiding(horse);
             level.addFreshEntityWithPassengers(rider.spawnReason("TRAP"));
@@ -165,5 +170,5 @@ public class SkeletonHorse extends AbstractHorse {
 
     /** SkeletonHorse.playSwimSound: 땅 위면 크기 0.3 고정, 아니면 min(0.1, 크기 ×25). */
     @Override
-    protected void playSwimSound(float volume) { super.playSwimSound(onGround() ? 0.3F : Math.min(0.1F, volume * 25.0F)); }
+    public void playSwimSound(float volume) { super.playSwimSound(onGround() ? 0.3F : Math.min(0.1F, volume * 25.0F)); }
 }

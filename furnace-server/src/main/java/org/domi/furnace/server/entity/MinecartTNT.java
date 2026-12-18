@@ -8,6 +8,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.vehicle.MinecartTNT")
 public class MinecartTNT extends AbstractMinecart {
 
     private int fuse = -1;
@@ -23,6 +24,12 @@ public class MinecartTNT extends AbstractMinecart {
     public int getFuse() { return fuse; }
 
     public boolean isPrimed() { return fuse > -1; }
+
+    /** API 쓰기: 남은 심지를 그대로 정한다(Paper CraftMinecartTNT.setFuseTicks). */
+    public void setFuse(int v) { fuse = v; }
+
+    /** API 폭발(Paper CraftMinecartTNT.explode(power)). */
+    public void explodeByApi(double power) { explode(power); }
 
     @Override
     public void tick() {
@@ -73,10 +80,14 @@ public class MinecartTNT extends AbstractMinecart {
     protected void explode(Targetable causing, double power) {
         double d = Math.sqrt(power);
         if (d > 5.0) d = 5.0;
-        float radius = (float) (4.0 + random.nextDouble() * 1.5 * d);
-        if (causing != null) level.explode(this, causing, x(), y(), z(), radius, false, level.destroyType("TNT"));
-        else level.explode(this, x(), y(), z(), radius, false, level.destroyType("TNT"));
-        discard();
+        var prime = level.gameEvents().explosionPrime(this, (float) (4.0 + random.nextDouble() * 1.5 * d), false);
+        if (prime == null) {   // Paper: 취소하면 불이 꺼지고 수레는 남는다
+            fuse = -1;
+            return;
+        }
+        if (causing != null) level.explode(this, causing, x(), y(), z(), prime.radius(), prime.fire(), level.destroyType("TNT"));
+        else level.explode(this, x(), y(), z(), prime.radius(), prime.fire(), level.destroyType("TNT"));
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.EXPLODE);
     }
 
     /** causeFallDamage: 3 이상 떨어지면 (거리/10)² 세기로 터진다. */

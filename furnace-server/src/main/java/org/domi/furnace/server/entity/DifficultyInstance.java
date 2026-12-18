@@ -1,6 +1,7 @@
 // 바닐라 DifficultyInstance: 난이도·월드 시간·청크에서 보낸 시간·달 밝기로 정하는 실효 난이도(effectiveDifficulty)와 특수 배율.
 package org.domi.furnace.server.entity;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.DifficultyInstance")
 public final class DifficultyInstance {
     private final int difficulty;   // 0 평화 · 1 쉬움 · 2 보통 · 3 어려움
     private final float effectiveDifficulty;
@@ -14,6 +15,16 @@ public final class DifficultyInstance {
         this.difficulty = difficulty;
         float e = calculate(difficulty, dayTime, inhabitedTime, moonBrightness);
         this.effectiveDifficulty = localMultiplier == 1.0F ? e : e * localMultiplier;
+    }
+
+    private DifficultyInstance(int difficulty, float effectiveDifficulty, boolean raw) {
+        this.difficulty = difficulty;
+        this.effectiveDifficulty = effectiveDifficulty;
+    }
+
+    /** 이미 계산된 실효 난이도로(플러그인 레벨이 돌려준 DifficultyInstance — T-221). */
+    public static DifficultyInstance ofEffective(int difficulty, float effectiveDifficulty) {
+        return new DifficultyInstance(difficulty, effectiveDifficulty, true);
     }
 
     public int difficulty() { return difficulty; }

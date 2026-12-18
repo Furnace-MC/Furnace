@@ -1,6 +1,8 @@
 package org.bukkit.plugin;
 
+import org.domi.furnace.compat.i18n.CompatLang;
 import java.io.File;
+import java.lang.invoke.MethodHandle;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.AbstractMap;
@@ -36,6 +38,7 @@ import org.domi.furnace.compat.paper.BukkitPluginAdapter;
 import org.domi.furnace.compat.paper.Compat;
 import org.domi.furnace.compat.paper.CompatPluginManager;
 import org.domi.furnace.compat.paper.EventBridge;
+import org.domi.furnace.compat.paper.ListenerFallback;
 import org.domi.furnace.compat.paper.UnsupportedFeature;
 
 /**
@@ -126,22 +129,22 @@ public final class SimplePluginManager implements PluginManager {
     @Override
     public Plugin loadPlugin(File file) throws InvalidPluginException {
         if (file == null) throw new IllegalArgumentException("File cannot be null");
-        throw new InvalidPluginException("Furnace 는 서버가 도는 중에 플러그인 jar 를 새로 불러오지 않는다(" + file
-                + ") — plugins/ 에 두고 서버를 다시 켜거나, 개발 모드에서 /plugins reload <이름> 을 쓴다");
+        throw new InvalidPluginException("Furnace does not load new plugin jars while the server is running (" + file
+                + ") - put it in plugins/ and restart the server, or use /plugins reload <name> in development mode");
     }
 
     /** Paper 처럼 오류는 던지지 않고 로그에 남긴다 — 불러온 것이 없으니 빈 배열. */
     @Override
     public Plugin[] loadPlugins(File directory) {
         if (directory == null || !directory.isDirectory()) throw new IllegalArgumentException("Directory must be a directory");
-        server.getLogger().warning("Furnace 는 서버가 도는 중에 플러그인을 새로 불러오지 않는다 — loadPlugins(" + directory + ") 는 아무것도 불러오지 않았다");
+        server.getLogger().warning(CompatLang.t("compat.load-plugins-ignored", directory));
         return new Plugin[0];
     }
 
     @Override
     public Plugin[] loadPlugins(File[] files) {
         if (files == null) throw new IllegalArgumentException("File list cannot be null");
-        if (files.length > 0) server.getLogger().warning("Furnace 는 서버가 도는 중에 플러그인을 새로 불러오지 않는다 — loadPlugins 는 아무것도 불러오지 않았다");
+        if (files.length > 0) server.getLogger().warning(CompatLang.t("compat.load-plugins-ignored-list"));
         return new Plugin[0];
     }
 
@@ -154,7 +157,7 @@ public final class SimplePluginManager implements PluginManager {
 
     @Override
     public void clearPlugins() {
-        throw new UnsupportedFeature("PluginManager#clearPlugins", "Furnace 에는 /reload 처럼 플러그인 목록을 비우는 일이 없다 — disablePlugins 로 끌 수는 있다");
+        throw new UnsupportedFeature("PluginManager#clearPlugins", "Furnace has no way to clear the plugin list like /reload - disablePlugins can turn them off");
     }
 
     /** 꺼진 플러그인을 켠다(Bukkit 처럼 plugin.yml 명령을 다시 올리고 onEnable·PluginEnableEvent). 켜져 있으면 아무 일도 없다. */
@@ -194,6 +197,17 @@ public final class SimplePluginManager implements PluginManager {
         }
     }
 
+    /** 플러그인 자신의 이벤트가 껍데기 Paper 이벤트의 하위면 HandlerList 를 그 껍데기 상위에서 찾게 된다 — 그 상위가 껍데기인가(HandlerList 를 만들지 않고 본다). */
+    private static boolean shellRegistration(Class<? extends Event> event) {
+        for (Class<?> c = event.getSuperclass(); c != null && c != Event.class && c != Object.class; c = c.getSuperclass()) {
+            if (org.domi.furnace.compat.nms.NmsSymbols.RUNTIME.isShellClass(c.getName().replace('.', '/'))) return true;
+        }
+        return false;
+    }
+
+    /** 껍데기 이벤트 건너뛰기 경고를 (플러그인, 이벤트)마다 한 번만. */
+    private static final Set<String> SHELL_EVENT_WARNED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     @Override
     public void registerEvents(Listener listener, Plugin plugin) {
         if (!plugin.isEnabled()) throw new IllegalPluginAccessException("Plugin attempted to register " + listener + " while not enabled");
@@ -202,9 +216,9 @@ public final class SimplePluginManager implements PluginManager {
             Collections.addAll(methods, listener.getClass().getMethods());
             Collections.addAll(methods, listener.getClass().getDeclaredMethods());
         } catch (NoClassDefFoundError e) {
-            // Paper 처럼 그 리스너만 건너뛰고 플러그인은 계속 켠다. 대개 호환 어댑터에 없는 이벤트 클래스다
-            plugin.getLogger().severe("Failed to register events for " + listener.getClass() + " because " + e.getMessage() + " does not exist."
-                    + " (Furnace 호환 어댑터가 지원하는 이벤트 목록: docs/api/compat-paper.md)");
+            // 대개 호환 어댑터에 없는 이벤트 클래스다. Paper 는 그 리스너 클래스를 통째로 버리지만(Paper 에는 그 클래스가 있어 일어나지 않는 일),
+            // 여기서는 처리기 메서드를 하나씩 풀어 풀리는 것만 등록한다(T-040a) — 없는 클래스를 쓰는 처리기 하나가 같은 클래스의 다른 처리기를 죽이지 않게
+            registerEventsPerMethod(listener, plugin, e);
             return;
         }
         for (Method method : methods) {
@@ -218,6 +232,7 @@ public final class SimplePluginManager implements PluginManager {
                 continue;
             }
             Class<? extends Event> eventClass = checkClass.asSubclass(Event.class);
+            warnIfDeprecated(plugin, method.toGenericString(), eventClass);
             method.setAccessible(true);
             EventExecutor executor = (l, event) -> {
                 try {
@@ -233,6 +248,70 @@ public final class SimplePluginManager implements PluginManager {
         }
     }
 
+    /**
+     * Paper PaperEventManager.registerEvents: 이벤트 클래스(또는 그 부모)가 @Deprecated 면 처리기 등록 때 경고 한 번(@Warning 에 따라 — 기본은 value=true 인 것만).
+     * 경고 상태가 ON 이면 AuthorNagException 스택을 함께 남긴다.
+     */
+    private void warnIfDeprecated(Plugin plugin, String method, Class<? extends Event> eventClass) {
+        for (Class<?> clazz = eventClass; Event.class.isAssignableFrom(clazz); clazz = clazz.getSuperclass()) {
+            if (clazz.getAnnotation(Deprecated.class) != null) {
+                org.bukkit.Warning warning = clazz.getAnnotation(org.bukkit.Warning.class);
+                org.bukkit.Warning.WarningState state = server.getWarningState();
+                if (!state.printFor(warning)) break;
+                plugin.getLogger().log(java.util.logging.Level.WARNING,
+                        String.format("\"%s\" has registered a listener for %s on method \"%s\", but the event is Deprecated. \"%s\"; please notify the authors %s.",
+                                plugin.getPluginMeta().getDisplayName(), clazz.getName(), method,
+                                (warning != null && !warning.reason().isEmpty()) ? warning.reason() : "Server performance will be affected",
+                                java.util.Arrays.toString(plugin.getPluginMeta().getAuthors().toArray())),
+                        state == org.bukkit.Warning.WarningState.ON ? new AuthorNagException(null) : null);
+                break;
+            }
+        }
+    }
+
+    /** getMethods 가 NoClassDefFoundError 로 실패한 리스너: @EventHandler 메서드를 하나씩 풀어 풀리는 것만 등록하고, 건너뛴 것은 이름·없는 클래스를 경고에 남긴다. */
+    private void registerEventsPerMethod(Listener listener, Plugin plugin, NoClassDefFoundError cause) {
+        ListenerFallback.Result r;
+        try {
+            r = ListenerFallback.collect(listener.getClass());
+        } catch (Throwable t) {
+            plugin.getLogger().severe("Failed to register events for " + listener.getClass() + " because " + cause.getMessage() + " does not exist."
+                    + " " + CompatLang.t("compat.event-list-hint"));
+            return;
+        }
+        for (String bad : r.invalid()) {
+            plugin.getLogger().severe(plugin.getDescription().getFullName() + " attempted to register an invalid EventHandler method signature \"" + bad
+                    + "\" in " + listener.getClass());
+        }
+        int registered = 0;
+        for (ListenerFallback.Handler h : r.handlers()) {
+            MethodHandle handle = h.handle();
+            Class<? extends Event> eventClass = h.event();
+            warnIfDeprecated(plugin, h.method(), eventClass);
+            EventExecutor executor = (l, event) -> {
+                try {
+                    if (!eventClass.isAssignableFrom(event.getClass())) return;
+                    handle.invokeExact((Object) l, event);
+                } catch (Throwable t) {
+                    throw new EventException(t);
+                }
+            };
+            registerEvent(eventClass, listener, h.priority(), executor, plugin, h.ignoreCancelled());
+            registered++;
+        }
+        if (!r.skipped().isEmpty()) {
+            StringBuilder sb = new StringBuilder("Failed to register ").append(r.skipped().size()).append(" event handler(s) of ").append(listener.getClass())
+                    .append(" because the class does not exist:");
+            for (ListenerFallback.Skipped s : r.skipped()) sb.append(" ").append(s.method()).append(" -> ").append(s.missingClass()).append(";");
+            sb.append(" the other ").append(registered).append(" handler(s) of the listener were registered."
+                    + " " + CompatLang.t("compat.event-list-hint"));
+            plugin.getLogger().warning(sb.toString());
+        } else if (r.handlers().isEmpty() && r.invalid().isEmpty()) {
+            plugin.getLogger().severe("Failed to register events for " + listener.getClass() + " because " + cause.getMessage() + " does not exist."
+                    + " " + CompatLang.t("compat.event-list-hint"));
+        }
+    }
+
     @Override
     public void registerEvent(Class<? extends Event> event, Listener listener, EventPriority priority, EventExecutor executor, Plugin plugin) {
         registerEvent(event, listener, priority, executor, plugin, false);
@@ -241,12 +320,22 @@ public final class SimplePluginManager implements PluginManager {
     @Override
     public void registerEvent(Class<? extends Event> event, Listener listener, EventPriority priority, EventExecutor executor, Plugin plugin,
                               boolean ignoreCancelled) {
-        if (listener == null || priority == null || executor == null || plugin == null) throw new IllegalArgumentException("registerEvent 인자가 null");
+        if (listener == null || priority == null || executor == null || plugin == null) throw new IllegalArgumentException("registerEvent argument is null");
         if (!plugin.isEnabled()) throw new IllegalPluginAccessException("Plugin attempted to register " + event + " while not enabled");
+        if (org.domi.furnace.compat.nms.NmsSymbols.RUNTIME.isShellClass(event.getName().replace('.', '/'))
+                || shellRegistration(event)) {
+            // 전체 껍데기(T-260): Furnace 에 아직 모양만 있는 Paper 이벤트다 — 껍데기가 없던 때처럼 그 처리기만 건너뛴다(T-040a). 그 이벤트는 내지 않으므로
+            // 등록해도 불릴 일이 없고, HandlerList 를 만들면 껍데기 초기화 덫이 걸려 리스너의 나머지 처리기까지 못 올린다
+            if (SHELL_EVENT_WARNED.add(plugin.getName() + '\0' + event.getName())) {
+                plugin.getLogger().warning(CompatLang.t("compat.event-shell-skipped", event.getName(), listener.getClass().getName()));
+            }
+            return;
+        }
         BukkitPluginAdapter owner = CompatPluginManager.adapter(plugin);
         Class<? extends Event> owning = CompatPluginManager.registrationClass(event);
-        CompatPluginManager.handlerList(owning).register(new RegisteredListener(listener, executor, priority, plugin, ignoreCancelled));
-        EventBridge.ensure(owner, owning, priority);
+        RegisteredListener registered = new RegisteredListener(listener, executor, priority, plugin, ignoreCancelled);
+        CompatPluginManager.handlerList(owning).register(registered);   // 버스 구독은 HandlerList 가 만들고 해제 때 끊는다(직접 register 한 처리기도 같게)
+        EventBridge.warnIfNotFired(owner, owning);
     }
 
     // ------------------------------------------------------------------ 권한
@@ -329,7 +418,7 @@ public final class SimplePluginManager implements PluginManager {
             Map<Permissible, Boolean> map = permSubs.get(name);
             if (map != null) out.addAll(map.keySet());
         }
-        for (Player p : server.getOnlinePlayers()) if (p.isPermissionSet(name)) out.add(p);
+        for (Player p : Compat.onlinePlayersSettled()) if (p.isPermissionSet(name)) out.add(p);
         if (furnace().console().isPermissionSet(name)) out.add(server.getConsoleSender());
         return Collections.unmodifiableSet(out);
     }
@@ -360,7 +449,7 @@ public final class SimplePluginManager implements PluginManager {
             Map<Permissible, Boolean> map = defSubs.get(op);
             if (map != null) out.addAll(map.keySet());
         }
-        for (Player p : server.getOnlinePlayers()) if (p.isOp() == op) out.add(p);
+        for (Player p : Compat.onlinePlayersSettled()) if (p.isOp() == op) out.add(p);
         if (op) out.add(server.getConsoleSender());
         return Collections.unmodifiableSet(out);
     }
@@ -397,6 +486,9 @@ public final class SimplePluginManager implements PluginManager {
             w = wrapped.get(name);
             if (w != null && w.node() == node) return w.bukkit();
             Permission b = new Permission(node.name(), node.description(), PermissionDefault.valueOf(node.defaultValue().name()), node.children());
+            // Permission 생성자가 구독자를 다시 계산하다 다른 플레이어를 감싸며 같은 노드를 먼저 올렸을 수 있다 — 같은 노드는 같은 Bukkit 객체로 보여야 한다
+            Wrapped again = wrapped.get(name);
+            if (again != null && again.node() == node) return again.bukkit();
             wrapped.put(name, new Wrapped(node, b));
             return b;
         }

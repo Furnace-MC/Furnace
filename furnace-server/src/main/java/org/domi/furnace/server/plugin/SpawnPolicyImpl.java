@@ -25,7 +25,7 @@ final class SpawnPolicyImpl implements SpawnPolicy {
 
     private static MobCategory spawning(SpawnCategory c) {
         MobCategory m = server(c);
-        if (m == MobCategory.MISC) throw new IllegalArgumentException("자연 스폰이 없는 종류: " + c);
+        if (m == MobCategory.MISC) throw new IllegalArgumentException("this category has no natural spawning: " + c);
         return m;
     }
 
@@ -39,6 +39,12 @@ final class SpawnPolicyImpl implements SpawnPolicy {
 
     @Override
     public int categoryCap(SpawnCategory category) { return policy.state().cap(spawning(category)); }
+
+    @Override
+    public boolean hasCategoryCap(SpawnCategory category) { return policy.hasWorldCap(spawning(category)); }
+
+    @Override
+    public int serverCap(SpawnCategory category) { return org.domi.furnace.server.entity.spawn.SpawnConfig.current().cap(spawning(category)); }
 
     @Override
     public void setCategoryCap(SpawnCategory category, int cap) { policy.setCap(spawning(category), cap); }

@@ -5,12 +5,17 @@ import java.util.UUID;
 import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.EvokerFangs")
 public class EvokerFangs extends Entity {
     private int warmupDelayTicks;
     private boolean sentSpikeEvent;
     private int lifeTicks = 22;
     private LivingEntity owner;
     private UUID ownerUUID;
+
+    public int warmupDelayTicks() { return warmupDelayTicks; }
+
+    public void setWarmupDelayTicks(int t) { warmupDelayTicks = t; }
 
     public EvokerFangs(ChunkLevel level, int id) { super(EntityType.EVOKER_FANGS, level, id); }
 
@@ -63,7 +68,7 @@ public class EvokerFangs extends Entity {
                 broadcastEntityEvent((byte) 4);
                 sentSpikeEvent = true;
             }
-            if (--lifeTicks < 0) discard();
+            if (--lifeTicks < 0) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         }
     }
 

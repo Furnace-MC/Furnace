@@ -13,7 +13,9 @@ import org.domi.furnace.server.command.brigadier.StringReader;
 import org.domi.furnace.server.entity.Player;
 import org.domi.furnace.server.entity.Rider;
 import org.domi.furnace.api.text.Text;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.commands.arguments.selector.EntitySelectorParser")
 public final class EntitySelectorParser {
 
     public static final SimpleCommandExceptionType ERROR_INVALID_NAME_OR_UUID = new SimpleCommandExceptionType(Text.translatable("argument.entity.invalid"));
@@ -43,6 +45,7 @@ public final class EntitySelectorParser {
     private String playerName;
     private UUID entityUUID;
     private boolean usesSelectors;
+    private boolean typeLimitedInversely;
     private boolean limited, sorted, typeLimited, nameSet, gamemodeSet, levelSet, advancementsSet;
     private final List<Predicate<Rider>> predicates = new ArrayList<>();
     /** 점수판이 필요한 조건(team=·scores=) — 해석할 때 서버 점수판을 받는다. */
@@ -242,6 +245,8 @@ public final class EntitySelectorParser {
                 if (typeLimited) inapplicable(name, optionStart);
                 int start = reader.getCursor();
                 boolean invert = shouldInvertValue();
+                if (typeLimitedInversely && !invert) inapplicable(name, start);   // 바닐라: type=!x 다음 양성 type 은 거절
+                if (invert) typeLimitedInversely = true;
                 if (reader.canRead() && reader.peek() == '#') {
                     reader.skip();
                     String tag = readResourceLocation();
@@ -320,7 +325,7 @@ public final class EntitySelectorParser {
                 predicates.add(p -> {
                     org.domi.furnace.server.net.io.nbt.NbtCompound tag;
                     if (p instanceof Player pl) {
-                        synchronized (pl.menuLock()) { tag = org.domi.furnace.server.entity.PlayerData.snapshotNbt(pl); }
+                        try (var menuHeld = pl.menuLock().hold()) { tag = org.domi.furnace.server.entity.PlayerData.snapshotNbt(pl); }
                     } else {
                         tag = ((org.domi.furnace.server.entity.Entity) p).saveWithoutId(new org.domi.furnace.server.net.io.nbt.NbtCompound());
                     }

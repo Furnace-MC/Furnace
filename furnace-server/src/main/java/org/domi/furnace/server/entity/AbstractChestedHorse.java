@@ -10,8 +10,9 @@ import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.io.nbt.NbtList;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.horse.AbstractChestedHorse")
 public abstract class AbstractChestedHorse extends AbstractHorse {
-    public static final int DATA_ID_CHEST = 18;
+    public static final int DATA_ID_CHEST = EntityDataIds.AbstractChestedHorse_DATA_ID_CHEST;
 
     protected AbstractChestedHorse(EntityType type, ChunkLevel level, int id) { super(type, level, id); }
 
@@ -35,6 +36,13 @@ public abstract class AbstractChestedHorse extends AbstractHorse {
     public boolean hasChest() { return (Boolean) entityData.get(DATA_ID_CHEST); }
 
     public void setChest(boolean v) { entityData.set(DATA_ID_CHEST, v); }
+
+    /** Paper CraftChestedHorse.setCarryingChest: 같으면 그대로, 다르면 상자를 달거나 떼고 인벤토리를 다시 만든다. */
+    public void setCarryingChest(boolean v) {
+        if (v == hasChest()) return;
+        setChest(v);
+        createInventory();
+    }
 
     @Override
     public int inventoryColumns() { return hasChest() ? 5 : 0; }

@@ -7,6 +7,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.entity.ai.goal.*;
 import org.domi.furnace.server.item.ItemContext;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.AbstractSkeleton")
 public abstract class AbstractSkeleton extends Monster implements RangedAttackMob {
     private final RangedBowAttackGoal<AbstractSkeleton> bowGoal = new RangedBowAttackGoal<>(this, 1.0, 20, 15.0F);
     private final MeleeAttackGoal meleeGoal = new MeleeAttackGoal(this, 1.2, false) {
@@ -22,6 +23,13 @@ public abstract class AbstractSkeleton extends Monster implements RangedAttackMo
             AbstractSkeleton.this.setAggressive(true);
         }
     };
+
+    /** Paper AbstractSkeleton.shouldBurnInDay: false 면 해가 떠도 타지 않는다(NBT Paper.ShouldBurnInDay). */
+    private boolean shouldBurnInDay = true;
+
+    public boolean shouldBurnInDay() { return shouldBurnInDay; }
+
+    public void setShouldBurnInDay(boolean v) { shouldBurnInDay = v; }
 
     protected AbstractSkeleton(EntityType type, ChunkLevel level, int id) {
         super(type, level, id);
@@ -56,7 +64,7 @@ public abstract class AbstractSkeleton extends Monster implements RangedAttackMo
 
     @Override
     protected void aiStep() {
-        boolean burn = isSunBurnTick();
+        boolean burn = shouldBurnInDay && isSunBurnTick();
         if (burn) {
             ItemStack helmet = getItemBySlot(EquipmentSlot.HEAD);
             if (!helmet.isEmpty()) {
@@ -146,5 +154,12 @@ public abstract class AbstractSkeleton extends Monster implements RangedAttackMo
     protected void readAdditionalSaveData(org.domi.furnace.server.net.io.nbt.NbtCompound tag) {
         super.readAdditionalSaveData(tag);
         reassessWeaponGoal();
+        if (tag.contains("Paper.ShouldBurnInDay")) shouldBurnInDay = tag.getBoolean("Paper.ShouldBurnInDay");
+    }
+
+    @Override
+    protected void addAdditionalSaveData(org.domi.furnace.server.net.io.nbt.NbtCompound tag) {
+        super.addAdditionalSaveData(tag);
+        if (!shouldBurnInDay) tag.putBoolean("Paper.ShouldBurnInDay", false);   // 기본값이면 쓰지 않는다
     }
 }

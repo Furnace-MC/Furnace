@@ -9,8 +9,9 @@ import org.domi.furnace.server.entity.ai.navigation.PathType;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.TamableAnimal")
 public abstract class TamableAnimal extends Animal {
-    public static final int DATA_FLAGS_ID = 17, DATA_OWNERUUID_ID = 18;
+    public static final int DATA_FLAGS_ID = EntityDataIds.TamableAnimal_DATA_FLAGS_ID, DATA_OWNERUUID_ID = EntityDataIds.TamableAnimal_DATA_OWNERUUID_ID;
     private boolean orderedToSit;
 
     protected TamableAnimal(EntityType type, ChunkLevel level, int id) { super(type, level, id); }
@@ -41,7 +42,7 @@ public abstract class TamableAnimal extends Animal {
             setTame(true, false);
         }
         orderedToSit = tag.getBoolean("Sitting");
-        setInSittingPose(orderedToSit);
+        setInSittingPose(orderedToSit, false);   // Paper: 불러올 때는 EntityToggleSitEvent 를 내지 않는다
     }
 
     public boolean isTame() { return ((Byte) entityData.get(DATA_FLAGS_ID) & 4) != 0; }
@@ -66,7 +67,11 @@ public abstract class TamableAnimal extends Animal {
 
     public boolean isInSittingPose() { return ((Byte) entityData.get(DATA_FLAGS_ID) & 1) != 0; }
 
-    public void setInSittingPose(boolean sit) {
+    public void setInSittingPose(boolean sit) { setInSittingPose(sit, true); }
+
+    /** Paper setInSittingPose(sit, fireEvent): 이벤트를 내면 플러그인 EntityToggleSitEvent 가 취소할 수 있다(취소면 그대로). */
+    public void setInSittingPose(boolean sit, boolean fireEvent) {
+        if (fireEvent && !level.gameEvents().entityToggleSit(this, sit)) return;
         byte b = (Byte) entityData.get(DATA_FLAGS_ID);
         entityData.set(DATA_FLAGS_ID, (byte) (sit ? b | 1 : b & -2));
     }
@@ -125,7 +130,7 @@ public abstract class TamableAnimal extends Animal {
         return super.isAlliedTo(other);
     }
 
-    public boolean isOwnedBy(Targetable t) { return t != null && t == getOwner(); }
+    public boolean isOwnedBy(Targetable t) { return t == getOwner(); }
 
     public boolean wantsToAttack(Targetable target, Targetable owner) { return true; }
 
@@ -174,7 +179,7 @@ public abstract class TamableAnimal extends Animal {
         int below = level.getBlockState(pos.below());
         if (!canFlyToOwner() && org.domi.furnace.server.block.B.isTag(below, "minecraft:leaves")) return false;
         Pos here = blockPosition();
-        return level.noCollision(boundingBox().move(pos.x() - here.x(), pos.y() - here.y(), pos.z() - here.z()));
+        return level.noCollision(this, boundingBox().move(pos.x() - here.x(), pos.y() - here.y(), pos.z() - here.z()));
     }
 
     protected boolean canFlyToOwner() { return false; }

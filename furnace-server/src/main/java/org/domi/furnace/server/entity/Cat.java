@@ -12,8 +12,9 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Cat")
 public class Cat extends TamableAnimal {
-    public static final int DATA_VARIANT = 19, DATA_IS_LYING = 20, DATA_RELAX_STATE_ONE = 21, DATA_COLLAR_COLOR = 22;
+    public static final int DATA_VARIANT = EntityDataIds.Cat_DATA_VARIANT_ID, DATA_IS_LYING = EntityDataIds.Cat_IS_LYING, DATA_RELAX_STATE_ONE = EntityDataIds.Cat_RELAX_STATE_ONE, DATA_COLLAR_COLOR = EntityDataIds.Cat_DATA_COLLAR_COLOR;
     private static final String[] VARIANTS = {"tabby", "black", "red", "siamese", "british_shorthair", "calico", "persian", "ragdoll", "white", "jellie", "all_black"};
     private AvoidEntityGoal avoidPlayersGoal;
     private TemptGoal temptGoal;
@@ -26,7 +27,7 @@ public class Cat extends TamableAnimal {
     @Override
     protected void defineSynchedData() {
         super.defineSynchedData();
-        entityData.define(DATA_VARIANT, SetEntityData.SERIALIZER_CAT_VARIANT, 0);
+        entityData.define(DATA_VARIANT, SetEntityData.SERIALIZER_CAT_VARIANT, java.util.Arrays.asList(VARIANTS).indexOf("black"));   // 바닐라 처음 값 CatVariant.BLACK
         entityData.define(DATA_IS_LYING, SetEntityData.SERIALIZER_BOOLEAN, false);
         entityData.define(DATA_RELAX_STATE_ONE, SetEntityData.SERIALIZER_BOOLEAN, false);
         entityData.define(DATA_COLLAR_COLOR, SetEntityData.SERIALIZER_INT, DyeColor.RED.id());
@@ -56,9 +57,15 @@ public class Cat extends TamableAnimal {
 
     public void setVariant(int v) { entityData.set(DATA_VARIANT, v); }
 
+    /** 변종 번호 → 이름(cat_variant 레지스트리 순서, 1.21.1 바닐라 고정 11개). */
+    public static String variantName(int v) { return VARIANTS[Math.max(0, Math.min(v, VARIANTS.length - 1))]; }
+
+    /** 이름("minecraft:" 없이) → 번호, 없으면 -1. */
+    public static int variantIndex(String name) { return java.util.Arrays.asList(VARIANTS).indexOf(name); }
+
     public DyeColor getCollarColor() { return DyeColor.byId((Integer) entityData.get(DATA_COLLAR_COLOR)); }
 
-    private void setCollarColor(DyeColor c) { entityData.set(DATA_COLLAR_COLOR, c.id()); }
+    public void setCollarColor(DyeColor c) { entityData.set(DATA_COLLAR_COLOR, c.id()); }
 
     public boolean isLying() { return (Boolean) entityData.get(DATA_IS_LYING); }
 
@@ -66,7 +73,7 @@ public class Cat extends TamableAnimal {
 
     public boolean isRelaxStateOne() { return (Boolean) entityData.get(DATA_RELAX_STATE_ONE); }
 
-    void setRelaxStateOne(boolean v) { entityData.set(DATA_RELAX_STATE_ONE, v); }
+    public void setRelaxStateOne(boolean v) { entityData.set(DATA_RELAX_STATE_ONE, v); }
 
     @Override
     protected void createAttributes(AttributeMap map) {
@@ -159,7 +166,7 @@ public class Cat extends TamableAnimal {
     public GroupData finalizeSpawn(org.domi.furnace.server.block.RandomSource r, DifficultyInstance difficulty, GroupData data) {
         data = super.finalizeSpawn(r, difficulty, data);
         boolean fullMoon = level.moonBrightness() > 0.9F;
-        setVariant(level.random().nextInt(fullMoon ? 11 : 10));
+        setVariant(r.nextInt(fullMoon ? 11 : 10));   // world.getRandom() — 레벨 난수와 같은 것(구조물은 그 배치의 난수)
         // #cats_spawn_as_black(swamp_hut) 조각 안이면 all_black + 유지. CatSpawner 는 moveTo 전에 불러 원점 기준이다(바닐라 그대로).
         if (level.structureWithPieceAt(blockPosition(), "minecraft:swamp_hut") != null) {
             setVariant(10);
@@ -185,7 +192,7 @@ public class Cat extends TamableAnimal {
                 } else if (isFood(held) && health() < (float) attributeValue(Attribute.MAX_HEALTH)) {
                     float nutrition = ItemTools.component(held, "minecraft:food") instanceof java.util.Map<?, ?> f && f.get("nutrition") instanceof Number n ? n.floatValue() : 1.0F;
                     usePlayerItem(p, hand, held);
-                    heal(nutrition);
+                    heal(nutrition, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.EATING);
                     return true;
                 }
                 boolean handled = super.interact(p, hand, held, region);

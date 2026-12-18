@@ -9,8 +9,9 @@ import org.domi.furnace.server.entity.ai.goal.*;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.PolarBear")
 public class PolarBear extends Animal implements NeutralMob {
-    public static final int DATA_STANDING_ID = 17;
+    public static final int DATA_STANDING_ID = EntityDataIds.PolarBear_DATA_STANDING_ID;
     private int warningSoundTicks;
     private int remainingPersistentAngerTime;
     private UUID persistentAngerTarget;
@@ -69,7 +70,10 @@ public class PolarBear extends Animal implements NeutralMob {
         readPersistentAngerSaveData(tag);
     }
 
-    @Override public void startPersistentAngerTimer() { setRemainingPersistentAngerTime(20 + random.nextInt(20)); }
+    /** 바닐라 PERSISTENT_ANGER_TIME = TimeUtil.rangeOfSeconds(20, 39) — 초가 아니라 틱 400~780. */
+    private static final org.domi.furnace.server.entity.ai.behavior.UniformInt PERSISTENT_ANGER_TIME = org.domi.furnace.server.entity.ai.behavior.UniformInt.of(400, 780);
+
+    @Override public void startPersistentAngerTimer() { setRemainingPersistentAngerTime(PERSISTENT_ANGER_TIME.sample(random)); }
 
     @Override public void setRemainingPersistentAngerTime(int t) { remainingPersistentAngerTime = t; }
 
