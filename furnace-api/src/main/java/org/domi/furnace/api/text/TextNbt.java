@@ -1,6 +1,9 @@
-// 플레이 단계 텍스트 NBT 인코딩 — 바닐라 ComponentSerialization + NbtOps 와 같은 바이트.
-// 규칙: 스타일·자식 없는 글자는 String 태그로 접힘, CompoundTag 는 HashMap 순서(같은 삽입 순서의 HashMap 으로 재현),
-// 리스트는 원소 종류가 같으면 그 종류의 리스트(byte·int·long 만으로 된 리스트는 배열 태그), 섞이면 compound 가 아닌 원소를 {"": 값} 으로 감싼다(NbtOps 이종 리스트).
+// 플레이 단계 텍스트 NBT 인코딩이다. 바닐라 ComponentSerialization + NbtOps 와 같은 바이트를 만든다.
+// 규칙은 다음과 같다.
+//   스타일·자식 없는 글자는 String 태그로 접힌다.
+//   CompoundTag 는 HashMap 순서를 따른다(같은 삽입 순서의 HashMap 으로 재현한다).
+//   리스트는 원소 종류가 같으면 그 종류의 리스트가 된다(byte·int·long 만으로 된 리스트는 배열 태그).
+//   종류가 섞이면 compound 가 아닌 원소를 {"": 값} 으로 감싼다(NbtOps 이종 리스트).
 package org.domi.furnace.api.text;
 
 import java.io.ByteArrayOutputStream;
@@ -19,7 +22,7 @@ final class TextNbt {
 
     private TextNbt() {}
 
-    /** NBT 리스트 값(원소 태그 종류 + 원소들). */
+    /** NBT 리스트 값(원소 태그 종류와 원소들). */
     private record ListTag(byte type, List<Object> items) {}
 
     /** {"": 값} 감싸기(NbtOps 이종 리스트). */
@@ -37,7 +40,7 @@ final class TextNbt {
         return bos.toByteArray();
     }
 
-    /** 스타일만의 compound(바닐라 Style.Serializer.CODEC + NbtOps) — 점수판 styled 숫자 형식이 쓴다. 빈 스타일은 빈 compound. */
+    /** 스타일만의 compound(바닐라 Style.Serializer.CODEC + NbtOps). 점수판 styled 숫자 형식이 쓴다. 빈 스타일은 빈 compound 다. */
     static byte[] encodeStyle(Style s) {
         Map<String, Object> m = new HashMap<>();
         putStyle(s, m);
@@ -128,6 +131,8 @@ final class TextNbt {
                     Map<String, Object> it = new HashMap<>();
                     it.put("id", si.item());
                     if (si.count() != 1) it.put("count", si.count());
+                    Object comps = componentsTag(si.components());
+                    if (comps != null) it.put("components", comps);   // HoverEvent.ItemStackInfo: 빈 패치면 빠진다
                     h.put("contents", it);
                 }
                 case HoverEvent.ShowEntity se -> {
@@ -178,6 +183,38 @@ final class TextNbt {
         return new ListTag(COMPOUND, wrapped);
     }
 
+    /** show_item 의 컴포넌트 패치(SNBT) → 태그 트리. 없거나 빈 묶음·읽을 수 없는 글이면 null. */
+    static Object componentsTag(String snbt) {
+        if (snbt == null || snbt.isBlank()) return null;
+        Object v;
+        try {
+            v = org.domi.furnace.api.nbt.Snbt.parse(snbt);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (!(v instanceof org.domi.furnace.api.nbt.NbtCompound c) || c.keys().isEmpty()) return null;
+        return fromNbt(c);
+    }
+
+    /** API NBT 값 → 이 인코더의 태그 트리(묶음은 HashMap, 리스트는 ListTag, 배열은 배열 태그). */
+    private static Object fromNbt(Object v) {
+        return switch (v) {
+            case org.domi.furnace.api.nbt.NbtCompound c -> {
+                Map<String, Object> m = new HashMap<>();
+                for (var e : c.entries()) m.put(e.getKey(), fromNbt(e.getValue()));
+                yield m;
+            }
+            case org.domi.furnace.api.nbt.NbtList l -> {
+                List<Object> items = new ArrayList<>(l.size());
+                for (Object o : l.values()) items.add(fromNbt(o));
+                yield new ListTag((byte) l.elementType().id(), items);
+            }
+            case byte[] a -> new ListTag(BYTE_ARRAY, List.of(a));
+            case long[] a -> new ListTag(LONG_ARRAY, List.of(a));
+            default -> v;   // 수·문자열·int[]
+        };
+    }
+
     private static boolean isWrapper(Map<?, ?> c) { return c.size() == 1 && c.containsKey(""); }
 
     // ------------------------------------------------------------------ 태그 트리 → 바이트
@@ -193,7 +230,7 @@ final class TextNbt {
         if (v instanceof ListTag l) return l.type() == BYTE_ARRAY || l.type() == INT_ARRAY || l.type() == LONG_ARRAY ? l.type() : LIST;
         if (v instanceof Map) return COMPOUND;
         if (v instanceof int[]) return INT_ARRAY;
-        throw new IllegalArgumentException("NBT 로 쓸 수 없는 값: " + v);
+        throw new IllegalArgumentException("value that cannot be written as NBT: " + v);
     }
 
     private static void writePayload(DataOutputStream out, Object v) throws IOException {
@@ -233,7 +270,7 @@ final class TextNbt {
                 }
                 out.writeByte(END);
             }
-            default -> throw new IllegalArgumentException("NBT 로 쓸 수 없는 값: " + v);
+            default -> throw new IllegalArgumentException("value that cannot be written as NBT: " + v);
         }
     }
 }

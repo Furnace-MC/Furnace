@@ -13,20 +13,66 @@ import org.bukkit.persistence.PersistentDataHolder;
  * 엔티티. 위치는 이벤트가 만든 시점의 값일 수 있다(Furnace 엔티티 핸들 규칙). 이름·플래그·탑승은 엔티티를 가진 region 스레드에서
  * 지금 값을 읽고 쓴다 — 다른 스레드에서는 읽기가 ThreadOwnershipException, 쓰기는 소유 스레드로 예약된다.
  */
-public interface Entity extends Metadatable, CommandSender, PersistentDataHolder {
+public interface Entity extends Metadatable, CommandSender, PersistentDataHolder, org.bukkit.Nameable,
+        net.kyori.adventure.text.event.HoverEventSource<net.kyori.adventure.text.event.HoverEvent.ShowEntity>, net.kyori.adventure.sound.Sound.Emitter {
+
+    /** Paper: 이 엔티티를 가리키는 마우스 올림 글(종류 키·UUID·붙인 이름). */
+    @Override
+    default net.kyori.adventure.text.event.HoverEvent<net.kyori.adventure.text.event.HoverEvent.ShowEntity> asHoverEvent(
+            java.util.function.UnaryOperator<net.kyori.adventure.text.event.HoverEvent.ShowEntity> op) {
+        return net.kyori.adventure.text.event.HoverEvent.showEntity(op.apply(net.kyori.adventure.text.event.HoverEvent.ShowEntity.showEntity(
+                net.kyori.adventure.key.Key.key(getType().getKey().toString()), getUniqueId(), customName())));
+    }
 
     UUID getUniqueId();
+
+    /** 네트워크 엔티티 id(Paper 와 같다 — 패킷이 이 엔티티를 가리키는 번호). */
+    int getEntityId();
 
     /** Paper(Folia) 엔티티 스케줄러: 엔티티를 따라다니는 region 스레드에서 돈다. */
     io.papermc.paper.threadedregions.scheduler.EntityScheduler getScheduler();
 
     Location getLocation();
 
+    /** 엔티티의 속도(서버가 아는 deltaMovement, 사본). 플레이어는 서버 물리 그림자의 속도다(Paper 와 같다). */
+    org.bukkit.util.Vector getVelocity();
+
+    /** 속도를 정하고 다음 추적 때 클라이언트에 알린다(Paper CraftEntity#setVelocity: deltaMovement + hurtMarked). 플레이어는 PlayerVelocityEvent 를 거친다. */
+    void setVelocity(org.bukkit.util.Vector velocity);
+
+    /** 위치를 loc 에 채워 돌려준다(Paper 와 같다 — loc 이 null 이면 null). 월드·x·y·z·yaw·pitch 를 덮어쓴다. */
+    default Location getLocation(Location loc) {
+        if (loc == null) return null;
+        Location l = getLocation();
+        loc.setWorld(l.getWorld());
+        loc.setX(l.getX());
+        loc.setY(l.getY());
+        loc.setZ(l.getZ());
+        loc.setYaw(l.getYaw());
+        loc.setPitch(l.getPitch());
+        return loc;
+    }
+
     World getWorld();
 
     boolean isValid();
 
     boolean isDead();
+
+    /** 웅크리기 키를 누르고 있는가(Paper Entity#isSneaking = 바닐라 isShiftKeyDown). 몹은 setSneaking 으로만 켜진다. */
+    boolean isSneaking();
+
+    /** 자세(Paper Entity#getPose). 핸들을 만든 시점 값(플레이어는 최근 값). */
+    default Pose getPose() { return Pose.STANDING; }
+
+    /** Paper Entity#setPose(pose): {@code setPose(pose, false)}. */
+    default void setPose(Pose pose) { setPose(pose, false); }
+
+    /** Paper Entity#setPose(pose, fixed): 고정을 풀고 바꾼 뒤 fixed 면 다시 고정(고정된 동안 AI·서버도 못 바꾼다). */
+    default void setPose(Pose pose, boolean fixed) { throw new UnsupportedOperationException("setPose"); }
+
+    /** Paper Entity#hasFixedPose. 핸들을 만든 시점 값. */
+    default boolean hasFixedPose() { return false; }
 
     String getCustomName();
 
@@ -37,9 +83,13 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
     EntityType getType();
 
     /**
-     * 이 엔티티 둘레(x·y·z 반 길이 상자) 안의 다른 엔티티. 소유 region 스레드에서만 된다(아니면 ThreadOwnershipException).
-     * Bukkit 은 엔티티의 충돌 상자가 겹치는지 보지만 Furnace API 는 엔티티 위치만 알려 주어 **위치**가 상자 안인지로 판단한다
-     * (가장자리에서 Bukkit 보다 적게 잡힐 수 있다).
+     * 충돌 상자(Paper 와 같다 — 월드 좌표, 사본). 이 엔티티를 가진 region 스레드에서는 지금 값, 아니면 핸들을 만든 시점 값(플레이어는 최근 값).
+     */
+    org.bukkit.util.BoundingBox getBoundingBox();
+
+    /**
+     * 이 엔티티의 충돌 상자를 x·y·z 만큼 늘린 상자와 충돌 상자가 겹치는 다른 엔티티(Paper 와 같다 — 경계만 닿으면 제외). 소유 region 스레드에서만 된다
+     * (아니면 ThreadOwnershipException). 상자 가운데 칸을 가진 region 의 엔티티만 보인다.
      */
     List<Entity> getNearbyEntities(double x, double y, double z);
 
@@ -50,7 +100,10 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
 
     /**
      * Bukkit 의 teleport(Paper 와 같은 결과 규칙). 엔티티를 가진 region 스레드(플레이어는 어느 스레드나)에서는 곧바로 옮기고 진짜 결과를
-     * 돌려준다 — 사라졌거나 승객이 타고 있거나 PlayerTeleportEvent 가 취소됐거나 다른 차원·region 이면 false, 탈것은 먼저 내린다.
+     * 돌려준다 — 사라졌거나 승객이 타고 있거나 PlayerTeleportEvent·EntityTeleportEvent 가 취소됐으면 false, 탈것은 먼저 내린다. 같은 월드 안 다른
+     * region 으로 가면 그 region 이 같은 엔티티를 이어 받는다(그 틱 끝). 플레이어가 아닌 엔티티도 다른 월드로 보낸다(목적 월드에 새로 만들고 이 객체가
+     * Paper 처럼 새 엔티티를 따라간다 — 건너는 짧은 동안의 읽기는 떠나기 전 값). 플레이어도 다른 월드로 보낸다(조인 이벤트 안 포함). 조인 이벤트 밖의 다른 월드 이동은
+     * 비동기라 돌아온 직후 getLocation()·getWorld() 는 아직 떠나온 월드다(Paper 는 곧바로 목적지) — 도착을 기다리려면 teleportAsync.
      * 소유 스레드가 아니면 옮기기를 맡기고 핸들이 살아 있으면 true(결과는 알 수 없다). 결과가 필요하면 teleportAsync.
      */
     boolean teleport(Location location);
@@ -87,6 +140,21 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
 
     boolean isSilent();
 
+    /** 남은 불 틱(Paper: 바닐라 Entity.getRemainingFireTicks). */
+    int getFireTicks();
+
+    /** 남은 불 틱을 그대로 넣는다(Paper: setRemainingFireTicks — 불 면역·이벤트를 보지 않는다). */
+    void setFireTicks(int ticks);
+
+    /** 명령 태그(/tag). Paper 처럼 이 집합에 더하고 빼면 엔티티 태그가 바뀐다. */
+    java.util.Set<String> getScoreboardTags();
+
+    /** 태그를 붙인다(이미 있거나 1024 개면 false). */
+    boolean addScoreboardTag(String tag);
+
+    /** 태그를 뗀다. 있었으면 true. */
+    boolean removeScoreboardTag(String tag);
+
     void setSilent(boolean flag);
 
     /** 발광(NBT Glowing 태그 또는 발광 효과). */
@@ -122,4 +190,143 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
 
     /** 탈것에서 내린다. 타고 있었으면 true. */
     boolean leaveVehicle();
+
+    // ---- 위치·크기(Paper)
+
+    double getX();
+
+    double getY();
+
+    double getZ();
+
+    /** 몸(생물은 머리) 방향(Paper getBukkitYaw). */
+    float getYaw();
+
+    float getPitch();
+
+    /** 방향만 바꾼다(정규화, 생물은 머리도 — Paper). 플레이어는 보는 곳을 돌린다. */
+    void setRotation(float yaw, float pitch);
+
+    /** 충돌 상자 높이·너비. */
+    double getHeight();
+
+    double getWidth();
+
+    /** 움직이는 수평 방향(바닐라 getMotionDirection). */
+    org.bukkit.block.BlockFace getFacing();
+
+    /** 이 엔티티가 서 있는 청크(Paper: getLocation().getChunk()). */
+    default org.bukkit.Chunk getChunk() { return getLocation().getChunk(); }
+
+    org.bukkit.Server getServer();
+
+    /** 피스톤에 밀릴 때의 반응. */
+    org.bukkit.block.PistonMoveReaction getPistonMoveReaction();
+
+    // ---- 바닥·물·눈(바닐라 값)
+
+    boolean isOnGround();
+
+    boolean isInWater();
+
+    boolean isInRain();
+
+    boolean isInBubbleColumn();
+
+    boolean isInWaterOrRain();
+
+    boolean isInWaterOrBubbleColumn();
+
+    boolean isInWaterOrRainOrBubbleColumn();
+
+    boolean isInLava();
+
+    boolean isUnderWater();
+
+    boolean isInPowderedSnow();
+
+    // ---- 틱·낙하·차원문·얼음·불
+
+    int getTicksLived();
+
+    void setTicksLived(int value);
+
+    float getFallDistance();
+
+    void setFallDistance(float distance);
+
+    int getPortalCooldown();
+
+    void setPortalCooldown(int cooldown);
+
+    int getFreezeTicks();
+
+    void setFreezeTicks(int ticks);
+
+    int getMaxFreezeTicks();
+
+    boolean isFrozen();
+
+    void lockFreezeTicks(boolean locked);
+
+    boolean isFreezeTickingLocked();
+
+    int getMaxFireTicks();
+
+    boolean isVisualFire();
+
+    void setVisualFire(boolean fire);
+
+    // ---- 모습·저장·물리
+
+    boolean isInvisible();
+
+    void setInvisible(boolean invisible);
+
+    boolean isPersistent();
+
+    void setPersistent(boolean persistent);
+
+    boolean hasNoPhysics();
+
+    void setNoPhysics(boolean noPhysics);
+
+    void setSneaking(boolean sneak);
+
+    // ---- 옛 탑승·이동
+
+    /** @deprecated 승객이 여럿일 수 있다 — {@link #getPassengers()}. */
+    @Deprecated
+    Entity getPassenger();
+
+    /** @deprecated {@link #addPassenger(Entity)}. 있던 승객을 내리고 태운다. */
+    @Deprecated
+    boolean setPassenger(Entity passenger);
+
+    boolean teleport(Entity destination);
+
+    boolean teleport(Entity destination, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause);
+
+    /** Paper 1.21.1 Entity.Spigot(더한 것 없음). */
+    class Spigot extends CommandSender.Spigot {
+    }
+
+    @Override
+    Spigot spigot();
+
+    /** 이 엔티티가 마지막으로 입은(취소되지 않은) 피해 이벤트. 없으면 null. */
+    @org.jetbrains.annotations.Nullable
+    org.bukkit.event.entity.EntityDamageEvent getLastDamageCause();
+
+    /** 이 엔티티가 처음 월드에 들어간 자리. 아직 안 들어갔으면 null. */
+    @org.jetbrains.annotations.Nullable
+    Location getOrigin();
+
+    /** 마지막 피해 이벤트를 바꾼다(null 이면 지운다). */
+    void setLastDamageCause(@org.jetbrains.annotations.Nullable org.bukkit.event.entity.EntityDamageEvent event);
+
+    /** Paper: 이 엔티티의 지금 상태 스냅샷(저장할 수 없는 엔티티는 null). */
+    @org.jetbrains.annotations.Nullable
+    @org.jetbrains.annotations.ApiStatus.Experimental
+    EntitySnapshot createSnapshot();
 }

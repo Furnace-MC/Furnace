@@ -1,6 +1,7 @@
 // E3 API 를 실제 region 스레드로: 스폰 정책 손잡이, 청크·월드 엔티티 수, 자세·noPhysics, 주민 평판, 마을·POI, 습격.
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
@@ -52,7 +53,7 @@ class EntityPolicyApiTest {
 
     @BeforeAll
     static void install() {
-        ItemContext.install(new TagRegistries(RegistrySet.load("registries/1.21.1.txt")));
+        ItemContext.install(new TagRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     @BeforeEach
@@ -60,7 +61,7 @@ class EntityPolicyApiTest {
         sched = new FurnaceSchedulerImpl(50_000_000L, 1);
         core = TestServers.core(tmp, sched);
         host = core.plugins();
-        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/1.21.1.txt"), org.domi.furnace.server.world.ItemRegistry.load("items/1.21.1.txt"));
+        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt"), org.domi.furnace.server.world.ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt"));
         plugin.setEnabled(true);
         core.world().submitAtChunk(C00, r -> r.chunkAtBlocking(C00)).get(30, TimeUnit.SECONDS);
         world = host.worldHandle("minecraft:overworld");
@@ -219,6 +220,20 @@ class EntityPolicyApiTest {
         assertEquals(Pose.STANDING, run(fresh.refresh()).pose());
         assertTrue(run(fresh.setNoPhysics(false)));
         assertFalse(run(fresh.refresh()).noPhysics());
+        // Paper setPose(pose, fixed): 고정하면 서버도 못 바꾸고, setPose(pose) 는 고정을 푼다
+        assertTrue(run(fresh.setPose(Pose.SITTING, true)));
+        var pinned = run(fresh.refresh());
+        assertTrue(pinned.fixedPose());
+        assertEquals(Pose.SITTING, pinned.pose());
+        assertEquals(Pose.SITTING.id(), (int) onRegion(r -> {
+            var e = r.level().entities().get(cow.uniqueId());
+            e.setPose(Pose.STANDING.id());
+            return e.getPose();
+        }));
+        assertTrue(run(pinned.setPose(Pose.STANDING)));
+        var unpinned = run(pinned.refresh());
+        assertFalse(unpinned.fixedPose());
+        assertEquals(Pose.STANDING, unpinned.pose());
         // 사라진 엔티티는 false
         assertTrue(cow.remove().get(10, TimeUnit.SECONDS));
         assertFalse(run(cow.setPose(Pose.SITTING)));
@@ -240,6 +255,15 @@ class EntityPolicyApiTest {
         p.drainOwnerTasks();
         assertTrue(g.get(5, TimeUnit.SECONDS));
         assertEquals(Pose.STANDING, h.pose());
+        assertFalse(h.fixedPose());
+        var k = h.setPose(Pose.SWIMMING, true);
+        p.drainOwnerTasks();
+        assertTrue(k.get(5, TimeUnit.SECONDS));
+        assertTrue(h.fixedPose(), "플레이어 고정 = 보이는 자세 고정");
+        var u = h.setPose(Pose.SWIMMING, false);
+        p.drainOwnerTasks();
+        assertTrue(u.get(5, TimeUnit.SECONDS));
+        assertFalse(h.fixedPose(), "고정 안 함 = 고정 풀기(플레이어 자세는 서버가 계산)");
         var ex = assertThrows(java.util.concurrent.ExecutionException.class, () -> h.setNoPhysics(true).get(5, TimeUnit.SECONDS));
         assertInstanceOf(UnsupportedOperationException.class, ex.getCause(), "플레이어는 noPhysics 를 못 바꾼다");
     }
@@ -362,5 +386,41 @@ class EntityPolicyApiTest {
         assertTrue(world.stopRaid(77).get(10, TimeUnit.SECONDS));
         assertTrue(world.raids().get(10, TimeUnit.SECONDS).isEmpty(), "멈춘 습격은 목록에서 빠진다");
         assertFalse(world.stopRaid(77).get(10, TimeUnit.SECONDS), "이미 멈췄다");
+    }
+    @Test
+    void raidAccessEditsOmenPdcAndBar() throws Exception {
+        BlockPos center = new BlockPos(8, -60, 8);
+        onRegion(r -> {
+            r.level().raids().all().put(78, new Raid(78, r.level(), new Pos(8, -60, 8)));
+            return null;
+        });
+        assertFalse(world.editRaid(center, 999, a -> fail("모르는 번호")).get(10, TimeUnit.SECONDS));
+        // 소유 스레드가 아니면 곧바로 못 한다
+        assertThrows(org.domi.furnace.api.concurrent.ThreadOwnershipException.class, () -> world.editRaidNow(center, 78, a -> { }));
+        assertTrue(world.editRaid(center, 78, a -> {
+            assertThrows(IllegalArgumentException.class, () -> a.setOmenLevel(6));
+            assertThrows(IllegalArgumentException.class, () -> a.setOmenLevel(-1));
+            a.setOmenLevel(4);
+            a.persistentData().set("test:k", org.domi.furnace.api.persistence.PersistentDataType.INTEGER, 5);
+            var bar = a.bar();
+            assertEquals(org.domi.furnace.api.bossbar.BossBar.Color.RED, bar.color());
+            assertEquals(org.domi.furnace.api.bossbar.BossBar.Overlay.NOTCHED_10, bar.overlay());
+            assertTrue(bar.flags().isEmpty());
+            a.barStyle(org.domi.furnace.api.bossbar.BossBar.Color.BLUE, org.domi.furnace.api.bossbar.BossBar.Overlay.PROGRESS);
+            a.barFlags(Set.of(org.domi.furnace.api.bossbar.BossBar.Flag.DARKEN_SCREEN, org.domi.furnace.api.bossbar.BossBar.Flag.CREATE_WORLD_FOG));
+            a.barVisible(false);
+        }).get(10, TimeUnit.SECONDS));
+        // 값은 서버 Raid 에 그대로 있고 저장 태그(BukkitValues)에도 실린다
+        onRegion(r -> {
+            Raid raid = r.level().raids().get(78);
+            assertEquals(4, raid.raidOmenLevel());
+            assertEquals(1, raid.barColor());
+            assertEquals(0, raid.barOverlay());
+            assertEquals(5, raid.barFlags());
+            assertFalse(raid.barVisible());
+            assertTrue(raid.save().contains("BukkitValues"));
+            return null;
+        });
+        assertEquals(4, world.raids().get(10, TimeUnit.SECONDS).get(0).omenLevel());
     }
 }

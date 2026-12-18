@@ -6,7 +6,9 @@ import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.item.EnchantTools;
 import org.domi.furnace.server.item.ItemContext;
 import org.domi.furnace.server.item.ItemTools;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.GrindstoneMenu")
 public class GrindstoneMenu extends AbstractContainerMenu {
 
     public static final int INPUT_SLOT = 0, ADDITIONAL_SLOT = 1, RESULT_SLOT = 2, INV_SLOT_START = 3, INV_SLOT_END = 30,
@@ -55,6 +57,7 @@ public class GrindstoneMenu extends AbstractContainerMenu {
     @Override public int[] containerBlockPos() { return blockPos; }
 
     @Override public boolean stillValid(MenuPlayer player) {
+        if (!checkReachable) return true;   // CraftBukkit: 강제로 연 창은 거리·블록을 보지 않는다
         return access.stillBlock() && player.distanceToSqr(blockPos[0] + 0.5, blockPos[1] + 0.5, blockPos[2] + 0.5) <= 64.0;
     }
 

@@ -1,5 +1,8 @@
 package org.bukkit;
 
+import org.bukkit.attribute.Attribute;
+import org.bukkit.entity.EntityType;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.InvalidPluginException;
 import org.bukkit.plugin.PluginDescriptionFile;
 
@@ -8,11 +11,20 @@ import org.bukkit.plugin.PluginDescriptionFile;
  * {@code org.bukkit.craftbukkit.util.CraftMagicNumbers}. 이름·서명은 Paper 1.21.1 API 와 같다.
  *
  * <p>여기 있는 것만 지원한다. 레거시 Material 변환(toLegacy·fromLegacy)·{@code modifyItemStack}·{@code processClass}·
- * 번역 키·아이템 바이트 직렬화 같은 나머지 멤버는 아직 없어서, 부르면 JVM 이 {@code NoSuchMethodError} 를 낸다
+ * 아이템 바이트 직렬화 같은 나머지 멤버는 아직 없어서, 부르면 JVM 이 {@code NoSuchMethodError} 를 낸다
  * (조용히 틀린 값을 주지 않는다).
  */
 @Deprecated
 public interface UnsafeValues {
+
+    /** Paper: 피해 출처 만들개(DamageSource#builder 가 부른다). */
+    org.bukkit.damage.DamageSource.Builder createDamageSourceBuilder(org.bukkit.damage.DamageType damageType);
+
+    /** Paper: 피해 효과(소리)를 직렬화 이름으로 찾는다(hurt·thorns·drowning·burning·poking·freezing), 없으면 null. */
+    org.bukkit.damage.DamageEffect getDamageEffect(String key);
+
+    /** Paper: 통계의 점수판 기준 이름(통계 기준 만들기 Criteria.statistic 이 쓴다). */
+    String getStatisticCriteriaKey(Statistic statistic);
 
     /** 이 서버의 저장 데이터 버전(1.21.1 = 3955). adventure-platform 같은 라이브러리가 JSON 형식을 고를 때 쓴다. */
     int getDataVersion();
@@ -34,4 +46,105 @@ public interface UnsafeValues {
 
     /** 서버 엔티티와 겹치지 않는 새 엔티티 번호(패킷으로만 보이는 엔티티용). Paper API. */
     int nextEntityId();
+
+    /** 스택의 번역 키(바닐라 Item.getDescriptionId(stack) — 자석 나침반·물약·물약 화살·바탕색 방패는 스택에 따라 다르다). */
+    String getTranslationKey(org.bukkit.inventory.ItemStack itemStack);
+
+    /** 엔티티 종류의 번역 키(entity.minecraft.&lt;이름&gt;). 이름이 없는 종류(UNKNOWN)는 IllegalArgumentException. */
+    String getTranslationKey(org.bukkit.entity.EntityType type);
+
+    /** 속성의 번역 키(바닐라 Attribute.getDescriptionId). */
+    String getTranslationKey(org.bukkit.attribute.Attribute attribute);
+
+    /** 아이템 번역 키(아이템이 아니면 null) = {@link Material#getItemTranslationKey()}. */
+    String getItemTranslationKey(Material material);
+
+    /** 블록 번역 키(블록이 아니면 null) = {@link Material#getBlockTranslationKey()}. */
+    String getBlockTranslationKey(Material material);
+
+    /** Paper: 옛 데이터 버전의 아이템 이름을 지금 Material 로(서버보다 새 버전이면 IllegalArgumentException). */
+    Material getMaterial(String material, int version);
+
+    /** Paper: 아이템을 gzip NBT 바이트로(DataVersion 포함). 공기·null 은 IllegalArgumentException·NullPointerException. */
+    byte[] serializeItem(org.bukkit.inventory.ItemStack item);
+
+    /** Paper: {@link #serializeItem} 의 반대(옛 DataVersion 은 올려서 읽는다). */
+    org.bukkit.inventory.ItemStack deserializeItem(byte[] data);
+
+    /** Paper: 엔티티를 승객 없이 gzip NBT 바이트로. */
+    byte[] serializeEntity(org.bukkit.entity.Entity entity);
+
+    default org.bukkit.entity.Entity deserializeEntity(byte[] data, World world) { return deserializeEntity(data, world, false); }
+
+    /** Paper: 월드에 넣지 않은 새 엔티티(preserveUUID 가 거짓이면 UUID 를 새로 정한다). */
+    org.bukkit.entity.Entity deserializeEntity(byte[] data, World world, boolean preserveUUID);
+
+    /** Paper: 그 칸의 바이옴 키(월드는 흔든 값). */
+    NamespacedKey getBiomeKey(RegionAccessor accessor, int x, int y, int z);
+
+    /** Paper: 키로 그 칸 바이옴을 바꾼다. 없는 키는 IllegalStateException. */
+    void setBiomeKey(RegionAccessor accessor, int x, int y, int z, NamespacedKey biomeKey);
+
+    /** 빈 스택(공기, 개수 0). */
+    org.bukkit.inventory.ItemStack createEmptyStack();
+
+    /** 이 재료로 이 아이템을 모루에서 고칠 수 있는가(바닐라 Item.isValidRepairItem). 둘 중 하나가 아이템이 아니면 false. */
+    boolean isValidRepairItemStack(org.bukkit.inventory.ItemStack itemToBeRepaired, org.bukkit.inventory.ItemStack repairMaterial);
+
+    /** Adventure 기본 JSON 직렬기(GsonComponentSerializer.gson()). */
+    net.kyori.adventure.text.serializer.gson.GsonComponentSerializer gsonComponentSerializer();
+
+    /** 1.16 이전 클라이언트용 색 줄임 JSON 직렬기(GsonComponentSerializer.colorDownsamplingGson()). */
+    net.kyori.adventure.text.serializer.gson.GsonComponentSerializer colorDownsamplingGsonComponentSerializer();
+
+    /** § 색 코드 직렬기(LegacyComponentSerializer.legacySection()). */
+    net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer legacyComponentSerializer();
+
+    /** 글자만 뽑는 직렬기(PlainTextComponentSerializer.plainText()). */
+    net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer plainTextSerializer();
+
+    /** Paper 내부: JavaPlugin 의 수명주기 관리자를 만든다(registrationCheck 가 false 면 등록을 거부). */
+    io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<org.bukkit.plugin.Plugin> createPluginLifecycleEventManager(
+            org.bukkit.plugin.java.JavaPlugin plugin, java.util.function.BooleanSupplier registrationCheck);
+
+    /** Paper 평탄기(번역 키는 서버 언어 en_us 로 푼다). */
+    net.kyori.adventure.text.flattener.ComponentFlattener componentFlattener();
+
+    /** Paper 의 평문 직렬기(위 평탄기를 쓴다). */
+    @Deprecated
+    net.kyori.adventure.text.serializer.plain.PlainComponentSerializer plainComponentSerializer();
+
+    /** Paper timings.server-name 설정(기본 "Unknown Server"). Furnace 에는 timings 설정이 없어 늘 기본값이다. */
+    String getTimingsServerName();
+
+    /** Paper: timings 보고서 만들기. timings 는 Paper 기본값처럼 꺼져 있어 보낼 것이 없다. */
+    void reportTimings();
+
+    /** Paper: 옛 이름(마법부여 등)을 지금 이름으로 바꾼다. 지금 API 판이라 이름은 그대로다. */
+    String get(Class<?> aClass, String value);
+
+    /** Paper: 레지스트리에서 키로 값을 찾는다(없으면 null). */
+    <T extends org.bukkit.Keyed> T get(org.bukkit.Registry<T> registry, NamespacedKey namespacedKey);
+
+    /** Paper: 플러그인 클래스 바이트를 올리기 전에 옛 API 호출을 지금 것으로 바꾼다. Furnace 는 올릴 때 바꾸지 않아 그대로 돌려준다. */
+    byte[] processClass(PluginDescriptionFile pdf, String path, byte[] clazz);
+
+    // ---- 옛(1.13 전) 재료 변환. Furnace 의 Material 에는 LEGACY_ 상수가 없어 지금 상수는 그대로 돌려준다(Paper 가 "옛 상수가 아니면 그대로"인 것과 같다).
+
+    Material toLegacy(Material material);
+
+    Material fromLegacy(Material material);
+
+    Material fromLegacy(org.bukkit.material.MaterialData material);
+
+    Material fromLegacy(org.bukkit.material.MaterialData material, boolean itemPriority);
+
+    org.bukkit.block.data.BlockData fromLegacy(Material material, byte data);
+
+    @Deprecated(forRemoval = true)
+    static boolean isLegacyPlugin(org.bukkit.plugin.Plugin plugin) {
+        return !Bukkit.getUnsafe().isSupportedApiVersion(plugin.getDescription().getAPIVersion());
+    }
+
+
 }

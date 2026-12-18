@@ -9,6 +9,7 @@ import org.domi.furnace.server.effect.MobEffectInstance;
 import org.domi.furnace.server.net.protocol.play.GameEvent;
 import org.domi.furnace.server.world.GameMode;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.ElderGuardian")
 public class ElderGuardian extends Guardian {
     public ElderGuardian(ChunkLevel level, int id) {
         super(EntityType.ELDER_GUARDIAN, level, id);
@@ -46,7 +47,7 @@ public class ElderGuardian extends Guardian {
                 if (dx * dx + dy * dy + dz * dz >= r2) return;
                 var cur = p.vitals().getEffect(MobEffect.MINING_FATIGUE);
                 if (cur == null || cur.amplifier() < effect.amplifier() || cur.endsWithin(1200 - 1)) {
-                    p.vitals().addEffect(new MobEffectInstance(effect));
+                    p.vitals().addEffect(new MobEffectInstance(effect), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
                     p.send(new GameEvent(GameEvent.ELDER_GUARDIAN_EFFECT, isSilent() ? 0.0F : 1.0F));
                 }
             });

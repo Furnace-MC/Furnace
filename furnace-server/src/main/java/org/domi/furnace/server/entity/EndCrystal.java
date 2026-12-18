@@ -7,8 +7,9 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.boss.enderdragon.EndCrystal")
 public class EndCrystal extends Entity {
-    public static final int DATA_BEAM_TARGET = 8, DATA_SHOW_BOTTOM = 9;
+    public static final int DATA_BEAM_TARGET = EntityDataIds.EndCrystal_DATA_BEAM_TARGET, DATA_SHOW_BOTTOM = EntityDataIds.EndCrystal_DATA_SHOW_BOTTOM;
     public int time;
 
     public EndCrystal(ChunkLevel level, int id) {
@@ -41,8 +42,16 @@ public class EndCrystal extends Entity {
         if (isInvulnerableTo(source)) return false;
         if (attacker instanceof EnderDragon) return false;
         if (!isRemoved()) {
-            remove(RemovalReason.KILLED);
-            if (!source.explosion()) level.explode(this, x(), y(), z(), 6.0F, false, level.destroyType("BLOCK"));
+            if (!source.explosion()) {
+                // Paper: ExplosionPrimeEvent 를 취소하면 수정이 남는다(false). 피해 원인은 때린 엔티티(바닐라 explosion(this, 공격자))
+                var prime = level.gameEvents().explosionPrime(this, 6.0F, false);
+                if (prime == null) return false;
+                remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.EXPLODE);
+                if (attacker != null) level.explode(this, attacker, x(), y(), z(), prime.radius(), prime.fire(), level.destroyType("BLOCK"));
+                else level.explode(this, x(), y(), z(), prime.radius(), prime.fire(), level.destroyType("BLOCK"));
+            } else {
+                remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
+            }
             onDestroyedBy(source, attacker);
         }
         return true;

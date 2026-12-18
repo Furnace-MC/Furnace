@@ -1,10 +1,17 @@
-// 서버 내부 객체("NMS")에 닿는 공식 다리. Furnace 내부 코드는 난독화되지 않은 평범한 자바라서, furnace-server 를
-// compileOnly 로 받고 이 다리로 객체를 꺼내 쓰면 리플렉션·매핑 없이 바로 부를 수 있다(docs/api/internals.md).
+// 서버 내부 객체("NMS")에 닿는 공식 다리다. Furnace 내부 코드는 난독화되지 않은 평범한 자바다.
+// 그래서 furnace-server 를 compileOnly 로 받고 이 다리로 객체를 꺼내 쓰면, 리플렉션이나 매핑 없이 바로 부를 수 있다(docs/api/internals.md).
 //
-// 보장하는 것: 이 인터페이스 자체(버전 중립), 소유 스레드 규칙(꺼낸 객체는 그 객체를 가진 region 스레드에서만 건네준다), 친절한 오류.
-// 보장하지 않는 것: 내부 클래스·메서드 이름과 동작 — 마인크래프트 버전이나 Furnace 버전이 바뀌면 달라질 수 있다.
-// 그래서 (1) 먼저 안정 API(엔티티·블록 엔티티 NBT, 이벤트, 스케줄러)로 되는지 보고, (2) 내부 접근은 플러그인 안 한 곳에 모으고,
-// (3) onEnable 첫 줄에 requireMinecraft("1.21.1") 로 지원 버전을 밝힌다. 안정 API 로 올려야 할 쓰임새는 이슈로 알려 달라.
+// 보장하는 것은 다음과 같다.
+//   이 인터페이스 자체(버전 중립)
+//   소유 스레드 규칙(꺼낸 객체는 그 객체를 가진 region 스레드에서만 건네준다)
+//   친절한 오류
+//
+// 보장하지 않는 것은 내부 클래스와 메서드의 이름·동작이다. 마인크래프트 버전이나 Furnace 버전이 바뀌면 달라질 수 있다.
+// 그래서 다음과 같이 쓴다.
+//   (1) 먼저 안정 API(엔티티·블록 엔티티 NBT, 이벤트, 스케줄러)로 되는지 본다.
+//   (2) 내부 접근은 플러그인 안 한 곳에 모은다.
+//   (3) onEnable 첫 줄에 requireMinecraft("1.21.1") 로 지원 버전을 밝힌다.
+// 안정 API 로 올려야 할 쓰임새는 이슈로 알려 달라.
 package org.domi.furnace.api.internal;
 
 import java.util.concurrent.CompletableFuture;
@@ -17,7 +24,7 @@ import org.domi.furnace.api.world.World;
 
 public interface Internals {
 
-    /** 실행 중인 서버의 다리 — {@code Furnace.server().internals()} 와 같다. 처음 부른 플러그인 이름을 서버 로그에 한 번 남긴다. */
+    /** 실행 중인 서버의 다리. {@code Furnace.server().internals()} 와 같다. 처음 부른 플러그인 이름을 서버 로그에 한 번 남긴다. */
     static Internals get() { return Furnace.server().internals(); }
 
     // ------------------------------------------------------------------ 버전
@@ -28,7 +35,7 @@ public interface Internals {
     /** 프로토콜 번호(1.21.1 = 767). */
     int protocolVersion();
 
-    /** 저장 데이터 버전(1.21.1 = 3955) — NBT 키 구조가 이 버전을 따른다. */
+    /** 저장 데이터 버전(1.21.1 = 3955). NBT 키 구조가 이 버전을 따른다. */
     int dataVersion();
 
     /** 지금 마인크래프트 버전이 versions 중 하나인가. */
@@ -39,19 +46,157 @@ public interface Internals {
     }
 
     /**
-     * 지금 마인크래프트 버전이 versions 중 하나가 아니면 {@link UnsupportedVersionException}. 내부 접근을 쓰는 플러그인은
-     * onEnable 첫 줄에 불러 두면, 맞지 않는 서버에서 엉뚱한 NoSuchMethodError 대신 이유가 분명한 오류로 켜지지 않는다.
+     * 지금 마인크래프트 버전이 versions 중 하나가 아니면 {@link UnsupportedVersionException} 을 던진다.
+     * 내부 접근을 쓰는 플러그인이 onEnable 첫 줄에서 부르면, 맞지 않는 서버에서 엉뚱한 NoSuchMethodError 가 나는 대신 이유가 분명한 오류로 켜지지 않는다.
      */
     default void requireMinecraft(String... versions) {
         if (!isMinecraft(versions)) throw new UnsupportedVersionException(minecraftVersion(), versions);
     }
 
+    // ------------------------------------------------------------------ 호환 어댑터 설정
+
+    /**
+     * <b>호환 어댑터 전용</b>(Bukkit·Paper 어댑터가 서버 설정을 받는 통로, 예전 {@code Furnace#compatOption}). 플러그인은 기대면 안 된다. 예고 없이 바뀐다.
+     * 서버가 어댑터에게 넘기기로 한 {@code plugins.compat.*} 키의 값만 준다(예: {@code plugins.compat.scheduler.async-threads}·{@code plugins.compat.config.paper-default-separator}, 소문자로 다듬은 값).
+     * 안 적었거나 기본값과 같게 적었거나 다른 키면 null(= 어댑터의 기본값).
+     */
+    default String compatOption(String key) { return null; }
+
+    /** <b>호환 어댑터 전용</b>: 서버 작업 디렉터리(ops.json·server.properties 가 있는 곳 — Paper 의 현재 디렉터리 자리). */
+    default java.nio.file.Path serverDirectory() { return java.nio.file.Path.of(""); }
+
+    /**
+     * <b>호환 어댑터 전용</b>: 서버 자동 저장 주기(틱, 설정 {@code autosave-ticks}). Paper 월드 설정의 {@code chunks.auto-save-interval} 기본값이
+     * 서버 자동 저장 주기를 따르는 것을 옮길 때 쓴다(불안정).
+     */
+    default int autosavePeriodTicks() { return 6000; }
+
+    /** <b>호환 어댑터 전용</b>: 다음 자동 저장까지 남은 서버 틱(바닐라 {@code MinecraftServer.ticksUntilAutosave}). 불안정. */
+    default int ticksUntilAutosave() { return autosavePeriodTicks(); }
+
+    /** <b>호환 어댑터 전용</b>: 저장이 돌거나 기다리는 중인가(바닐라 {@code MinecraftServer.isSaving}). 불안정. */
+    default boolean isSaving() { return false; }
+
+    /**
+     * <b>호환 어댑터 전용</b>: server.properties 와 서버 실행 값(Paper CraftServer 의 설정 조회 자리). 부를 때마다 지금 값을 뜬다. 불안정.
+     */
+    default ServerSettings serverSettings() { throw new UnsupportedOperationException("serverSettings"); }
+
+    /**
+     * <b>호환 어댑터 전용</b>: 지금 server.properties 값 전부(바닐라 {@code Settings#cloneProperties} 꼴, 읽기만 할 것). 값이 바뀌기 전까지는
+     * 같은 객체를 돌려주므로 호출하는 쪽은 객체가 바뀌었는지로 변경을 안다. 불안정.
+     */
+    default java.util.Properties serverProperties() { throw new UnsupportedOperationException("serverProperties"); }
+
+    /** <b>호환 어댑터 전용</b>: 플레이어 잠수 시간(분, 0 = 끔) — /setidletimeout 과 같이 server.properties 에 쓴다. */
+    default void setIdleTimeout(int minutes) { throw new UnsupportedOperationException("setIdleTimeout"); }
+
+    /**
+     * <b>호환 어댑터 전용</b>: 접속 가능 인원을 지금부터 바꾼다(Bukkit setMaxPlayers — 바닐라·Paper 처럼 server.properties 는 그대로, 재시작하면 원래 값).
+     * 이미 접속한 사람은 내보내지 않는다. 상태 응답·접속 거절 판정·/list 가 새 값을 쓴다. 0 이하여도 받는다(Paper 와 같음).
+     */
+    default void setMaxPlayers(int max) { throw new UnsupportedOperationException("setMaxPlayers"); }
+
+    /** <b>호환 어댑터 전용</b>: MOTD 원문(motd-format 에 따라 해석되기 전의 문자열, 지금 값). */
+    default String motdRaw() { throw new UnsupportedOperationException("motdRaw"); }
+
+    /** <b>호환 어댑터 전용</b>: MOTD 를 지금부터 바꾼다(Bukkit setMotd — server.properties 는 그대로). 원문은 motd-format 에 따라 해석된다. */
+    default void setMotd(String raw) { throw new UnsupportedOperationException("setMotd"); }
+
+    /**
+     * <b>호환 어댑터 전용</b>: 목록 파일(이름 {@code ops}·{@code banned-players}·{@code banned-ips}·{@code whitelist})의 항목 — 키(바닐라
+     * {@code getKeyForUser}: UUID 문자열·IP) → 항목 JSON(바닐라 {@code serialize}) 사본, 서버 목록의 지도 순서. 만료 항목도 그대로. 불안정.
+     */
+    default java.util.Map<String, String> storedUserEntries(String list) { throw new UnsupportedOperationException("storedUserEntries"); }
+
+    /** <b>호환 어댑터 전용</b>: 그 키의 항목 JSON, 없으면 null. */
+    default String storedUserEntry(String list, String key) { throw new UnsupportedOperationException("storedUserEntry"); }
+
+    /** <b>호환 어댑터 전용</b>: 바닐라 {@code StoredUserList#add} — 넣고 파일에 쓴다. 같은 JSON 이 이미 있으면 그대로 둔다. */
+    default void putStoredUserEntry(String list, String key, String json) { throw new UnsupportedOperationException("putStoredUserEntry"); }
+
+    /** <b>호환 어댑터 전용</b>: 바닐라 {@code StoredUserList#remove} — 빼고 파일에 쓴다. */
+    default void removeStoredUserEntry(String list, String key) { throw new UnsupportedOperationException("removeStoredUserEntry"); }
+
+    /** <b>호환 어댑터 전용</b>: 바닐라 {@code StoredUserList#load} — 파일에서 다시 읽는다(파일이 없으면 그대로). */
+    default void reloadStoredUserList(String list) throws java.io.IOException { throw new UnsupportedOperationException("reloadStoredUserList"); }
+
+    /**
+     * <b>호환 어댑터 전용</b>: 지금 그 엔티티를 추적하는(바닐라 {@code TrackedEntity.seenBy}) 플레이어의 UUID — 자기 자신은 빠진다. 사본, 아무 스레드.
+     */
+    default java.util.List<java.util.UUID> trackingPlayers(org.domi.furnace.api.entity.Entity entity) { throw new UnsupportedOperationException("trackingPlayers"); }
+
+    /** <b>호환 어댑터 전용</b>: server.properties 의 white-list 만 저장한다(바닐라 {@code DedicatedServer#storeUsingWhiteList} — 지금 켜짐 여부는 그대로). */
+    default void storeWhiteList(boolean value) { throw new UnsupportedOperationException("storeWhiteList"); }
+
+    /** <b>호환 어댑터 전용</b>: enforce-whitelist 를 지금부터 바꾼다(Bukkit setWhitelistEnforced — server.properties 는 그대로). */
+    default void setWhitelistEnforced(boolean value) { throw new UnsupportedOperationException("setWhitelistEnforced"); }
+
+    /** <b>호환 어댑터 전용</b>: 서버 아이콘(server-icon.png)을 PNG 바이트로. 없으면 null. */
+    default byte[] serverIconPng() { throw new UnsupportedOperationException("serverIconPng"); }
+
+    /** <b>호환 어댑터 전용</b>: 기본 게임 모드("survival"·"creative"·"adventure"·"spectator") — /defaultgamemode 와 같은 저장 값. */
+    default void setDefaultGameMode(String mode) { throw new UnsupportedOperationException("setDefaultGameMode"); }
+
+    /**
+     * {@link #serverSettings} 의 답. port 는 서버가 받는 포트(--port 가 있으면 그 값), levelType 은 server.properties 원문,
+     * idleTimeout 은 분, resourcePack 은 server.properties 의 서버 리소스 팩(없으면 null), defaultGameMode 는 소문자 이름,
+     * pluginsDirectory 는 플러그인 jar 폴더.
+     */
+    record ServerSettings(int port, String ip, String levelType, int maxWorldSize, boolean allowNether, boolean allowFlight, boolean hardcore,
+                          boolean enforceWhitelist, int idleTimeout, int spawnProtection, boolean logIps, boolean enforceSecureProfile,
+                          boolean acceptsTransfers, boolean hideOnlinePlayers, int maxChainedNeighborUpdates, ResourcePack resourcePack,
+                          java.util.List<String> initialEnabledPacks, java.util.List<String> initialDisabledPacks, String defaultGameMode,
+                          java.nio.file.Path pluginsDirectory) {}
+
+    /** 서버 리소스 팩. prompt 는 JSON 글(없으면 null). */
+    record ResourcePack(String url, String hash, boolean required, String prompt) {}
+
+    /** Paper 전역 설정(GlobalConfiguration)에 비치는 서버 설정 값(furnace.properties). */
+    default ServerGlobals serverGlobals() { return ServerGlobals.DEFAULT; }
+
+    /**
+     * velocitySecret: Velocity 모던 포워딩 비밀(빈 값이면 꺼짐). proxyProtocol: HAProxy PROXY 머리 받기. 길이 제한(limits.item.*)은 0 이면 제한 없음(바닐라).
+     */
+    record ServerGlobals(String velocitySecret, boolean proxyProtocol, int displayNameLength, int loreLineLength, int bookPageLength, int bookAuthorLength) {
+        public static final ServerGlobals DEFAULT = new ServerGlobals("", false, 0, 0, 0, 0);
+
+        public ServerGlobals {
+            java.util.Objects.requireNonNull(velocitySecret, "velocitySecret");
+        }
+    }
+
+    /**
+     * <b>호환 어댑터 전용</b>: 엔티티 종류의 바닐라 고정 정보(바닐라 {@code EntityType} 의 몹 분류·소환 가능·멀리서 스폰 가능·불 면역). typeKey 는
+     * "minecraft:zombie" 꼴. 모르는 종류는 바닐라 기본(MISC·소환 가능·멀리서 스폰 가능·불 면역 아님). 불안정.
+     */
+    default EntityTypeMeta entityTypeMeta(String typeKey) { throw new UnsupportedOperationException("entityTypeMeta"); }
+
+    /** {@link #entityTypeMeta} 의 답. category 는 바닐라 몹 분류의 직렬화 이름("monster"·"creature"·…·"misc"). */
+    record EntityTypeMeta(String category, boolean canSummon, boolean canSpawnFarFromPlayer, boolean fireImmune) {}
+
+    /**
+     * <b>호환 어댑터 전용</b>: 엔티티 종류의 바닐라 생성자 고정 값(크기·눈높이·고정 크기·추적 거리·갱신 주기·스폰 크기 배율·기능 집합·면역 블록·붙는 점).
+     * typeKey 는 "minecraft:zombie" 꼴. 모르는 종류는 null. 불안정.
+     */
+    default EntityTypeProps entityTypeProps(String typeKey) { throw new UnsupportedOperationException("entityTypeProps"); }
+
+    /**
+     * {@link #entityTypeProps} 의 답. features·immuneTo 는 이름("minecraft:vanilla"·"minecraft:wither_rose"),
+     * attachments 는 붙는 점 종류(바닐라 EntityAttachment 소문자 이름)마다 점 목록 — 점은 {x, y, z}.
+     */
+    record EntityTypeProps(float width, float height, float eyeHeight, boolean fixed, int clientTrackingRange, int updateInterval,
+                           float spawnDimensionsScale, java.util.List<String> features, java.util.List<String> immuneTo,
+                           java.util.Map<String, java.util.List<double[]>> attachments) {}
+
     // ------------------------------------------------------------------ 엔티티
 
     /**
-     * 엔티티를 가진 region 스레드에서 내부 객체를 type 으로 꺼내 action 을 돌린다(엔티티를 따라간다 — 다른 region 으로 넘어가도 된다).
-     * 내부 객체는 플레이어면 {@code org.domi.furnace.server.entity.Player}, 그 밖은 {@code org.domi.furnace.server.entity.Entity} 의 하위 클래스.
-     * 엔티티가 사라졌으면 IllegalStateException, 내부 객체가 type 이 아니면 ClassCastException(실제 클래스 이름이 메시지에)으로 완료.
+     * 엔티티를 가진 region 스레드에서 내부 객체를 type 으로 꺼내 action 을 돌린다. 엔티티를 따라가므로 다른 region 으로 넘어가도 된다.
+     * 내부 객체는 플레이어면 {@code org.domi.furnace.server.entity.Player}, 그 밖에는 {@code org.domi.furnace.server.entity.Entity} 의 하위 클래스다.
+     *
+     * <p>엔티티가 사라졌으면 IllegalStateException 으로 완료한다.
+     * 내부 객체가 type 이 아니면 ClassCastException 으로 완료한다(메시지에 실제 클래스 이름이 들어 있다).
      * action 이 받은 객체를 밖으로 들고 나가 다른 스레드에서 쓰지 않는다.
      */
     <H, T> CompletableFuture<T> withEntity(Entity entity, Class<H> type, Function<? super H, ? extends T> action);
@@ -66,19 +211,21 @@ public interface Internals {
 
     /**
      * 지금 스레드가 그 엔티티를 가진 region 스레드일 때만 내부 객체를 바로 돌려준다(예: 그 region 에서 발화한 이벤트 처리기 안, entityScheduler 작업 안).
-     * 아니면 {@link org.domi.furnace.api.concurrent.ThreadOwnershipException}, 사라졌으면 IllegalStateException, 종류가 다르면 ClassCastException.
+     * 아니면 {@link org.domi.furnace.api.concurrent.ThreadOwnershipException} 을 던진다.
+     * 사라졌으면 IllegalStateException, 종류가 다르면 ClassCastException 을 던진다.
      */
     <H> H entityNow(Entity entity, Class<H> type);
 
-    /** 내부 엔티티(서버 Entity 또는 Player) → API 핸들. 그 엔티티를 가진 region 스레드에서만(아니면 ThreadOwnershipException). */
+    /** 내부 엔티티(서버 Entity 또는 Player)를 API 핸들로 바꾼다. 그 엔티티를 가진 region 스레드에서만 되고, 아니면 ThreadOwnershipException 을 던진다. */
     Entity wrapEntity(Object internalEntity);
 
     // ------------------------------------------------------------------ 칸·region
 
     /**
-     * 그 칸을 가진 region 스레드에서 그 region 의 레벨({@code org.domi.furnace.server.world.RegionLevel} — 블록·블록 엔티티·엔티티·빛 접근)을
-     * type 으로 꺼내 action 을 돌린다. 청크가 로드돼 있지 않으면 IllegalStateException 으로 완료(청크를 만들지 않는다).
-     * 레벨은 그 region 이 가진 칸만 다룬다 — region 경계 너머 칸은 그 칸의 region 으로 따로 보낸다.
+     * 그 칸을 가진 region 스레드에서 그 region 의 레벨을 type 으로 꺼내 action 을 돌린다.
+     * 레벨({@code org.domi.furnace.server.world.RegionLevel})로 블록, 블록 엔티티, 엔티티, 빛에 접근한다.
+     * 청크가 로드돼 있지 않으면 IllegalStateException 으로 완료한다(청크를 만들지 않는다).
+     * 레벨은 그 region 이 가진 칸만 다룬다. region 경계 너머 칸은 그 칸의 region 으로 따로 보낸다.
      */
     <H, T> CompletableFuture<T> withLevel(World world, BlockPos pos, Class<H> type, Function<? super H, ? extends T> action);
 
@@ -88,8 +235,9 @@ public interface Internals {
     // ------------------------------------------------------------------ 월드·서버 전체
 
     /**
-     * 차원 월드의 내부 객체({@code org.domi.furnace.server.world.World} — 차원 설정·레지스트리·region 관리). 아무 스레드에서 꺼낼 수 있지만
-     * 그 객체 메서드의 스레드 규칙(블록·엔티티는 소유 region 에서)은 부르는 쪽이 지킨다 — 블록·엔티티는 {@link #withLevel}·{@link #withEntity} 로.
+     * 차원 월드의 내부 객체다({@code org.domi.furnace.server.world.World}. 차원 설정, 레지스트리, region 관리를 맡는다).
+     * 아무 스레드에서 꺼낼 수 있지만, 그 객체 메서드의 스레드 규칙(블록·엔티티는 소유 region 에서)은 부르는 쪽이 지킨다.
+     * 블록과 엔티티는 {@link #withLevel}·{@link #withEntity} 로 다룬다.
      */
     <H> H world(World world, Class<H> type);
 
@@ -99,6 +247,38 @@ public interface Internals {
     /** 전역 스레드(게임 규칙·시간·날씨·점수판·명령처럼 region 밖 상태의 주인)에서 서버 내부 객체로 action 을 돌린다. */
     <H, T> CompletableFuture<T> withServer(Class<H> type, Function<? super H, ? extends T> action);
 
-    /** 내부 월드 → API 월드(아무 스레드). 모르는 객체면 IllegalArgumentException. */
+    /** 내부 월드를 API 월드로 바꾼다(아무 스레드). 모르는 객체면 IllegalArgumentException 을 던진다. */
     World wrapWorld(Object internalWorld);
+
+    // ------------------------------------------------------------------ 청크 내부(N2a)
+
+    /**
+     * 청크 섹션·하이트맵·바이옴의 번호 단위 읽기 다리다. Bukkit·Paper 호환 계층의 NMS 청크 shim 이 쓴다(불안정하므로 일반 플러그인은 World API 를 쓴다).
+     * 이 서버가 다리를 주지 않으면 UnsupportedOperationException 을 던진다.
+     */
+    default ChunkInternals chunks() { throw new UnsupportedOperationException("chunks"); }
+
+    /** 블록 상태 속성 표 다리(N2b-6). 호환 계층의 NMS BlockState shim 용이다(불안정). */
+    default BlockStateInternals blockStates() { throw new UnsupportedOperationException("blockStates"); }
+
+    /** 임시 월드 다리(T-203). 호환 계층의 NMS ServerLevel 생성자용이다(불안정). */
+    default ScratchWorlds scratchWorlds() { throw new UnsupportedOperationException("scratchWorlds"); }
+
+    /** 지형지물 배치 다리(T-211). 호환 계층의 NMS ConfiguredFeature·PlacedFeature#place 용이다(불안정). */
+    default FeatureInternals features() { throw new UnsupportedOperationException("features"); }
+
+    /** 서버 주 점수판(호환 계층의 NMS 점수판 다리). */
+    default ScoreboardInternals scoreboards() { throw new UnsupportedOperationException("scoreboards"); }
+
+    /** 플레이어 통계 다리(호환 계층 전용). */
+    default StatsInternals stats() { throw new UnsupportedOperationException("stats"); }
+
+    /** 채팅 다리(호환 계층 전용). */
+    default ChatInternals chat() { throw new UnsupportedOperationException("chat"); }
+
+    /** 레지스트리 늦은 쓰기 다리(호환 계층 전용 — NMS 바이옴 등록·태그 다시 묶기). */
+    default RegistryInternals registries() { throw new UnsupportedOperationException("registries"); }
+
+    /** 생성기 덮어쓰기 다리(호환 계층 전용 — NMS ChunkMap.worldGenContext 생성기 바꿔 끼우기). */
+    default GeneratorInternals generators() { throw new UnsupportedOperationException("generators"); }
 }

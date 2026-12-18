@@ -1,4 +1,4 @@
-// 레시피 재료 하나가 받아들이는 아이템 — 아이템 키 목록 또는 아이템 태그. 개수·컴포넌트는 보지 않는다(바닐라 1.21.1 Ingredient 와 같다).
+// 레시피 재료 하나가 받아들이는 아이템으로, 아이템 키 목록 또는 아이템 태그다. 개수·컴포넌트는 보지 않는다(바닐라 1.21.1 Ingredient 와 같다).
 package org.domi.furnace.api.recipe;
 
 import java.util.List;
@@ -10,7 +10,7 @@ public sealed interface RecipeChoice {
     record Items(List<String> items) implements RecipeChoice {
         public Items {
             Objects.requireNonNull(items, "items");
-            if (items.isEmpty()) throw new IllegalArgumentException("재료 아이템 목록이 비었다");
+            if (items.isEmpty()) throw new IllegalArgumentException("the ingredient item list is empty");
             items = items.stream().map(RecipeChoice::normalize).toList();
         }
     }
@@ -24,12 +24,25 @@ public sealed interface RecipeChoice {
     }
 
     /**
-     * 여러 갈래 중 하나(아이템과 태그를 섞은 재료). 비어 있으면 "아무것도 없음" — 대장장이 작업대의 비워 둘 수 있는 칸에만 쓴다.
+     * 여러 갈래 중 하나(아이템과 태그를 섞은 재료). 비어 있으면 "아무것도 없음"이다. 대장장이 작업대의 비워 둘 수 있는 칸에만 쓴다.
      */
     record Any(List<RecipeChoice> choices) implements RecipeChoice {
         public Any {
             Objects.requireNonNull(choices, "choices");
             choices = List.copyOf(choices);
+        }
+    }
+
+    /**
+     * 아이템 종류와 컴포넌트가 모두 같은 스택 중 하나(개수는 보지 않는다). Bukkit ExactChoice 에 해당한다.
+     * 클라이언트 레시피 북에는 같은 종류의 아이템으로 보인다.
+     */
+    record Exact(List<org.domi.furnace.api.item.ItemStack> stacks) implements RecipeChoice {
+        public Exact {
+            Objects.requireNonNull(stacks, "stacks");
+            if (stacks.isEmpty()) throw new IllegalArgumentException("the ingredient item list is empty");
+            stacks = List.copyOf(stacks);
+            for (var s : stacks) if (s.isEmpty()) throw new IllegalArgumentException("an exact choice cannot hold an empty stack");
         }
     }
 

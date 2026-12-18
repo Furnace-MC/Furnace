@@ -16,6 +16,7 @@ import org.domi.furnace.server.entity.ai.navigation.WaterBoundPathNavigation;
 import org.domi.furnace.server.entity.ai.util.LandRandomPos;
 import org.domi.furnace.server.item.ItemTools;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Drowned")
 public class Drowned extends Zombie implements RangedAttackMob {
     private boolean searchingForLand;
     protected final WaterBoundPathNavigation waterNavigation;
@@ -66,8 +67,6 @@ public class Drowned extends Zombie implements RangedAttackMob {
             setDropChance(EquipmentSlot.OFFHAND, 2.0F);
         }
     }
-
-    @Override protected boolean isSunSensitive() { return false; }
 
     @Override protected boolean supportsBreakDoorGoal() { return false; }
 
@@ -195,7 +194,7 @@ public class Drowned extends Zombie implements RangedAttackMob {
             Pos above = pos.above();
             if (!level.isEmptyBlock(above) || !level.isEmptyBlock(above.above())) return false;
             int state = level.getBlockState(pos);
-            return B.isFaceSturdy(state, level, pos, org.domi.furnace.server.block.Dir.UP);
+            return B.entityCanStandOn(state, (org.domi.furnace.server.block.BlockLevel) level, pos, drowned);   // entityCanStandOn(물에 빠진 좀비 문맥)
         }
 
         @Override

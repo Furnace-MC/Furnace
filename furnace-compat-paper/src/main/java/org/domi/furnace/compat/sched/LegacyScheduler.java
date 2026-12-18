@@ -13,7 +13,7 @@
 //    풀은 Paper 1.21.1 CraftAsyncScheduler 와 같은 모양이다: 코어 4·최대 무제한·30초 놀면 정리·대기열 없음(SynchronousQueue), 스레드 이름
 //    "Craft Scheduler Thread - N", 작업이 도는 동안은 "… - 플러그인이름"(Name-craft-scheduler-threads-according-to-the-plugin).
 //    JDK 21 의 가상 스레드는 synchronized 안에서 소켓·파일을 기다리면 운반 스레드를 붙잡으므로(옛 JDBC·풀 라이브러리가 그렇다)
-//    기본은 플랫폼 스레드 풀이고, 서버 옵션 plugins.compat.scheduler.async-threads=virtual 이면 서버의 가상 스레드 실행기를 쓴다.
+//    기본은 플랫폼 스레드 풀이고, 서버 옵션 plugins.compat.scheduler.async-threads=virtual 이면 가상 스레드("Craft Scheduler Virtual Thread - N")를 쓴다.
 //  - 취소된 비동기 작업도 몸통이 끝나기 전까지는 "일하는 중"이다(CraftAsyncTask.cancel0 는 일꾼이 있으면 runners 에서 안 뺀다) —
 //    getActiveWorkers·isCurrentlyRunning 이 그렇게 보고, 종료 때 {@link #awaitAsyncWorkers} 가 이것을 기다린다.
 //  - 인자 규칙은 CraftScheduler 와 같다: 지연 < 0 은 0, 주기 0 은 1, 주기 < -1 은 -1(반복 없음). 지연 0 과 1 은 둘 다 다음 틱.
@@ -67,8 +67,10 @@ public final class LegacyScheduler {
     private final Furnace server;
     /** 비동기 작업을 돌릴 곳. */
     private final Executor asyncPool;
-    /** 우리가 만든 플랫폼 풀(virtual 이면 null — 서버 실행기는 서버가 닫는다). */
+    /** 우리가 만든 플랫폼 풀(virtual 이면 null). */
     private final ThreadPoolExecutor ownedPool;
+    /** virtual 옵션일 때 우리가 만든 가상 스레드 실행기(platform 이면 null). */
+    private final java.util.concurrent.ExecutorService virtualPool;
     private final AtomicInteger ids = new AtomicInteger();
     private final Map<Integer, Task> tasks = new ConcurrentHashMap<>();
     /** 몸통이 도는 중인 비동기 작업(취소됐어도 끝나기 전까지 남는다). */
@@ -88,14 +90,25 @@ public final class LegacyScheduler {
     });
     /** 마지막으로 돈 박동의 틱(처음은 0). 새 작업의 nextRun = tick + 지연 이라 지연 0·1 은 다음 박동에 돈다. */
     private volatile long tick;
+    private final java.util.function.BooleanSupplier hold;
     private final ScheduledTask heartbeat;
 
-    public LegacyScheduler(Furnace server) {
+    public LegacyScheduler(Furnace server) { this(server, () -> false); }
+
+    /**
+     * hold 가 참인 동안 박동은 틱을 세지도 작업을 돌리지도 않는다 — 서버 시작 중(STARTUP 플러그인을 켠 뒤 스폰 청크를 준비하는 동안)에는
+     * Paper 처럼 BukkitScheduler 가 서지 않고, 시작이 끝난 첫 서버 틱부터 센다(CraftScheduler.mainThreadHeartbeat 는 tickServer 에서만 불린다).
+     */
+    public LegacyScheduler(Furnace server, java.util.function.BooleanSupplier hold) {
         this.server = server;
-        if ("virtual".equalsIgnoreCase(server.compatOption(ASYNC_THREADS_OPTION))) {
+        this.hold = hold;
+        if ("virtual".equalsIgnoreCase(org.domi.furnace.compat.CompatOptions.get(server, ASYNC_THREADS_OPTION))) {
             this.ownedPool = null;
-            this.asyncPool = server.asyncExecutor();
+            // 서버의 asyncExecutor 는 plugins.async-threads(기본 platform, T-034)를 따르므로 이 옵션의 가상 스레드는 여기서 따로 만든다
+            this.virtualPool = java.util.concurrent.Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("Craft Scheduler Virtual Thread - ", 0).factory());
+            this.asyncPool = virtualPool;
         } else {
+            this.virtualPool = null;
             this.ownedPool = newPlatformPool();
             this.asyncPool = ownedPool;
         }
@@ -127,6 +140,7 @@ public final class LegacyScheduler {
         heartbeat.cancel();
         management.shutdown();   // 이미 받은 "이번 틱" 은 마저 비우고(닫힌 풀에 넘기려던 작업은 취소된다), 새 메시지는 안 받는다
         if (ownedPool != null) ownedPool.shutdown();
+        if (virtualPool != null) virtualPool.shutdown();
         List<Task> all;
         synchronized (queue) {
             all = new ArrayList<>(tasks.values());
@@ -186,20 +200,37 @@ public final class LegacyScheduler {
      */
     public <T> Future<T> callSyncMethod(FurnacePlugin plugin, Callable<T> call) {
         if (call == null) throw new IllegalArgumentException("Task cannot be null");
-        SyncFuture<T> future = new SyncFuture<>();
+        SyncFuture<T> future = new SyncFuture<>(server);
         future.task = (Task) schedule(plugin, () -> {
             try {
                 future.complete(call.call());
             } catch (Throwable t) {
                 future.completeExceptionally(t);
             }
-        }, true, 0, NO_REPEATING, () -> future.completeExceptionally(new CancellationException("task cancelled")));
+        }, true, 0, NO_REPEATING, () -> future.completeExceptionally(new CancellationException("task cancelled")), future);
         return future;
+    }
+
+    /** callSyncMethod 가 돌려준 future 의 작업(그 밖의 future 면 IllegalArgumentException). */
+    public static LegacyTask taskOf(Future<?> future) {
+        if (future instanceof SyncFuture<?> f) return f.task;
+        throw new IllegalArgumentException("not a callSyncMethod future");
     }
 
     /** CraftFuture 처럼: 아직 안 돈 callable 은 cancel 하면 돌지 않는다. 이미 돌기 시작했으면 false. */
     private static final class SyncFuture<T> extends CompletableFuture<T> {
         volatile Task task;
+        /** 이 결과를 채우는 전역 스레드 — 거기서 기다리면 영영 끝나지 않는다(Bukkit 주 스레드가 callSyncMethod 결과를 기다리는 것과 같다). */
+        private final org.domi.furnace.api.Furnace server;
+
+        SyncFuture(org.domi.furnace.api.Furnace server) { this.server = server; }
+
+        private void checkNotSelfWait() {
+            if (org.domi.furnace.compat.thread.PrimaryThread.isGlobalThread(server) && !isDone()) {
+                throw new IllegalStateException("Waiting on the global (primary) thread for the result of a sync task would block forever, because that thread has to run it. "
+                        + "Run the task asynchronously and wait from another thread, or do the work directly");
+            }
+        }
 
         @Override
         public boolean cancel(boolean mayInterrupt) {
@@ -213,6 +244,7 @@ public final class LegacyScheduler {
         @Override
         public T get() throws InterruptedException, java.util.concurrent.ExecutionException {
             if (isDone()) return super.get();
+            checkNotSelfWait();
             try (var m = org.domi.furnace.api.concurrent.GlobalWait.begin()) {
                 return super.get();
             }
@@ -222,6 +254,7 @@ public final class LegacyScheduler {
         public T get(long timeout, java.util.concurrent.TimeUnit unit)
                 throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
             if (isDone()) return super.get(timeout, unit);
+            checkNotSelfWait();
             try (var m = org.domi.furnace.api.concurrent.GlobalWait.begin()) {
                 return super.get(timeout, unit);
             }
@@ -230,6 +263,7 @@ public final class LegacyScheduler {
         @Override
         public T join() {
             if (isDone()) return super.join();
+            checkNotSelfWait();
             try (var m = org.domi.furnace.api.concurrent.GlobalWait.begin()) {
                 return super.join();
             }
@@ -352,13 +386,18 @@ public final class LegacyScheduler {
     // ---- 내부
 
     private LegacyTask schedule(FurnacePlugin plugin, Runnable runnable, boolean sync, long delay, long period, Runnable onCancel) {
+        return schedule(plugin, runnable, sync, delay, period, onCancel, null);
+    }
+
+    /** syncCall: callSyncMethod 의 future — 대기열·작업 표에 넣기 전에 작업에 붙여 둔다(그 틈에 getPendingTasks 가 보통 작업으로 보지 않게). */
+    private LegacyTask schedule(FurnacePlugin plugin, Runnable runnable, boolean sync, long delay, long period, Runnable onCancel, Future<?> syncCall) {
         if (plugin == null) throw new IllegalArgumentException("Plugin cannot be null");
         if (runnable == null) throw new IllegalArgumentException("Task cannot be null");
         if (!plugin.isEnabled()) throw new PluginDisabledException("Plugin attempted to register task while disabled");
         if (delay < 0L) delay = 0;
         if (period == 0L) period = 1L;
         else if (period < NO_REPEATING) period = NO_REPEATING;
-        Task t = new Task(ids.incrementAndGet(), plugin, runnable, sync, period, onCancel);
+        Task t = new Task(ids.incrementAndGet(), plugin, runnable, sync, period, onCancel, syncCall);
         tasks.put(t.id, t);
         book.add(plugin, t);
         PriorityQueue<Task> q = sync ? queue : asyncQueue;
@@ -372,6 +411,7 @@ public final class LegacyScheduler {
 
     /** CraftScheduler.mainThreadHeartbeat: 이번 틱에 차례가 된 작업을 모두 비운다(그 사이 새로 들어온 지연 0 작업도 같은 틱에). */
     private void heartbeat() {
+        if (hold.getAsBoolean()) return;   // 서버 시작 중 — 아직 첫 서버 틱 전이다
         long now = ++tick;
         try {
             management.execute(() -> runAsyncTick(now));   // 동기 대기열보다 먼저(CraftScheduler.mainThreadHeartbeat)
@@ -409,7 +449,7 @@ public final class LegacyScheduler {
                 }
             }
         } catch (Throwable e) {
-            SERVER_LOG.error("Craft Async Scheduler 관리 스레드에서 예외", e);
+            SERVER_LOG.error("Exception in the Craft Async Scheduler management thread", e);
         } finally {
             if (!again.isEmpty()) {
                 synchronized (asyncQueue) {
@@ -449,9 +489,30 @@ public final class LegacyScheduler {
         final AtomicBoolean claimed = new AtomicBoolean();
         volatile long nextRun;
         volatile boolean cancelled;
+        /** callSyncMethod 의 future(그 밖의 작업은 null). 만들 때 정해져 바뀌지 않는다. */
+        final Future<?> future;
 
-        Task(int id, FurnacePlugin plugin, Runnable body, boolean sync, long period, Runnable onCancel) {
+        @Override
+        public Future<?> syncCall() { return future; }
+
+        private volatile Object view;
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T> T view(java.util.function.Function<LegacyTask, T> make) {
+            Object v = view;
+            if (v == null) {
+                synchronized (this) {
+                    v = view;
+                    if (v == null) view = v = make.apply(this);
+                }
+            }
+            return (T) v;
+        }
+
+        Task(int id, FurnacePlugin plugin, Runnable body, boolean sync, long period, Runnable onCancel, Future<?> future) {
             this.id = id;
+            this.future = future;
             this.plugin = plugin;
             this.body = body;
             this.sync = sync;
@@ -549,6 +610,9 @@ public final class LegacyScheduler {
             book.remove(plugin, this);
             return true;
         }
+
+        @Override
+        public void runBody() { body.run(); }
 
         @Override
         public int taskId() { return id; }

@@ -9,6 +9,7 @@ import org.domi.furnace.server.entity.Mob;
 import org.domi.furnace.server.entity.Targetable;
 import org.domi.furnace.server.world.BlockAttrs;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.navigation.FlyingPathNavigation")
 public class FlyingPathNavigation extends PathNavigation {
 
     public FlyingPathNavigation(Mob mob, ChunkLevel level) { super(mob, level); }
@@ -59,5 +60,5 @@ public class FlyingPathNavigation extends PathNavigation {
     public boolean canOpenDoors() { return nodeEvaluator.canOpenDoors(); }
 
     @Override
-    public boolean isStableDestination(Pos pos) { return BlockAttrs.get().isCollisionFaceFull(level.getBlockState(pos), Dir.UP); }
+    public boolean isStableDestination(Pos pos) { return org.domi.furnace.server.block.B.entityCanStandOn(level.getBlockState(pos), level, pos, mob); }   // entityCanStandOn(mob 문맥)
 }

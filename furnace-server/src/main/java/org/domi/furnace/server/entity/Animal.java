@@ -6,6 +6,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Animal")
 public abstract class Animal extends AgeableMob {
     protected int inLove;
     private UUID loveCause;
@@ -55,7 +56,7 @@ public abstract class Animal extends AgeableMob {
             int a = getAge();
             if (a == 0 && canFallInLove()) {
                 usePlayerItem(p, hand, held);
-                setInLove(p);
+                setInLove(p, held);
                 return true;
             }
             if (isBaby()) {
@@ -71,12 +72,28 @@ public abstract class Animal extends AgeableMob {
 
     public UUID getLoveCauseUuid() { return loveCause; }
 
+    /** Paper CraftAnimals.setBreedCause: loveCause 필드를 그대로. */
+    public void setLoveCauseUuid(UUID u) { loveCause = u; }
+
     /** 바닐라 getLoveCause: 원인 UUID 의 플레이어(이 레벨에 없으면 null). */
     public Player loveCausePlayer() {
         return loveCause == null ? null : level.getTargetableByUuid(loveCause) instanceof Player p ? p : null;
     }
 
     public boolean canFallInLove() { return inLove <= 0; }
+
+    /** Paper {@code Animal.breedItem}: 사랑 모드로 만든 먹이(없으면 null). Paper 처럼 먹여서 넣을 때만 정해지고 번식 뒤에도 남는다. */
+    private ItemStack breedItem;
+
+    public ItemStack breedItem() { return breedItem; }
+
+    public void setBreedItem(ItemStack item) { breedItem = item; }
+
+    /** Paper {@code setInLove(Player, ItemStack)}: 먹이가 null 이 아니면 breedItem 으로 기억한 뒤 사랑 모드. */
+    public void setInLove(Player cause, ItemStack item) {
+        if (item != null) breedItem = item;
+        setInLove(cause);
+    }
 
     public void setInLove(Player cause) {
         inLove = 600;
@@ -136,7 +153,7 @@ public abstract class Animal extends AgeableMob {
         partner.resetLove();
         broadcastEntityEvent((byte) 18);
         if (level.gameRule("doMobLoot")) {
-            level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x(), y(), z(), random.nextInt(7) + 1));   // 구슬 하나(합치지 않는다)
+            level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x(), y(), z(), random.nextInt(7) + 1, ExperienceOrb.BREED, ExperienceOrb.uuidOf(cause), child.uuid()));   // 구슬 하나(합치지 않는다)
         }
     }
 

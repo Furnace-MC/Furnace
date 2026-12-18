@@ -13,12 +13,13 @@ import org.domi.furnace.server.entity.ai.goal.NearestAttackableTargetGoal;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Ghast")
 public class Ghast extends FlyingMob implements Enemy {
 
     @Override
     protected boolean shouldDespawnInPeaceful() { return true; }
 
-    public static final int DATA_IS_CHARGING = 16;
+    public static final int DATA_IS_CHARGING = EntityDataIds.Ghast_DATA_IS_CHARGING;
     private boolean takingPlayerFireball;
 
     /** cjx.g: 직접 원인이 큰 불덩이이고 때린 쪽이 플레이어다(되친 불덩이). */
@@ -76,9 +77,11 @@ public class Ghast extends FlyingMob implements Enemy {
 
     public boolean isCharging() { return (Boolean) entityData.get(DATA_IS_CHARGING); }
 
-    void setCharging(boolean v) { entityData.set(DATA_IS_CHARGING, v); }
+    public void setCharging(boolean v) { entityData.set(DATA_IS_CHARGING, v); }
 
     public int getExplosionPower() { return explosionPower; }
+
+    public void setExplosionPower(int p) { explosionPower = p; }
 
     @Override public String getAmbientSound() { return "entity.ghast.ambient"; }
 
@@ -131,7 +134,7 @@ public class Ghast extends FlyingMob implements Enemy {
             AABB box = ghast.boundingBox();
             for (int i = 1; i < steps; i++) {
                 box = box.move(nx, ny, nz);
-                if (!ghast.level().noCollision(box)) return false;
+                if (!ghast.level().noCollision(ghast, box)) return false;
             }
             return true;
         }
@@ -225,6 +228,7 @@ public class Ghast extends FlyingMob implements Enemy {
                         if (!ghast.isSilent()) level.levelEvent(null, 1016, ghast.blockPosition(), 0);
                         LargeFireball fireball = new LargeFireball(level, level.nextEntityId());
                         fireball.setExplosionPower(ghast.getExplosionPower());
+                        fireball.bukkitYield = ghast.getExplosionPower();   // Paper
                         fireball.launchFrom(ghast, dx, dy, dz);
                         fireball.setPos(ghast.x() + v[0] * 4.0, ghast.y() + ghast.bbHeight() * 0.5 + 0.5, fireball.z() + v[2] * 4.0);
                         level.addFreshEntity(fireball);

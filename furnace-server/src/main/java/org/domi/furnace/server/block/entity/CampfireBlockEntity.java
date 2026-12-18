@@ -2,6 +2,7 @@
 // 연기 입자(clientTick)는 클라이언트 몫이라 서버에는 없다.
 package org.domi.furnace.server.block.entity;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
 import org.domi.furnace.server.block.BlockLevel;
@@ -11,6 +12,7 @@ import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.recipe.RecipeManager;
 
+@VanillaPort("net.minecraft.world.level.block.entity.CampfireBlockEntity")
 public class CampfireBlockEntity extends ContainerBlockEntity {
 
     private static final Prop LIT = B.prop("lit");
@@ -18,6 +20,8 @@ public class CampfireBlockEntity extends ContainerBlockEntity {
 
     public final int[] cookingProgress = new int[4];
     public final int[] cookingTime = new int[4];
+    /** Paper API stopCooking: 칸마다 굽기 진행을 멈췄는가(NBT Paper.StopCooking). */
+    public final boolean[] stopCooking = new boolean[4];
 
     public CampfireBlockEntity(Pos pos, int state) { super("minecraft:campfire", pos, state, 4); }
 
@@ -59,11 +63,10 @@ public class CampfireBlockEntity extends ContainerBlockEntity {
         return false;
     }
 
-    /** 바닐라 markUpdated: 저장 대상 + 클라이언트 갱신(같은 상태 setBlock 3). */
+    /** 바닐라 markUpdated: 저장 대상 + sendBlockUpdated(같은 상태 — 블록 갱신과 블록 엔티티 데이터를 다시 보낸다). */
     public void markUpdated(BlockLevel level) {
         setChanged(level);
-        int s = level.getBlockState(pos);
-        level.setBlock(pos, s, 3);
+        level.sendBlockUpdated(pos);
     }
 
     @Override
@@ -80,7 +83,7 @@ public class CampfireBlockEntity extends ContainerBlockEntity {
             ItemStack stack = items[i];
             if (stack.isEmpty()) continue;
             any = true;
-            cookingProgress[i]++;
+            if (!stopCooking[i]) cookingProgress[i]++;   // Paper API stopCooking: 진행을 멈춘 칸
             if (cookingProgress[i] >= cookingTime[i]) {
                 ItemStack result = stack;
                 var entry = rm == null ? null : rm.findCooking(RECIPE_TYPE, stack);
@@ -88,7 +91,7 @@ public class CampfireBlockEntity extends ContainerBlockEntity {
                 level.dropItemStack(pos.x(), pos.y(), pos.z(), result);
                 items[i] = ItemStack.EMPTY;
                 int s = level.getBlockState(pos);
-                level.setBlock(pos, s, 3);
+                level.sendBlockUpdated(pos);   // 바닐라 sendBlockUpdated(pos, s, s, 3) — 같은 상태 setBlock 은 아무것도 보내지 않는다
                 level.gameEvent("minecraft:block_change", pos, null, s);
             }
         }
@@ -112,6 +115,11 @@ public class CampfireBlockEntity extends ContainerBlockEntity {
         super.load(tag);
         if (tag.tags().get("CookingTimes") instanceof int[] a) System.arraycopy(a, 0, cookingProgress, 0, Math.min(cookingTime.length, a.length));
         if (tag.tags().get("CookingTotalTimes") instanceof int[] a) System.arraycopy(a, 0, cookingTime, 0, Math.min(cookingTime.length, a.length));
+        if (tag.tags().get("Paper.StopCooking") instanceof byte[] b) {
+            boolean[] stop = new boolean[4];
+            for (int i = 0; i < b.length && i < 4; i++) stop[i] = b[i] == 1;
+            System.arraycopy(stop, 0, stopCooking, 0, Math.min(stopCooking.length, b.length));
+        }
     }
 
     @Override
@@ -119,7 +127,16 @@ public class CampfireBlockEntity extends ContainerBlockEntity {
         super.saveAdditional(tag);
         tag.putIntArray("CookingTimes", cookingProgress.clone());
         tag.putIntArray("CookingTotalTimes", cookingTime.clone());
+        // Paper 는 늘 적지만 하나도 안 멈췄으면 바닐라 저장물과 바이트까지 같게 적지 않는다(없음 = 모두 false 로 읽힌다)
+        if (stopCooking[0] || stopCooking[1] || stopCooking[2] || stopCooking[3]) {
+            byte[] b = new byte[4];
+            for (int i = 0; i < 4; i++) b[i] = (byte) (stopCooking[i] ? 1 : 0);
+            tag.putByteArray("Paper.StopCooking", b);
+        }
     }
+
+    /** 바닐라 getUpdatePacket: ClientboundBlockEntityDataPacket.create(this). */
+    @Override public boolean hasUpdatePacket() { return true; }
 
     /** getUpdateTag: 클라이언트가 올린 음식을 그리도록 Items 만(바닐라 saveAllItems alwaysPut). */
     @Override
@@ -128,6 +145,7 @@ public class CampfireBlockEntity extends ContainerBlockEntity {
         saveAdditional(t);
         t.tags().remove("CookingTimes");
         t.tags().remove("CookingTotalTimes");
+        t.tags().remove("Paper.StopCooking");
         t.tags().remove("CustomName");
         t.tags().remove("Lock");
         return t;

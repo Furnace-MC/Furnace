@@ -155,6 +155,7 @@ class JavaPluginWiringTest {
         try (FurnaceTestServer server = start()) {
             PluginCommand wire = plugin() instanceof JavaPlugin jp ? jp.getCommand("wire") : null;
             assertNotNull(wire);
+            assertSame(((JavaPlugin) plugin()).getDescription(), plugin().getPluginMeta(), "Paper: plugin.yml 플러그인의 PluginMeta 는 설명 파일");
             assertEquals("Wire things", wire.getDescription());
             assertEquals("Usage: /<command> <x>", wire.getUsage());
             assertEquals("wiring.use", wire.getPermission());
@@ -224,6 +225,7 @@ class JavaPluginWiringTest {
             assertTrue(wire.execute(asSteve, "wire", new String[]{"x"}), "권한이 없으면 거절 문장을 보내고 true");
             assertTrue(WiringProbe.LOG.isEmpty());
             server.tick();
+            steve.sync();   // 메시지는 연결 이벤트 루프가 인코딩할 때 기록된다 — 기다리지 않으면 부하에서 놓친다
             assertTrue(steve.messageLines().contains("no way wiring.use"), () -> steve.messageLines().toString());
             steve.command("wire q");
             server.tick(2);
@@ -274,7 +276,7 @@ class JavaPluginWiringTest {
                 public boolean execute(CommandSender sender, String commandLabel, String[] args) { return true; }
             };
             var e = assertThrows(UnsupportedFeature.class, () -> map.register("x", foreign));
-            assertTrue(e.getMessage().contains("주인 플러그인"), e.getMessage());
+            assertTrue(e.getMessage().contains("owning plugin"), e.getMessage());
         }
     }
 

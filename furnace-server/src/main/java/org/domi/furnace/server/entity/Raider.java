@@ -5,6 +5,7 @@
 //   번호를 기억해 두고(pendingRaidId) 틱마다 다시 찾는다. 바닐라는 차원 전체 습격이 처음부터 메모리에 있다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -16,8 +17,9 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.raid.Raider")
 public abstract class Raider extends Monster {
-    public static final int DATA_IS_CELEBRATING = 16;
+    public static final int DATA_IS_CELEBRATING = EntityDataIds.Raider_IS_CELEBRATING;
     private int wave;
     private boolean canJoinRaid;
     private boolean patrolLeader;
@@ -126,7 +128,7 @@ public abstract class Raider extends Monster {
             onItemPickup(ie);
             setItemSlot(EquipmentSlot.HEAD, item);
             ie.broadcastTake(this, item.count());
-            ie.discard();
+            ie.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
             currentRaid.setLeader(wave, this);
             setPatrolLeader(true);
         } else {
@@ -285,7 +287,7 @@ public abstract class Raider extends Monster {
         private final Raider mob;
         private final float hostileRadiusSqr;
         private final org.domi.furnace.server.entity.ai.targeting.TargetingConditions shoutTargeting =
-                org.domi.furnace.server.entity.ai.targeting.TargetingConditions.forCombat().range(8.0).ignoreLineOfSight().ignoreInvisibilityTesting();
+                org.domi.furnace.server.entity.ai.targeting.TargetingConditions.forNonCombat().range(8.0).ignoreLineOfSight().ignoreInvisibilityTesting();   // 바닐라 shoutTargeting(비전투 — 동맹 검사 없음)
 
         public HoldGroundAttackGoal(Raider mob, float radius) {
             this.mob = mob;
@@ -312,7 +314,7 @@ public abstract class Raider extends Monster {
         @Override
         public void start() {
             mob.getNavigation().stop();
-            for (Raider r : nearbyRaiders()) r.setTarget(mob.getTarget());
+            for (Raider r : nearbyRaiders()) r.setTarget(mob.getTarget(), TargetReason.FOLLOW_LEADER, true);
         }
 
         @Override
@@ -320,7 +322,7 @@ public abstract class Raider extends Monster {
             Targetable t = mob.getTarget();
             if (t != null) {
                 for (Raider r : nearbyRaiders()) {
-                    r.setTarget(t);
+                    r.setTarget(t, TargetReason.FOLLOW_LEADER, true);
                     r.setAggressive(true);
                 }
                 mob.setAggressive(true);

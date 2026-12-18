@@ -132,9 +132,9 @@ class ConnectionStateApiTest {
     @Test
     void pluginPackBlocksConfigurationUntilTerminalResponse() throws Exception {
         AtomicReference<CompletableFuture<ResourcePackStatus>> fut = new AtomicReference<>();
-        AtomicReference<Boolean> virtual = new AtomicReference<>();
+        AtomicReference<Thread> thread = new AtomicReference<>();
         on(AsyncPlayerConfigureEvent.class, e -> {
-            virtual.set(Thread.currentThread().isVirtual());
+            thread.set(Thread.currentThread());
             var f = e.connection().sendResourcePack(new ResourcePack(PACK, "https://example.invalid/a.zip", "", false, Text.text("hello")));
             fut.set(f);
             try { f.get(10, TimeUnit.SECONDS); } catch (Exception ex) { throw new RuntimeException(ex); }
@@ -151,7 +151,8 @@ class ConnectionStateApiTest {
             packResponse(c, PACK, 0);                      // SUCCESSFULLY_LOADED
             toPlay(c);
             assertEquals(ResourcePackStatus.SUCCESSFULLY_LOADED, fut.get().get(5, TimeUnit.SECONDS));
-            assertEquals(Boolean.TRUE, virtual.get(), "가상 스레드에서 기다린다(네트워크 스레드를 막지 않는다)");
+            assertTrue(thread.get().getName().startsWith(org.domi.furnace.server.plugin.PluginHost.LOGIN_EVENT_THREAD_PREFIX) && !thread.get().isVirtual(),
+                    "접속 이벤트 전용 플랫폼 스레드에서 기다린다(네트워크 스레드를 막지 않는다, T-034): " + thread.get());
         }
         awaitPlayer("Packer");
     }
@@ -290,17 +291,23 @@ class ConnectionStateApiTest {
     }
 
     @Test
-    void configOnlyCallsFailOutsideConfiguration() throws Exception {
+    void cookiesWorkInPlayStateToo() throws Exception {
         AtomicReference<PlayerConnection> conn = new AtomicReference<>();
         on(AsyncPlayerConfigureEvent.class, e -> conn.set(e.connection()));
         try (TestClient c = TestClient.open(port)) {
             toConfigure(c, "Late");
             toPlay(c);
             awaitPlayer("Late");
-            var f = conn.get().requestCookie("test:x");
-            assertTrue(f.isCompletedExceptionally());
-            assertInstanceOf(IllegalStateException.class, assertThrows(ExecutionException.class, f::get).getCause());
-            assertThrows(IllegalStateException.class, () -> conn.get().storeCookie("test:x", new byte[0]));
+            var f = conn.get().requestCookie("test:x");           // Paper: 플레이 단계도 된다
+            ByteBuf req = c.await(0x16);                          // play cookie_request
+            assertEquals("test:x", Types.readString(req, 32767));
+            assertFalse(f.isDone());
+            c.write(0x11, b -> { Types.writeString(b, "test:x"); b.writeBoolean(true); Types.writeVarInt(b, 2); b.writeBytes(new byte[]{4, 5}); });
+            assertArrayEquals(new byte[]{4, 5}, f.get(10, TimeUnit.SECONDS));
+            conn.get().storeCookie("test:y", new byte[]{1});
+            ByteBuf store = c.await(0x6B);                        // play store_cookie
+            assertEquals("test:y", Types.readString(store, 32767));
+            assertEquals(1, Types.readVarInt(store));
         }
     }
 

@@ -5,8 +5,9 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.AgeableMob")
 public abstract class AgeableMob extends PathfinderMob {
-    public static final int DATA_BABY_ID = 16;
+    public static final int DATA_BABY_ID = EntityDataIds.AgeableMob_DATA_BABY_ID;
     public static final int BABY_START_AGE = -24000;
 
     protected int age;
@@ -33,13 +34,26 @@ public abstract class AgeableMob extends PathfinderMob {
         int old = getAge();
         age = v;
         if (old < 0 && v >= 0 || old >= 0 && v < 0) {
-            entityData.set(DATA_BABY_ID, v < 0);
+            entityData.set(DATA_BABY_ID, v < 0);   // 훅이 크기를 다시 잰다
             ageBoundaryReached();
-            refreshBabyDimensions();
         }
     }
 
+    /** AgeableMob.onSyncedDataUpdated: 아기 칸이 바뀌면 refreshDimensions. */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_BABY_ID) refreshDimensions();
+        super.onSyncedDataUpdated(index);
+    }
+
+    @Override
+    protected void refreshDimensions() { refreshBabyDimensions(); }
+
+    /** Paper AgeableMob.ageLocked: 참이면 나이가 움직이지 않는다(AgeLocked — 참일 때만 저장). */
+    public boolean ageLocked;
+
     public void ageUp(int seconds, boolean forced) {
+        if (ageLocked) return;
         int old = getAge();
         int a = old + seconds * 20;
         if (a > 0) a = 0;
@@ -76,10 +90,25 @@ public abstract class AgeableMob extends PathfinderMob {
     @Override
     protected void setBabyForConversion(boolean baby) { setBaby(baby); }
 
+    /** Spigot AgeableMob.inactiveTick: 활성 범위 밖에서도 자란다(Furnace 에는 나이 고정 API 가 없어 그 갈래는 없다). */
+    @Override
+    public void inactiveTick() {
+        super.inactiveTick();
+        if (ageLocked) {   // Paper: 나이 대신 크기만 다시 잰다
+            refreshDimensions();
+            return;
+        }
+        int a = getAge();
+        if (a < 0) setAge(a + 1);
+        else if (a > 0) setAge(a - 1);
+    }
+
     @Override
     protected void aiStep() {
         super.aiStep();
-        if (isAlive()) {
+        if (ageLocked) {   // Paper: 고정이면 클라이언트 갈래(강제 성장 입자 — 서버 레벨에선 입자 없음, 타이머만 준다)
+            if (forcedAgeTimer > 0) forcedAgeTimer--;
+        } else if (isAlive()) {
             int a = getAge();
             if (a < 0) setAge(a + 1);
             else if (a > 0) setAge(a - 1);
@@ -91,6 +120,7 @@ public abstract class AgeableMob extends PathfinderMob {
         super.addAdditionalSaveData(tag);
         tag.putInt("Age", getAge());
         tag.putInt("ForcedAge", forcedAge);
+        if (ageLocked) tag.putBoolean("AgeLocked", true);
     }
 
     @Override
@@ -98,6 +128,7 @@ public abstract class AgeableMob extends PathfinderMob {
         super.readAdditionalSaveData(tag);
         setAge(tag.getIntOr0("Age"));
         forcedAge = tag.getIntOr0("ForcedAge");
+        ageLocked = tag.getBoolean("AgeLocked");
     }
 
     @Override

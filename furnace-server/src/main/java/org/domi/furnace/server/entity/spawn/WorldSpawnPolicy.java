@@ -57,13 +57,16 @@ public final class WorldSpawnPolicy {
 
     private static MobCategory spawning(MobCategory c) {
         if (c == null) throw new NullPointerException("category");
-        if (!SpawnConfig.spawns(c)) throw new IllegalArgumentException("자연 스폰이 없는 종류: " + c.key());
+        if (!SpawnConfig.spawns(c)) throw new IllegalArgumentException("this category has no natural spawning: " + c.key());
         return c;
     }
 
     private static void checkCap(int cap) {
-        if (cap < 0 || cap > SpawnConfig.MAX_CAP) throw new IllegalArgumentException("상한은 0~" + SpawnConfig.MAX_CAP + ": " + cap);
+        if (cap < 0) throw new IllegalArgumentException("the cap must be 0 or more: " + cap);   // 플러그인이 정한 값은 Paper 처럼 그대로 따른다(설정 파일만 MAX_CAP 으로 막는다)
     }
+
+    /** 월드별 상한이 걸려 있는가. */
+    public boolean hasWorldCap(MobCategory c) { return state.caps[c.ordinal()] >= 0; }
 
     public void setCap(MobCategory c, int cap) {
         spawning(c);

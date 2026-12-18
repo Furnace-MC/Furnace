@@ -10,6 +10,7 @@ import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 import org.domi.furnace.server.recipe.StewEffects;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.MushroomCow")
 public class Mooshroom extends Cow {
     /** 마지막으로 바꾼 번개(같은 번개로 여러 번 바뀌지 않게). 저장하지 않는다(바닐라와 같음). */
     private java.util.UUID lastLightningBoltUUID;
@@ -25,7 +26,7 @@ public class Mooshroom extends Cow {
         }
     }
 
-    public static final int DATA_TYPE = 17;
+    public static final int DATA_TYPE = EntityDataIds.MushroomCow_DATA_TYPE;
     private List<Object> stewEffects;
 
     public Mooshroom(ChunkLevel level, int id) { super(EntityType.MOOSHROOM, level, id); }
@@ -118,7 +119,7 @@ public class Mooshroom extends Cow {
         cow.setYBodyRot(yBodyRot());
         cow.setYHeadRot(yHeadRot());
         cow.setAge(getAge());
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.TRANSFORMATION);
         level.addFreshEntity(cow.spawnReason("SHEARED"));
         String item = mushroomType().equals("red") ? "red_mushroom" : "brown_mushroom";
         for (int i = 0; i < 5; i++) {
@@ -168,5 +169,29 @@ public class Mooshroom extends Cow {
                 stewEffects.add(m);
             }
         }
+    }
+
+    /** Paper stewEffects(SuspiciousStewEffects): 없으면 null, 있으면 {효과 키, 지속} 복사본(빈 목록도 "있음"). */
+    public List<java.util.Map.Entry<String, Integer>> stewEffectEntries() {
+        if (stewEffects == null) return null;
+        List<java.util.Map.Entry<String, Integer>> out = new java.util.ArrayList<>();
+        for (Object o : stewEffects) {
+            var m = (java.util.Map<?, ?>) o;
+            out.add(java.util.Map.entry((String) m.get("id"), ((Number) m.get("duration")).intValue()));
+        }
+        return out;
+    }
+
+    /** null = 없음. 빈 목록은 그대로 빈 "있음"(Paper 의 withEffectRemoved 결과와 같다). */
+    public void setStewEffectEntries(List<java.util.Map.Entry<String, Integer>> list) {
+        if (list == null) { stewEffects = null; return; }
+        List<Object> out = new java.util.ArrayList<>();
+        for (var e : list) {
+            var m = new java.util.LinkedHashMap<String, Object>();
+            m.put("id", e.getKey());
+            m.put("duration", e.getValue());
+            out.add(m);
+        }
+        stewEffects = out;
     }
 }

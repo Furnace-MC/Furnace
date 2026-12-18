@@ -33,6 +33,7 @@ import org.domi.furnace.server.world.gen.WorldSource;
 import org.domi.furnace.server.world.storage.BukkitWorldImport;
 import org.domi.furnace.server.world.storage.LevelData;
 import org.domi.furnace.server.world.storage.LevelStorage;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,7 +53,7 @@ public final class WorldManager {
                 try {
                     s.closeAll();
                 } catch (Exception e) {
-                    log.error("[WORLD] 저장소 닫기 실패 {}", s.regionDir(), e);
+                    log.error(Lang.t("world.store-close-failed", s.regionDir()), e);
                 }
             }
         }
@@ -81,6 +82,46 @@ public final class WorldManager {
         Hooks NONE = new Hooks() {};
     }
 
+    /**
+     * 바이옴 공급자로 만든 월드를 공급자 없이 저장된 설명서 그대로 열려고 했다(T-210). 공급자 객체는 저장되지 않으므로, 그 공급자를 가진 플러그인이
+     * 다시 만들 때(createWorld + 공급자) 열린다. 서버가 스스로 여는 길(worlds.autoload·/worlds load)은 이 예외로 그 월드를 건너뛴다.
+     */
+    public static final class NeedsBiomeProviderException extends IllegalStateException {
+        private final String world;
+        private final String provider;
+
+        public NeedsBiomeProviderException(String world, String provider) {
+            super("world '" + world + "' was created with the biome provider " + provider
+                    + " - it opens when the plugin that owns the provider creates it again (createWorld with that provider)");
+            this.world = world;
+            this.provider = provider;
+        }
+
+        public String world() { return world; }
+
+        public String provider() { return provider; }
+    }
+
+    /**
+     * 월드젠 훅 객체로 만든 월드를 객체 없이 저장된 설명서 그대로 열려고 했다(T-217 — Bukkit ChunkGenerator 월드 등). 객체는 저장되지 않으므로,
+     * 그 객체를 가진 플러그인이 다시 만들 때 열린다. 서버가 스스로 여는 길(worlds.autoload·/worlds load)은 이 예외로 그 월드를 건너뛴다.
+     */
+    public static final class NeedsGenerationHooksException extends IllegalStateException {
+        private final String world;
+        private final String hooks;
+
+        public NeedsGenerationHooksException(String world, String hooks) {
+            super("world '" + world + "' was created with the chunk generator " + hooks
+                    + " - it opens when the plugin that owns the generator creates it again (createWorld with that generator)");
+            this.world = world;
+            this.hooks = hooks;
+        }
+
+        public String world() { return world; }
+
+        public String hooks() { return hooks; }
+    }
+
     /** 실행 중인 추가 월드 하나. */
     private record Extra(String name, World world, LevelStorage storage, LevelData levelData, Built built, WorldCreator creator) {}
 
@@ -105,6 +146,16 @@ public final class WorldManager {
     }
 
     public void hooks(Hooks h) { this.hooks = h == null ? Hooks.NONE : h; }
+
+    private volatile java.util.function.Supplier<CompletableFuture<Void>> saveBarrier = () -> CompletableFuture.completedFuture(null);
+
+    /**
+     * 진행 중 /save-all 이 끝나면 완료되는 future(저장 스레드에 넣은 빈 작업). 월드를 목록에서 뗀 뒤 저장소를 닫기 전에 기다린다 —
+     * 저장 스레드가 이 월드를 저장하는 중에 닫히면 닫힌 저장소에 기록이 다시 핸들을 연다(PR #278 검토 R2).
+     */
+    public void saveBarrier(java.util.function.Supplier<CompletableFuture<Void>> barrier) {
+        this.saveBarrier = barrier == null ? () -> CompletableFuture.completedFuture(null) : barrier;
+    }
 
     public Dimensions dimensions() { return dimensions; }
 
@@ -135,6 +186,52 @@ public final class WorldManager {
         return new Built(w, List.of(store, ents, pois));
     }
 
+    // ------------------------------------------------------------------ 임시 월드(T-203)
+
+    private final java.util.concurrent.atomic.AtomicLong scratchIds = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * 임시 월드(T-203 — Paper 플러그인이 {@code new ServerLevel(…)} 로 만드는 따로 떨어진 레벨, FAWE {@code //regen}): original 과 같은 차원 타입·생성 설정에
+     * 시드만 seed 인 <b>처음 상태의</b> 생성기로 청크를 만든다. 디스크에 쓰지 않고(Anvil 원천 없음), 게임 틱을 켜지 않으며(region 은 작업 큐·청크 로드·
+     * 공개 스냅샷만 — 무작위·예약 틱·엔티티가 돌지 않는다, Paper 의 임시 레벨도 {@code MinecraftServer#levels} 에 없어 틱을 돌지 않는다),
+     * {@link Dimensions} 에 넣지 않는다(접속자·명령·포털·월드 목록에 안 보인다). 레벨 서비스를 붙이지 않아 플러그인 이벤트도 없다(결정 D1).
+     * 레벨 키는 겹치지 않는 {@code furnace:scratch/<n>}, 이름은 name. 아무 스레드 — 디스크·잠금이 없어 그 자리에서 끝난다. 다 쓰면 {@link #closeScratch}.
+     */
+    public World createScratch(World original, long seed, String name) { return createScratch(original, seed, name, null); }
+
+    /** {@link #createScratch(World, long, String)} 에 바이옴을 biomes 가 정하는 것(null 이면 원래 생성기의 바이옴 원천). 노이즈 생성기만. */
+    public World createScratch(World original, long seed, String name, org.domi.furnace.api.worldgen.BiomeProvider biomes) {
+        if (original == null || original.isUnloaded()) throw new IllegalArgumentException("the original world is not loaded");
+        WorldSource os = original.worldSource();
+        if (os instanceof AnvilWorldSource a) os = a.base();
+        else if (os instanceof org.domi.furnace.server.world.gen.ScratchWorldSource t) os = t.base();
+        WorldSource gen = new org.domi.furnace.server.world.gen.ScratchWorldSource(os.freshCopy(seed, biomes));   // 못 하는 생성기면 UnsupportedOperationException
+        DimensionType ot = original.dimensionType();
+        DimensionType type = ot.forLevel("furnace:scratch/" + scratchIds.incrementAndGet(), ot.gen());
+        Config c = parts.config();
+        World w = parts.regionPool() != null
+                ? new World(type, gen, parts.chunkPool(), parts.scheduler(), parts.regionPool(), c.regionSectionShift(), c.regionMergeRadius(),
+                        c.viewDistance(), c.entityViewDistance(), parts.blocks().directBits(), parts.biomeDirectBits(), parts.ioPool(), parts.genPool())
+                : new World(type, gen, parts.chunkPool(), parts.scheduler(), c.regionThreads(), c.regionSectionShift(), c.regionMergeRadius(),
+                        c.viewDistance(), c.entityViewDistance(), parts.blocks().directBits(), parts.biomeDirectBits(), parts.ioPool(), parts.genPool());
+        w.markScratch(name);
+        w.levelKind(original.isFlatLevel(), original.isDebugLevel());
+        w.seed(seed);
+        w.generatesStructures(original.generatesStructures());
+        w.setRegistries(parts.blocks(), parts.items());
+        w.defaultSpawn(original.defaultSpawn());
+        // 접속자 목록·시계·엔티티 id 는 나누지 않는다 — 틱이 없어 쓰지 않고, 생성 때 생긴 엔티티(버려진다)가 서버 쪽 목록에 닿지 않게
+        return w;
+    }
+
+    /** 임시 월드를 버린다(아무 스레드, 두 번 불러도 된다): 생성 대기열에서 떼고 region 을 닫는다. 청크는 저장하지 않는다. */
+    public void closeScratch(World w) {
+        if (w == null || !w.isScratch() || w.isUnloaded()) return;
+        if (w.genQueue() != null) w.genQueue().removeWorld(w);
+        w.closeForUnload();
+        w.discardAfterClose();   // 진행 중 생성 결과는 닫힌 region 에 못 들어간다 — 기다리는 쪽을 풀고 청크를 놓는다(#486 검토 3)
+    }
+
     // ------------------------------------------------------------------ 만들기
 
     /** 올라와 있는 추가 월드(이름순 아님, 올린 순서는 Dimensions). */
@@ -163,46 +260,204 @@ public final class WorldManager {
      * 월드 스레드에서 한다. 등록·틱 켜기 뒤 전역 스레드에서 hooks.loaded 를 부르고 완료된다.
      */
     public CompletableFuture<World> create(WorldCreator spec) {
-        if (reservedName(spec.name())) {
-            return CompletableFuture.failedFuture(new IllegalArgumentException("쓸 수 없는 월드 이름: " + spec.name()));
-        }
         CompletableFuture<World> out = new CompletableFuture<>();
+        CompletableFuture<Created> made = submitCreate(spec);
+        made.whenComplete((c, t) -> {
+            if (t != null) {
+                out.completeExceptionally(t instanceof java.util.concurrent.CompletionException ce && ce.getCause() != null ? ce.getCause() : t);
+            } else if (!c.fresh()) {
+                out.complete(c.world());   // 이미 올라와 있던 월드 — 알림은 처음 올릴 때 한 번
+            } else {
+                try {
+                    parts.scheduler().global().execute(() -> {
+                        loaded(c.world(), spec.name());
+                        out.complete(c.world());
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException e) {
+                    out.completeExceptionally(new IllegalStateException("the server is stopping"));
+                }
+            }
+        });
+        return out.thenApply(w -> w);   // hooks.loaded 이전 상태를 밖에서 complete 하지 못하게 사본
+    }
+
+    /**
+     * {@link #create} 를 끝까지 기다린다(Bukkit 의 동기 createWorld). 전역 스레드에서 부르면 hooks.loaded 를 이 스레드에서 바로 부르고,
+     * 기다리는 동안 월드 스레드가 전역 스레드에 맡긴 일(내리기의 플레이어 확인)을 대신 돌려 서로 기다리지 않게 한다. 다른 스레드면 전역 완료까지 기다린다.
+     * 실패는 원래 예외(IllegalArgumentException 등)를 그대로 던진다.
+     */
+    public World createAndWait(WorldCreator spec) throws InterruptedException {
+        if (!onGlobalThread()) {
+            try (var m = org.domi.furnace.api.concurrent.GlobalWait.begin()) {
+                return unwrap(() -> create(spec).get(5, TimeUnit.MINUTES), spec.name());
+            }
+        }
+        if (WORKER_WAITING.get() != null) {
+            // 월드 스레드가 이 전역 일(내리기 알림 등)이 끝나길 기다리는 중이라, 여기서 월드 스레드 차례를 기다리면 서로 멈춘다
+            throw new IllegalStateException("cannot create world '" + spec.name() + "' synchronously inside " + WORKER_WAITING.get()
+                    + " - use the future of createWorld(..) or create it on the next tick (scheduler runTask)");
+        }
+        CompletableFuture<Created> made = submitCreate(spec);
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        while (!made.isDone()) {
+            if (System.nanoTime() - deadline > 0) throw new IllegalStateException("world '" + spec.name() + "' was not brought up within 5 minutes");
+            Runnable r = globalHelp.poll(5, TimeUnit.MILLISECONDS);
+            if (r != null) r.run();
+        }
+        Created c = unwrap(made::get, spec.name());
+        if (c.fresh()) loaded(c.world(), spec.name());
+        return c.world();
+    }
+
+    /**
+     * {@link #unload} 를 동기로(Bukkit unloadWorld). 전역 스레드에서 부르면 기다리는 동안 전역 일을 대신 돌린다(내리기 알림이 전역 스레드에서 도므로 그냥 get 하면 서로 멈춘다).
+     * 전역 일 안에서 월드 스레드가 기다리는 중이면 거절한다. 실패는 원래 예외를 그대로 던진다.
+     */
+    public boolean unloadAndWait(World w, boolean save) throws InterruptedException {
+        CompletableFuture<Boolean> f;
+        if (!onGlobalThread()) {
+            try (var m = org.domi.furnace.api.concurrent.GlobalWait.begin()) {
+                return unwrapUnload(() -> unload(w, save).get(5, TimeUnit.MINUTES), w.levelName());
+            }
+        }
+        if (WORKER_WAITING.get() != null) {
+            throw new IllegalStateException("cannot unload world '" + w.levelName() + "' synchronously inside " + WORKER_WAITING.get()
+                    + " - use the future of unloadWorld(..) or unload it on the next tick (scheduler runTask)");
+        }
+        f = unload(w, save);
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        while (!f.isDone()) {
+            if (System.nanoTime() - deadline > 0) throw new IllegalStateException("world '" + w.levelName() + "' was not unloaded within 5 minutes");
+            Runnable r = globalHelp.poll(5, TimeUnit.MILLISECONDS);
+            if (r != null) r.run();
+        }
+        return unwrapUnload(f::get, w.levelName());
+    }
+
+    private static boolean unwrapUnload(Get<Boolean> g, String name) throws InterruptedException {
+        try {
+            return g.get();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CompletionException e) {
+            Throwable c = e.getCause() != null ? e.getCause() : e;
+            if (c instanceof RuntimeException r) throw r;
+            if (c instanceof Error er) throw er;
+            throw new IllegalStateException("unloading world '" + name + "' failed", c);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("world '" + name + "' was not unloaded within 5 minutes", e);
+        } catch (InterruptedException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("unloading world '" + name + "' failed", e);
+        }
+    }
+
+    private interface Get<T> { T get() throws Exception; }
+
+    private static <T> T unwrap(Get<T> g, String name) throws InterruptedException {
+        try {
+            return g.get();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CompletionException e) {
+            Throwable c = e.getCause() != null ? e.getCause() : e;
+            if (c instanceof RuntimeException r) throw r;
+            if (c instanceof Error er) throw er;
+            throw new IllegalStateException("bringing up world '" + name + "' failed", c);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("world '" + name + "' was not brought up within 5 minutes", e);
+        } catch (InterruptedException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("bringing up world '" + name + "' failed", e);
+        }
+    }
+
+    private void loaded(World w, String name) {
+        try {
+            hooks.loaded(w);
+        } catch (Throwable t) {
+            log.error(Lang.t("world.load-notify-failed", name), t);
+        }
+    }
+
+    /** 월드 스레드에서 만든 결과: fresh 면 이번에 새로 올렸다(hooks.loaded 를 불러야 한다). */
+    private record Created(World world, boolean fresh) {}
+
+    private CompletableFuture<Created> submitCreate(WorldCreator spec) {
+        if (reservedName(spec.name())) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("invalid world name: " + spec.name()));
+        }
+        CompletableFuture<Created> out = new CompletableFuture<>();
         try {
             worker.execute(() -> {
                 try {
+                    Extra existing = extras.get(spec.name());
                     World w = createNow(spec);
-                    if (w == null) return;   // 이미 out 을 끝냈다
-                    parts.scheduler().global().execute(() -> {
-                        try {
-                            hooks.loaded(w);
-                        } catch (Throwable t) {
-                            log.error("[WORLD] 월드 불러오기 알림 실패 {}", spec.name(), t);
-                        }
-                        out.complete(w);
-                    });
+                    out.complete(new Created(w, existing == null || existing.world() != w));
                 } catch (Throwable t) {
                     out.completeExceptionally(t);
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException e) {
-            out.completeExceptionally(new IllegalStateException("서버 종료 중"));
+            out.completeExceptionally(new IllegalStateException("the server is stopping"));
         }
-        return out.thenApply(w -> w);   // hooks.loaded 이전 상태를 밖에서 complete 하지 못하게 사본
+        return out;
     }
+
+    private boolean onGlobalThread() {
+        return parts.scheduler().global() instanceof org.domi.furnace.api.concurrent.ThreadOwner o && o.isOwnerThread();
+    }
+
+    /**
+     * 월드 스레드가 전역 스레드에서 돌려야 하는 일. 전역 대기열에 넣고, 전역 스레드가 {@link #createAndWait} 로 막혀 있으면 그쪽이 대신 돌린다
+     * (FutureTask 라 먼저 잡은 쪽만 돈다). 도는 동안 전역 스레드에 {@code what} 을 표시해, 그 안의 동기 월드 만들기를 곧바로 거절한다.
+     * 시간 초과면 아직 안 돈 일은 취소한다(늦게 돌지 않는다). 이미 도는 중인 몸체는 스스로 {@code abandoned} 를 보고 그만둬야 한다.
+     */
+    private <T> T onGlobal(String what, java.util.concurrent.Callable<T> body, long timeout, TimeUnit unit) throws Exception {
+        java.util.concurrent.FutureTask<T> task = new java.util.concurrent.FutureTask<>(() -> {
+            String prev = WORKER_WAITING.get();
+            WORKER_WAITING.set(what);
+            try {
+                return body.call();
+            } finally {
+                WORKER_WAITING.set(prev);
+            }
+        });
+        globalHelp.add(task);
+        try {
+            parts.scheduler().global().execute(() -> {
+                globalHelp.remove(task);
+                task.run();
+            });
+            try {
+                return task.get(timeout, unit);
+            } catch (java.util.concurrent.TimeoutException te) {
+                task.cancel(false);
+                throw te;
+            }
+        } finally {
+            globalHelp.remove(task);
+        }
+    }
+
+    /** 전역 스레드가 지금 월드 스레드가 기다리는 일({@link #onGlobal})을 돌리는 중이면 그 이름. */
+    private static final ThreadLocal<String> WORKER_WAITING = new ThreadLocal<>();
+
+    private final java.util.concurrent.LinkedBlockingQueue<Runnable> globalHelp = new java.util.concurrent.LinkedBlockingQueue<>();
 
     /** 이미 올라와 있으면 그 월드를(설명서가 다르면 예외), 아니면 새로 올린다. 월드 스레드 전용. */
     private World createNow(WorldCreator spec) throws Exception {
         Extra existing = extras.get(spec.name());
         if (existing != null) {
             if (!sameWorld(existing.creator(), spec)) {
-                throw new IllegalArgumentException("이미 다른 설명서로 올라온 월드: " + spec.name());
+                throw new IllegalArgumentException("world already brought up with another spec: " + spec.name());
             }
             return existing.world();
         }
+        if (spec.needsBiomeProvider()) throw new NeedsBiomeProviderException(spec.name(), spec.biomeProviderName());
+        if (spec.needsGenerationHooksObject()) throw new NeedsGenerationHooksException(spec.name(), spec.generationHooksObjectName());
         World byKey = dimensions.get(spec.key());
-        if (byKey != null) throw new IllegalArgumentException("이미 쓰는 레벨 키: " + spec.key());
+        if (byKey != null) throw new IllegalArgumentException("level key already in use: " + spec.key());
         for (Extra e : extras.values()) {
-            if (e.name().equalsIgnoreCase(spec.name())) throw new IllegalArgumentException("대소문자만 다른 월드가 이미 있다: " + e.name());
+            if (e.name().equalsIgnoreCase(spec.name())) throw new IllegalArgumentException("a world differing only in case already exists: " + e.name());
         }
         NoiseWorldSource.Dimension family = family(spec.environment());
         DimensionType type = resolveType(spec, family);
@@ -215,10 +470,11 @@ public final class WorldManager {
             boolean fresh = ld == null;
             if (fresh) {
                 long seed = spec.seed().orElse(mainLevel.seed);
+                // Paper CraftServer.createWorld: 새 level.dat 은 LevelSettings(…, Difficulty.EASY, …) — 주 월드 난이도를 따르지 않는다
                 ld = LevelData.create(spec.name(), seed, spec.generateStructures(), false, mainLevel.gameType, mainLevel.hardcore,
-                        mainLevel.difficulty, mainLevel.enabledPacks, mainLevel.disabledPacks);
+                        Difficulty.EASY, mainLevel.enabledPacks, mainLevel.disabledPacks);
                 switch (spec.generator()) {
-                    case FLAT -> ld.useFlatOverworld(flatSettings(spec));
+                    case FLAT -> ld.useFlatOverworld(spec.flatGeneratorSettings().isEmpty() ? flatSettings(spec) : flatSettingsJson(spec));
                     case LARGE_BIOMES -> ld.useNoiseOverworld("minecraft:large_biomes");
                     case AMPLIFIED -> ld.useNoiseOverworld("minecraft:amplified");
                     case SINGLE_BIOME_SURFACE -> ld.useSingleBiomeOverworld("minecraft:plains");
@@ -228,13 +484,27 @@ public final class WorldManager {
             }
             ld.furnaceWorld(specNbt(spec));
             long seed = ld.seed;
-            WorldSource gen = generator(spec, type, family, seed);
+            if (spec.biomeProvider() != null) {
+                // 생성기를 만들기 전에(공급자 biomes() 가 생성기를 만들 때 불린다) 월드 정보를 준다 — 시드는 level.dat 의 것
+                spec.biomeProvider().prepare(new org.domi.furnace.api.worldgen.BiomeProvider.Context(spec.name(), spec.key(), spec.environment(), seed,
+                        type.minY(), type.maxY()));
+            }
+            WorldSource gen = generator(spec, type, family, seed, ld);
+            var hooksObject = spec.generationHooksObject();
             if (!spec.generationHooks().isEmpty()) {
                 // 훅은 키로만 잡는다(플러그인이 꺼지면 저장소에서 빠져 바닐라로) — 첫 청크(스폰 계산) 전에 건다
                 final Hooks h = hooks;
                 org.domi.furnace.server.world.gen.GenHooks.attach(gen, spec.generationHooks(), h::generationHooks, spec.key(), seed,
                         parts.blocks(), parts.registries());
+            } else if (hooksObject != null) {
+                // 훅 객체(T-217): 월드 정보를 먼저 주고(시드는 level.dat 의 것) 월드가 사는 동안 세게 쥔다
+                hooksObject.prepare(new org.domi.furnace.api.worldgen.BiomeProvider.Context(spec.name(), spec.key(), spec.environment(), seed,
+                        type.minY(), type.maxY()));
+                if (org.domi.furnace.server.world.gen.GenHooks.attachObject(gen, hooksObject, spec.key(), seed, parts.blocks(), parts.registries()) == null) {
+                    throw new IllegalArgumentException("a chunk generator cannot be attached to the " + spec.generator() + " generator");
+                }
             }
+            org.domi.furnace.server.world.gen.ChunkDecorators.bind(gen, spec.key(), seed, parts.blocks(), parts.registries());
             Built built = build(type, dir, gen);
             World w = built.world();
             w.levelRoot(dir);                                            // 청크·data 는 <이름>/
@@ -242,7 +512,10 @@ public final class WorldManager {
             w.markExtraWorld(spec.name());
             w.levelKind(spec.generator() == WorldGenerator.FLAT || spec.generator() == WorldGenerator.VOID, spec.generator() == WorldGenerator.DEBUG_ALL_BLOCK_STATES);
             w.seed(seed);
-            if (!ld.initialized) {
+            w.generatesStructures(spec.generateStructures());   // 생성기도 설명서 값을 쓴다(structures(..))
+            // 훅 객체 월드의 새 스폰은 월드를 목록에 올린 뒤 고정 스폰을 먼저 묻는다(CraftBukkit setInitialSpawn — 아래)
+            boolean fixedSpawnPending = !ld.initialized && hooksObject != null;
+            if (!ld.initialized && !fixedSpawnPending) {
                 SpawnPoint sp = initialSpawn(spec, type, gen);
                 ld.spawnX = sp.x();
                 ld.spawnY = sp.y();
@@ -258,9 +531,31 @@ public final class WorldManager {
                 w.dragonFightSaver(d -> level.dragonFight = d);
             }
             storage.saveLevelData(ld);
+            w.difficultyState(WorldDifficulty.own(ld));   // Paper: 추가 월드는 자기 level.dat 난이도
             dimensions.register(w);
             try {
+                if (hooksObject != null) hooksObject.attached(spec.key());   // Bukkit: 기본 BlockPopulator 넣기(initWorld)
                 hooks.attach(w);
+                if (fixedSpawnPending) {
+                    // CraftBukkit setInitialSpawn: getFixedSpawnLocation 이 있으면 그 칸·yaw 이고 바닐라 스폰 찾기를 하지 않는다
+                    var fixed = hooksObject.fixedSpawn(spec.key());
+                    SpawnPoint sp;
+                    if (fixed != null) {
+                        if (!spec.name().equals(fixed.world())) {
+                            throw new IllegalStateException("Cannot set spawn point for " + spec.name() + " to be in another world (" + fixed.world() + ")");
+                        }
+                        sp = new SpawnPoint((int) Math.floor(fixed.x()), (int) Math.floor(fixed.y()), (int) Math.floor(fixed.z()), fixed.yaw());
+                    } else {
+                        sp = initialSpawn(spec, type, gen);
+                    }
+                    ld.spawnX = sp.x();
+                    ld.spawnY = sp.y();
+                    ld.spawnZ = sp.z();
+                    ld.spawnAngle = sp.yaw();
+                    ld.initialized = true;
+                    w.defaultSpawn(sp);
+                    storage.saveLevelData(ld);
+                }
                 w.startTicking();
             } catch (RuntimeException e) {
                 dimensions.unregister(w);
@@ -269,8 +564,7 @@ public final class WorldManager {
                 throw e;
             }
             extras.put(spec.name(), new Extra(spec.name(), w, storage, ld, built, spec));
-            log.info("[WORLD] 추가 월드 '{}' 올림 — 키 {}, 차원 타입 {}, 생성기 {}, 시드 {}{}", spec.name(), spec.key(), type.typeKey(),
-                    spec.generator(), seed, fresh ? " (새 월드)" : "");
+            log.info(Lang.t("world.extra-up", spec.name(), spec.key(), type.typeKey(), spec.generator(), seed, fresh ? Lang.t("world.extra-new") : ""));
             return w;
         } catch (Exception | Error e) {
             try {
@@ -285,8 +579,11 @@ public final class WorldManager {
     private static boolean sameWorld(WorldCreator a, WorldCreator b) {
         // 시드를 정하지 않은 쪽은 저장된 시드를 따르므로 비교하지 않는다
         boolean seedOk = a.seed().isEmpty() || b.seed().isEmpty() || a.seed().equals(b.seed());
+        // 공급자를 주지 않은 쪽(저장된 설명서로 다시 부르기 등)은 지금 월드를 받는다. 다른 공급자 객체면 다른 설명서
+        boolean providerOk = b.biomeProvider() == null || a.biomeProvider() == b.biomeProvider();
+        boolean hooksOk = b.generationHooksObject() == null || a.generationHooksObject() == b.generationHooksObject();   // 공급자와 같은 규칙(T-217)
         return a.key().equals(b.key()) && a.environment() == b.environment() && a.generator() == b.generator()
-                && a.dimensionType().equals(b.dimensionType()) && a.generationHooks().equals(b.generationHooks()) && seedOk;
+                && a.dimensionType().equals(b.dimensionType()) && a.generationHooks().equals(b.generationHooks()) && seedOk && providerOk && hooksOk;
     }
 
     static NoiseWorldSource.Dimension family(WorldEnvironment env) {
@@ -303,9 +600,9 @@ public final class WorldManager {
         DimensionType vanilla = DimensionType.vanillaType(key);
         if (vanilla != null) return vanilla.forLevel(spec.key(), family);
         var def = hooks.pluginDimensionType(key);
-        if (def == null) throw new IllegalArgumentException("모르는 차원 타입(바닐라도, 켜진 플러그인 등록도 아니다): " + key);
+        if (def == null) throw new IllegalArgumentException("unknown dimension type (neither vanilla nor registered by an enabled plugin): " + key);
         if (parts.registries().indexOf("minecraft:dimension_type", key) < 0) {
-            throw new IllegalArgumentException("클라이언트 레지스트리에 없는 차원 타입(서버 시작 뒤 등록?): " + key);
+            throw new IllegalArgumentException("dimension type missing from the client registry (registered after server start?): " + key);
         }
         return DimensionType.fromDefinition(spec.key(), key, def, family);
     }
@@ -315,14 +612,28 @@ public final class WorldManager {
         boolean noise = spec.generator() != WorldGenerator.FLAT && spec.generator() != WorldGenerator.VOID
                 && spec.generator() != WorldGenerator.DEBUG_ALL_BLOCK_STATES;
         if (noise && (type.minY() != family.minY || type.sectionCount() != family.sectionCount)) {
-            throw new IllegalArgumentException("노이즈 생성기(" + spec.environment() + ")는 높이 " + family.minY + ".." + (family.minY + family.sectionCount * 16)
-                    + " 차원 타입만 쓸 수 있다: " + type.typeKey() + " 는 " + type.minY() + ".." + type.maxY() + " — FLAT·VOID 를 쓰거나 높이를 맞춘다");
+            throw new IllegalArgumentException("the noise generator (" + spec.environment() + ") only works with dimension types of height " + family.minY + ".." + (family.minY + family.sectionCount * 16)
+                    + ": " + type.typeKey() + " is " + type.minY() + ".." + type.maxY() + " - use FLAT or VOID, or match the height");
         }
     }
 
-    private WorldSource generator(WorldCreator spec, DimensionType type, NoiseWorldSource.Dimension family, long seed) {
+    /**
+     * 그 월드의 생성기. 바이옴 공급자(T-210)는 노이즈 생성기(모든 환경)와 오버월드 높이의 FLAT 만 받는다 — CraftBukkit 이 바이옴 원천을 바꾸는
+     * 생성기가 NoiseBasedChunkGenerator·FlatLevelSource 둘뿐인 것과 같다(디버그·빈 월드·다른 높이의 평지는 거절).
+     */
+    private WorldSource generator(WorldCreator spec, DimensionType type, NoiseWorldSource.Dimension family, long seed, LevelData ld) {
+        var provider = spec.biomeProvider();
+        if (provider != null && (spec.generator() == WorldGenerator.VOID || spec.generator() == WorldGenerator.DEBUG_ALL_BLOCK_STATES
+                || (spec.generator() == WorldGenerator.FLAT && !overworldHeight(type)))) {
+            throw new IllegalArgumentException("a biome provider needs a noise generator or a FLAT world of overworld height (-64..320): "
+                    + spec.generator() + " " + type.typeKey() + " " + type.minY() + ".." + type.maxY());
+        }
         return switch (spec.generator()) {
             case FLAT -> {
+                if (overworldHeight(type)) {
+                    // 바닐라 FlatLevelSource 와 같은 생성기(구조물·지형지물·호수·fill_layer) — 설정은 level.dat 의 평지 설정(바닐라의 진실)
+                    yield structures(NoiseWorldSource.flat(seed, parts.blocks(), parts.registries(), flatSpec(spec, ld), provider), spec);
+                }
                 List<SuperflatWorldSource.Layer> layers = new ArrayList<>();
                 for (var l : spec.flatLayers()) layers.add(new SuperflatWorldSource.Layer(l.block(), l.height()));
                 if (layers.isEmpty()) layers = SuperflatWorldSource.DEFAULT_LAYERS;
@@ -330,13 +641,48 @@ public final class WorldManager {
                 yield new SuperflatWorldSource(parts.blocks(), layers, biomeId(spec.flatBiome()), type.minY(), type.sectionCount());
             }
             case VOID -> new SuperflatWorldSource(parts.blocks(), List.of(), biomeId("minecraft:the_void"), type.minY(), type.sectionCount());
-            case LARGE_BIOMES -> structures(NoiseWorldSource.overworld(seed, parts.blocks(), parts.registries(), "minecraft:large_biomes"), spec);
-            case AMPLIFIED -> structures(NoiseWorldSource.overworld(seed, parts.blocks(), parts.registries(), "minecraft:amplified"), spec);
-            case SINGLE_BIOME_SURFACE -> structures(NoiseWorldSource.overworld(seed, parts.blocks(), parts.registries(), "minecraft:overworld",
-                    "minecraft:plains"), spec);
+            case LARGE_BIOMES -> structures(NoiseWorldSource.create(family, "minecraft:large_biomes", seed, parts.blocks(), parts.registries(), null, provider), spec);
+            case AMPLIFIED -> structures(NoiseWorldSource.create(family, "minecraft:amplified", seed, parts.blocks(), parts.registries(), null, provider), spec);
+            case SINGLE_BIOME_SURFACE -> structures(NoiseWorldSource.create(family, "minecraft:overworld", seed, parts.blocks(), parts.registries(),
+                    "minecraft:plains", provider), spec);
             case DEBUG_ALL_BLOCK_STATES -> new DebugWorldSource(parts.blocks(), biomeId("minecraft:plains"), type.minY(), type.sectionCount());
-            case DEFAULT -> structures(NoiseWorldSource.create(family, seed, parts.blocks(), parts.registries()), spec);
+            case DEFAULT -> structures(NoiseWorldSource.create(family, family.noiseSettingsId(), seed, parts.blocks(), parts.registries(), null, provider), spec);
         };
+    }
+
+    private static boolean overworldHeight(DimensionType type) {
+        return type.minY() == NoiseWorldSource.Dimension.OVERWORLD.minY && type.sectionCount() == NoiseWorldSource.Dimension.OVERWORLD.sectionCount;
+    }
+
+    /**
+     * 평지 설정: level.dat 의 오버월드 생성기가 minecraft:flat 이면 그 설정(바닐라·Paper 가 만든 폴더도 그대로), 아니면 설명서의 층·바이옴에
+     * 지형지물·호수·구조물 없음({@link #flatSettings} 과 같은 뜻). 모르는 바이옴은 바닐라처럼 평원(오류 한 줄).
+     */
+    private NoiseWorldSource.FlatSpec flatSpec(WorldCreator spec, LevelData ld) {
+        NbtCompound g = ld.overworldGenerator();
+        NoiseWorldSource.FlatSpec fs;
+        if (g != null && "minecraft:flat".equals(g.tags().get("type"))) {
+            fs = SuperflatWorldSource.flatSpecOf(g.contains("settings") ? g.getCompound("settings") : null);
+        } else {
+            fs = SuperflatWorldSource.flatSpecOf(flatSettings(spec));
+        }
+        if (parts.registries().indexOf("minecraft:worldgen/biome", fs.biome()) < 0) {
+            log.error("Unknown biome, defaulting to plains");   // 바닐라 FlatLevelGeneratorSettings 와 같은 줄
+            fs = new NoiseWorldSource.FlatSpec(fs.layers(), "minecraft:plains", fs.features(), fs.lakes(), fs.structureOverrides());
+        }
+        return fs;
+    }
+
+    /** 설명서의 평지 JSON(바닐라 generator-settings 규칙) → level.dat 평지 설정. JSON 객체가 아니면 IllegalArgumentException(Paper 는 JsonParseException). */
+    private static NbtCompound flatSettingsJson(WorldCreator spec) {
+        com.google.gson.JsonElement e;
+        try {
+            e = com.google.gson.JsonParser.parseString(spec.flatGeneratorSettings());
+        } catch (RuntimeException ex) {
+            throw new IllegalArgumentException("flat generator settings of '" + spec.name() + "' are not JSON: " + ex.getMessage(), ex);
+        }
+        if (!e.isJsonObject()) throw new IllegalArgumentException("flat generator settings of '" + spec.name() + "' are not a JSON object");
+        return SuperflatWorldSource.settingsNbt(e.getAsJsonObject());
     }
 
     private static NoiseWorldSource structures(NoiseWorldSource n, WorldCreator spec) {
@@ -346,13 +692,16 @@ public final class WorldManager {
 
     private int biomeId(String biome) {
         int id = parts.registries().indexOf("minecraft:worldgen/biome", biome);
-        if (id < 0) throw new IllegalArgumentException("모르는 바이옴: " + biome);
+        if (id < 0) throw new IllegalArgumentException("unknown biome: " + biome);
         return id;
     }
 
     /** 새 월드의 스폰: 오버월드 노이즈는 바닐라 setInitialSpawn(생성기 기본 스폰), 평지는 (0, 맨 위 층 위, 0), 그 밖은 (0, 64 를 높이 안으로, 0). */
     private static SpawnPoint initialSpawn(WorldCreator spec, DimensionType type, WorldSource gen) {
         if (gen instanceof DebugWorldSource) return new SpawnPoint(0, DebugWorldSource.SPAWN_Y, 0, 0f);   // 바닐라 setInitialSpawn(debug)
+        if (gen instanceof NoiseWorldSource n && n.isFlat()) {
+            return new SpawnPoint(0, Math.min(n.flatSurfaceY(), type.maxY() - 1), 0, 0f);   // 주 월드 평지와 같다(FurnaceMain)
+        }
         if (gen instanceof NoiseWorldSource n && spec.environment() == WorldEnvironment.NORMAL) return n.defaultSpawn();
         if (gen instanceof SuperflatWorldSource f && spec.generator() == WorldGenerator.FLAT) {
             return new SpawnPoint(0, Math.min(f.surfaceY(), type.maxY() - 1), 0, 0f);
@@ -391,6 +740,8 @@ public final class WorldManager {
         c.putBoolean("generate_structures", spec.generateStructures());
         c.putString("flat_biome", spec.flatBiome());
         if (!spec.generationHooks().isEmpty()) c.putString("generation_hooks", spec.generationHooks());
+        if (!spec.biomeProviderName().isEmpty()) c.putString("biome_provider", spec.biomeProviderName());   // 공급자 객체는 저장할 수 없다(T-210)
+        if (!spec.generationHooksObjectName().isEmpty()) c.putString("generation_hooks_object", spec.generationHooksObjectName());   // T-217
         NbtList layers = new NbtList(NbtIo.TAG_COMPOUND);
         for (var l : spec.flatLayers()) {
             NbtCompound lc = new NbtCompound();
@@ -413,6 +764,8 @@ public final class WorldManager {
         if (c.contains("generate_structures")) b.generateStructures(((Number) c.tags().get("generate_structures")).intValue() != 0);
         if (c.tags().get("flat_biome") instanceof String fb) b.flatBiome(fb);
         if (c.tags().get("generation_hooks") instanceof String gh) b.generationHooks(gh);
+        if (c.tags().get("biome_provider") instanceof String bp) b.biomeProviderName(bp);
+        if (c.tags().get("generation_hooks_object") instanceof String gho) b.generationHooksObjectName(gho);
         if (c.contains("flat_layers")) {
             List<WorldCreator.FlatLayer> layers = new ArrayList<>();
             for (Object o : c.getList("flat_layers").items()) {
@@ -442,7 +795,7 @@ public final class WorldManager {
     public CompletableFuture<World> load(String name) {
         try {
             WorldCreator c = storedCreator(name);
-            if (c == null) return CompletableFuture.failedFuture(new IllegalArgumentException("월드 폴더(level.dat)가 없다: " + name));
+            if (c == null) return CompletableFuture.failedFuture(new IllegalArgumentException("no world folder (level.dat): " + name));
             return create(c);
         } catch (Exception e) {
             return CompletableFuture.failedFuture(e);
@@ -457,7 +810,7 @@ public final class WorldManager {
      * region 스레드 닫기 → 저장소 닫기 → 폴더 잠금 풀기.
      */
     public CompletableFuture<Boolean> unload(World w, boolean save) {
-        if (!w.isExtraWorld()) return CompletableFuture.failedFuture(new IllegalArgumentException("기본 차원은 내릴 수 없다: " + w.dimension()));
+        if (!w.isExtraWorld()) return CompletableFuture.failedFuture(new IllegalArgumentException("the default dimension cannot be unloaded: " + w.dimension()));
         CompletableFuture<Boolean> out = new CompletableFuture<>();
         try {
             worker.execute(() -> {
@@ -468,7 +821,7 @@ public final class WorldManager {
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException e) {
-            out.completeExceptionally(new IllegalStateException("서버 종료 중"));
+            out.completeExceptionally(new IllegalStateException("the server is stopping"));
         }
         return out;
     }
@@ -477,49 +830,81 @@ public final class WorldManager {
         Extra e = extras.get(w.levelName());
         if (e == null || e.world() != w) return false;   // 이미 내렸다
         // 전역 스레드에서: 플레이어 확인과 알림, 목록에서 떼기를 한 번에(그 사이 명령이 이 월드로 보내지 못하게)
-        boolean go = parts.scheduler().global().<Boolean>submit(() -> {
-            if (!w.playersHere().isEmpty() || w.incomingTravels() > 0) return false;
-            if (!hooks.beforeUnload(w, save)) return false;
-            if (!w.playersHere().isEmpty() || w.incomingTravels() > 0) return false;   // 알림 처리기가 누군가 들여보냈다
-            dimensions.unregister(w);
-            return true;
-        }).get(30, TimeUnit.SECONDS);
+        // 0=기다림, 1·3=전역이 목록에서 떼는 중·뗌, 2=월드 스레드가 시간 초과로 포기 — 포기한 뒤 늦게 돈 몸체가 반쯤 내린 월드를 남기지 않게
+        java.util.concurrent.atomic.AtomicInteger state = new java.util.concurrent.atomic.AtomicInteger();
+        boolean go;
+        try {
+            go = onGlobal(Lang.t("world.what-unload-handler"), () -> {
+                if (!w.playersHere().isEmpty() || w.incomingTravels() > 0) return false;
+                if (!hooks.beforeUnload(w, save)) return false;
+                if (!w.playersHere().isEmpty() || w.incomingTravels() > 0) return false;   // 알림 처리기가 누군가 들여보냈다
+                if (!state.compareAndSet(0, 1)) return false;
+                try {
+                    dimensions.unregister(w);
+                } finally {
+                    state.set(3);
+                }
+                return true;
+            }, 30, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException te) {
+            if (state.compareAndSet(0, 2)) throw te;
+            while (state.get() != 3) Thread.onSpinWait();   // 시간 초과와 같은 순간에 목록에서 떼는 중 — 끝나면 내리기를 마저 한다
+            go = true;
+        }
         if (!go) return false;
+        // 목록에서 뗐으니 새 save-all 은 이 월드를 고르지 않는다. 이미 고른 저장(진행 중·대기 중)이 끝나길 기다린다
+        try {
+            saveBarrier.get().get(10, TimeUnit.MINUTES);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | java.util.concurrent.CancellationException ex) {
+            log.warn(Lang.t("world.save-all-wait-failed", e.name()), ex);
+        }
         extras.remove(e.name(), e);
+        if (w.genQueue() != null) w.genQueue().removeWorld(w);
         try {
             hooks.detached(w);
         } catch (Throwable t) {
-            log.warn("[WORLD] 월드 떼기 알림 실패 {}", e.name(), t);
+            log.warn(Lang.t("world.unload-notify-failed", e.name()), t);
         }
         w.stopTicking();
+        w.relight().shutdown();   // 빛 다시 계산의 붙잡기를 풀어 저장 전 빛 계산이 마저 하게(T-197 검토 R1)
         // 떼기 직전에 이 월드로 떠난 이동(목적 청크 준비 중)이 있으면 도착한 뒤 저장한다 — 저장 뒤에 도착해 사라지지 않게(A03-01)
         w.freezeTravel();
         long arriveBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (w.incomingTravels() + w.outgoingTravels() > 0 && System.nanoTime() - arriveBy < 0) Thread.sleep(5);   // 나간 이동의 되돌림까지
         if (save) {
             w.forceSave(true);
-            awaitAll(w.flushAll(), "저장");
+            awaitAll(w.flushAll(), Lang.t("world.what-save"));
             // 저장 중 끝난 청크 읽기·생성이 다시 dirty 를 만들 수 있다 — 진행 중 로드가 빠질 때까지 잠깐 기다린 뒤 한 번 더
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (w.pendingChunkLoads() > 0 && System.nanoTime() < deadline) Thread.sleep(20);
-            awaitAll(w.flushAll(), "저장(마무리)");
+            awaitAll(w.flushAll(), Lang.t("world.what-save-final"));
         }
         try {
             w.ioBarrier().get(60, TimeUnit.SECONDS);
         } catch (java.util.concurrent.TimeoutException te) {
-            log.error("[WORLD] '{}' IO 레인이 60초 안에 비지 않았다 — 저장소를 닫는다", e.name());
+            log.error(Lang.t("world.io-lane-busy", e.name()));
         }
         w.closeForUnload();
         e.built().closeStores();
         if (save) {
             e.levelData().gameTime = w.gameTime();
             e.levelData().dayTime = w.dayTime();
+            copySpawn(e.levelData(), w);
             e.storage().saveLevelData(e.levelData());
         }
         e.storage().close();
-        if (w.saveFailures() > 0) log.error("[WORLD] '{}' 저장 실패 {}건", e.name(), w.saveFailures());
-        log.info("[WORLD] 추가 월드 '{}' 내림{}", e.name(), save ? "(저장)" : "(저장 안 함)");
+        if (w.saveFailures() > 0) log.error(Lang.t("world.save-failures", e.name(), w.saveFailures()));
+        log.info(Lang.t(save ? "world.extra-down-saved" : "world.extra-down-unsaved", e.name()));
         return true;
+    }
+
+    /** 플러그인이 바꾼 추가 월드 스폰(World#setSpawnLocation)을 level.dat 칸으로 옮긴다. */
+    private static void copySpawn(LevelData ld, World w) {
+        var sp = w.defaultSpawn();
+        ld.spawnX = sp.x();
+        ld.spawnY = sp.y();
+        ld.spawnZ = sp.z();
+        ld.spawnAngle = sp.yaw();
     }
 
     private static void awaitAll(List<CompletableFuture<Void>> fs, String what) throws InterruptedException {
@@ -528,7 +913,7 @@ public final class WorldManager {
             try {
                 f.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
             } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ex) {
-                log.error("[WORLD] {} 실패/지연", what, ex);
+                log.error(Lang.t("world.step-failed", what), ex);
             }
         }
     }
@@ -543,10 +928,11 @@ public final class WorldManager {
                 e.built().closeStores();
                 e.levelData().gameTime = e.world().gameTime();
                 e.levelData().dayTime = e.world().dayTime();
+                copySpawn(e.levelData(), e.world());
                 e.storage().saveLevelData(e.levelData());
                 e.storage().close();
             } catch (Exception ex) {
-                log.error("[STOP] 추가 월드 '{}' 닫기 실패", e.name(), ex);
+                log.error(Lang.t("world.extra-close-failed", e.name()), ex);
             }
         }
         extras.clear();
@@ -558,10 +944,11 @@ public final class WorldManager {
             synchronized (e.levelData()) {
                 e.levelData().gameTime = e.world().gameTime();
                 e.levelData().dayTime = e.world().dayTime();
+                copySpawn(e.levelData(), e.world());
                 try {
                     e.storage().saveLevelData(e.levelData());
                 } catch (java.io.IOException ex) {
-                    log.error("[SAVE] 추가 월드 '{}' level.dat 저장 실패", e.name(), ex);
+                    log.error(Lang.t("world.extra-level-dat-failed", e.name()), ex);
                 }
             }
         }

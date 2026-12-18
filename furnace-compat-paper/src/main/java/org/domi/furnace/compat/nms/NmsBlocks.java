@@ -22,8 +22,26 @@ public final class NmsBlocks {
 
     private NmsBlocks() {}
 
+    /** 블록 객체의 재료(생성기 전용 생성자 표지에 실린다 — {@link NmsKinds}). */
+    public record Kind(org.domi.furnace.api.world.BlockType type, BlockTypes types) {}
+
+    /** 호환 모듈 전용 — 표지에서 블록 재료를 꺼낸다(블록 표가 만들 때만 실려 있다). */
+    public static Kind kindOf(ShimCtor tag) {
+        if (tag == null || !(tag.payload() instanceof Kind k)) throw new IllegalStateException("blocks are created by the block shim table only");
+        return k;
+    }
+
+    /**
+     * 블록 객체를 바닐라 클래스(T-231 종류 표 — {@code Blocks.WHEAT instanceof CropBlock}, 상자는 {@code ChestBlock} …)로 만든다.
+     * 표에 없는 블록(데이터 팩 등 — 1.21.1 서버에는 없다)은 {@link Block}.
+     */
+    private static Block create(org.domi.furnace.api.world.BlockType type, BlockTypes types) {
+        String cls = NmsKinds.blockClass(type.id());
+        return NmsKinds.create(cls != null ? cls : Block.class.getName(), Block.class, new Kind(type, types));
+    }
+
     private static final class Table {
-        final NmsDefaultedRegistry<Block> registry = new NmsDefaultedRegistry<>(Registries.BLOCK, ResourceLocation.withDefaultNamespace("air"));
+        final NmsDefaultedRegistry<Block> registry = REGISTRY;
         final Block[] byBase;
         final int[] baseIds;
         final int stateCount;
@@ -31,7 +49,9 @@ public final class NmsBlocks {
 
         Table(BlockTypes types) {
             List<Block> blocks = new ArrayList<>();
-            for (String id : types.ids()) blocks.add(new Block(types.get(id).orElseThrow(), types));
+            for (String id : types.ids()) {
+                blocks.add(create(types.get(id).orElseThrow(), types));
+            }
             blocks.sort(Comparator.comparingInt(Block::furnaceBaseStateId));
             byBase = blocks.toArray(Block[]::new);
             baseIds = new int[byBase.length];
@@ -39,13 +59,13 @@ public final class NmsBlocks {
             for (int i = 0; i < byBase.length; i++) {
                 Block b = byBase[i];
                 if (b.furnaceBaseStateId() != next) {
-                    throw new IllegalStateException("상태 번호에 틈이 있다: " + b + " 시작=" + b.furnaceBaseStateId() + " 기대=" + next);
+                    throw new IllegalStateException("gap in the state ids: " + b + " start=" + b.furnaceBaseStateId() + " expected=" + next);
                 }
                 baseIds[i] = next;
                 next += b.furnaceStateCount();
                 registry.add(b.furnaceKey(), b);
             }
-            if (next != types.stateCount()) throw new IllegalStateException("상태 수가 다르다: 블록 합=" + next + " 서버=" + types.stateCount());
+            if (next != types.stateCount()) throw new IllegalStateException("state count differs: block sum=" + next + " server=" + types.stateCount());
             stateCount = next;
             // 바닐라 Block.byItem: BlockItem 의 블록. 벽 변형(wall_torch 등)도 같은 아이템을 가리키므로 이름이 같은 블록을 고른다.
             for (Block b : byBase) {
@@ -57,6 +77,18 @@ public final class NmsBlocks {
         }
     }
 
+    /** 블록 레지스트리 객체 — 값(블록 표)은 처음 읽을 때 만든다. 블록 클래스의 초기화가 BuiltInRegistries.BLOCK 을 읽어도 비어 있지 않게(바닐라 부트스트랩 순서). */
+    private static final NmsDefaultedRegistry<Block> REGISTRY = new NmsDefaultedRegistry<>(Registries.BLOCK, ResourceLocation.withDefaultNamespace("air"));
+    private static volatile Thread building;
+
+    static {
+        REGISTRY.fillUntil(r -> {
+            if (building == Thread.currentThread()) return false;   // 블록 표를 만드는 도중(블록 클래스 초기화가 레지스트리를 읽음) — 그때까지 넣은 것만
+            table();
+            return true;
+        }, NmsBlocks.class);   // 표 만들기와 같은 잠금(엇갈린 잠금 순서 없게)
+    }
+
     private static volatile Table table;
 
     private static Table table() {
@@ -64,14 +96,21 @@ public final class NmsBlocks {
         if (t == null) {
             synchronized (NmsBlocks.class) {
                 t = table;
-                if (t == null) table = t = new Table(Furnace.server().blockTypes());
+                if (t == null) {
+                    building = Thread.currentThread();
+                    try {
+                        table = t = new Table(Furnace.server().blockTypes());
+                    } finally {
+                        building = null;
+                    }
+                }
             }
         }
         return t;
     }
 
     /** 블록 레지스트리(기본값 minecraft:air). */
-    public static DefaultedRegistry<Block> registry() { return table().registry; }
+    public static DefaultedRegistry<Block> registry() { return REGISTRY; }
 
     /** 상태 번호의 상태. 범위 밖이면 null. */
     public static BlockState state(int id) {
@@ -88,6 +127,27 @@ public final class NmsBlocks {
 
     /** 이름의 블록. 모르면 공기(바닐라 DefaultedRegistry.get 과 같다). */
     public static Block get(String key) { return table().registry.get(ResourceLocation.parse(key)); }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Block, net.minecraft.world.item.DyeColor> BEAM_COLORS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 바닐라 {@code BeaconBeamBlock#getColor()} — 색유리·색유리판·신호기 클래스의 공통 연결(명세 {@code @each}, T-231). 색유리·색유리판은 블록 이름 앞의 색
+     * (바닐라 생성자에 넘기는 색과 같다, {@code Blocks} 등록 대조: {@code <색>_stained_glass}·{@code <색>_stained_glass_pane}), 신호기는 바닐라
+     * {@code BeaconBlock#getColor} 처럼 흰색.
+     */
+    public static net.minecraft.world.item.DyeColor beaconColor(Block self) {
+        return BEAM_COLORS.computeIfAbsent(self, b -> {
+            String path = b.furnaceKey().getPath();
+            if (b.furnaceKey().getNamespace().equals("minecraft") && path.equals("beacon")) return net.minecraft.world.item.DyeColor.WHITE;
+            int cut = path.indexOf("_stained_glass");
+            String name = cut < 0 ? "" : path.substring(0, cut);
+            for (net.minecraft.world.item.DyeColor c : net.minecraft.world.item.DyeColor.values()) if (c.getName().equals(name)) return c;
+            throw new IllegalStateException("no dye color in the block name: " + b);
+        });
+    }
+
+    /** 바닐라 {@code BlockItem#getBlock()} — 그 아이템을 놓는 블록(벽 변형이 있으면 서 있는 쪽, 씨앗은 작물). 명세 줄의 대상(T-231). */
+    public static Block blockOfItem(Item self) { return byItem(self); }
 
     /** 바닐라 Block.byItem: 블록 아이템이 아니면 공기. */
     public static Block byItem(Item item) {

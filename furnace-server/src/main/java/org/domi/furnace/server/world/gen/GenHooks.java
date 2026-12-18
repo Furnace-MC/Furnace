@@ -2,6 +2,7 @@
 // 플러그인 예외(RuntimeException·LinkageError — 핫 언로드 중 NoClassDefFoundError 포함)는 기록하고 그 훅만 건너뛴다. 훅이 없는 월드에는 이 객체가 없다(생성 경로가 바닐라 그대로).
 package org.domi.furnace.server.world.gen;
 
+import org.domi.furnace.server.i18n.Lang;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -51,6 +52,7 @@ public final class GenHooks {
                                   BlockRegistry blocks, org.domi.furnace.server.net.registry.RegistrySet registries) {
         if (key == null || key.isEmpty()) return null;
         if (gen instanceof AnvilWorldSource a) gen = a.base();
+        if (gen instanceof ScratchWorldSource t) gen = t.base();
         List<String> biomes = registries.entries("minecraft:worldgen/biome");
         if (gen instanceof NoiseWorldSource n) {
             GenHooks h = new GenHooks(key, lookup, world, n.seed(), blocks, biomes, n.seaLevel());
@@ -62,8 +64,32 @@ public final class GenHooks {
             f.generationHooks(h);
             return h;
         }
-        LOG.warn("[WORLDGEN] {} 의 생성기({})에는 월드젠 훅을 걸 수 없다 — '{}' 무시", world, gen.getClass().getSimpleName(), key);
+        LOG.warn(Lang.t("genhook.unsupported-generator", world, gen.getClass().getSimpleName(), key));
         return null;
+    }
+
+    /**
+     * 훅 객체를 건다(T-217 WorldCreator.generationHooksObject) — 키 조회 대신 그 객체를 세게 쥔다(월드가 사는 동안). 이름은 기록용 키로 쓴다.
+     * {@link ChunkGenerationHooks#prepare} 는 부르는 쪽이 먼저 부른다.
+     */
+    public static GenHooks attachObject(WorldSource gen, ChunkGenerationHooks hooks, String world, long seed, BlockRegistry blocks,
+                                        org.domi.furnace.server.net.registry.RegistrySet registries) {
+        java.util.Objects.requireNonNull(hooks, "hooks");
+        GenHooks h = attach(gen, hooks.name(), k -> hooks, world, seed, blocks, registries);
+        if (h != null) h.object = hooks;
+        return h;
+    }
+
+    /** 객체로 단 훅(T-217)이면 그 객체, 키 훅이면 null. */
+    private ChunkGenerationHooks object;
+
+    public ChunkGenerationHooks object() { return object; }
+
+    /** 같은 등록 키·조회·월드 이름에 시드만 바꾼 새 훅(임시 월드 {@link WorldSource#freshCopy}). 실패 수·상태 캐시는 새로 시작한다. */
+    GenHooks reseeded(long newSeed) {
+        GenHooks h = new GenHooks(key, lookup, world, newSeed, blocks, biomeNames, seaLevel);
+        h.object = object;
+        return h;
     }
 
     public String key() { return key; }
@@ -98,7 +124,7 @@ public final class GenHooks {
         ChunkGenerationHooks h = lookup.apply(key);
         if (h == null && !warnedMissing) {
             warnedMissing = true;
-            LOG.warn("[WORLDGEN] {} 의 월드젠 훅 '{}' 이 등록돼 있지 않다 — 새 청크는 바닐라로 생성한다", world, key);
+            LOG.warn(Lang.t("genhook.not-registered", world, key));
         }
         return h;
     }
@@ -106,7 +132,7 @@ public final class GenHooks {
     private void failed(String what, int cx, int cz, Throwable e) {
         long n = failures.incrementAndGet();
         if (n <= 10 || n % 1000 == 0) {
-            LOG.warn("[WORLDGEN] 훅 '{}' {} 실패 ({},{}) — 이 훅만 건너뛴다 (누적 {}회)", key, what, cx, cz, n, e);
+            LOG.warn(Lang.t("genhook.failed", key, what, cx, cz, n), e);
         }
     }
 
@@ -124,9 +150,17 @@ public final class GenHooks {
 
     /** NOISE·SURFACE·CARVERS 단계 훅. */
     public void chunkStage(GenerationStage stage, ChunkColumn col, int cx, int cz) {
+        chunkStage(stage, col, cx, cz, null);
+    }
+
+    /**
+     * NOISE·SURFACE·CARVERS 단계 훅. biomeIds 는 장식 단계가 읽는 그 청크의 바이옴 배열(섹션 순, 섹션마다 y*16+z*4+x) — 훅이
+     * {@link GenerationChunk#setBiome} 을 부르면 섹션과 함께 바꾼다(null 이면 섹션만). 바이옴을 바꿨으면 true.
+     */
+    public boolean chunkStage(GenerationStage stage, ChunkColumn col, int cx, int cz, int[] biomeIds) {
         ChunkGenerationHooks h = current();
-        if (h == null) return;
-        ChunkView view = new ChunkView(col, cx, cz);
+        if (h == null) return false;
+        ChunkView view = new ChunkView(col, cx, cz, biomeIds);
         try {
             switch (stage) {
                 case NOISE -> h.noise(view);
@@ -139,6 +173,7 @@ public final class GenHooks {
         } finally {
             view.closed = true;
         }
+        return view.biomesChanged;
     }
 
     public boolean structure(String structureId, int cx, int cz) {
@@ -149,6 +184,28 @@ public final class GenHooks {
         } catch (RuntimeException | LinkageError e) {
             failed("structure(" + structureId + ")", cx, cz, e);
             return true;
+        }
+    }
+
+    /** baseHeight 를 UnsupportedOperationException 으로 거절한 훅 객체(약한 참조 — 같은 객체에는 다시 묻지 않는다, Paper implementBaseHeight=false 와 같다). */
+    private volatile java.lang.ref.WeakReference<ChunkGenerationHooks> baseHeightOff = new java.lang.ref.WeakReference<>(null);
+
+    /**
+     * 구조물 배치 높이(첫 빈 칸 y) — 훅이 안 정하면(구현 안 함·empty·UnsupportedOperationException·예외) empty 라 바닐라 높이를 쓴다.
+     * 높이 캐시는 바닐라 값만 담는다(훅 결과는 매번 묻는다 — 훅이 바뀌어도 낡지 않는다).
+     */
+    public java.util.OptionalInt baseHeight(org.domi.furnace.api.worldgen.GenerationHeightmap map, int x, int z) {
+        ChunkGenerationHooks h = current();
+        if (h == null || baseHeightOff.get() == h) return java.util.OptionalInt.empty();
+        try {
+            java.util.OptionalInt r = h.baseHeight(map, x, z);
+            return r == null ? java.util.OptionalInt.empty() : r;
+        } catch (UnsupportedOperationException e) {
+            baseHeightOff = new java.lang.ref.WeakReference<>(h);
+            return java.util.OptionalInt.empty();
+        } catch (RuntimeException | LinkageError e) {
+            failed("baseHeight(" + map + ")", x >> 4, z >> 4, e);
+            return java.util.OptionalInt.empty();
         }
     }
 
@@ -194,22 +251,61 @@ public final class GenHooks {
         return id >= 0 && id < biomeNames.size() ? biomeNames.get(id) : "minecraft:plains";
     }
 
+    private volatile java.util.Map<String, Integer> biomeIdByName;
+
+    /** 바이옴 키 → 레지스트리 번호(모르면 IllegalArgumentException). */
+    private int biomeId(String biome) {
+        if (biome == null) throw new IllegalArgumentException("biome cannot be null");
+        java.util.Map<String, Integer> m = biomeIdByName;
+        if (m == null) {
+            java.util.Map<String, Integer> b = new java.util.HashMap<>();
+            for (int i = 0; i < biomeNames.size(); i++) b.put(biomeNames.get(i), i);
+            biomeIdByName = m = b;
+        }
+        Integer id = m.get(biome.indexOf(':') < 0 ? "minecraft:" + biome : biome);
+        if (id == null) throw new IllegalArgumentException("unknown biome: " + biome);
+        return id;
+    }
+
+    /**
+     * 월드 장식 목록(T-217 World#addChunkDecorator)을 단 순서대로 돈다 — 이 객체는 그 월드의 이름·시드·블록 표만 빌려 준다(훅 조회는 하지 않는다).
+     * 장식 하나의 예외는 기록하고 다음으로 넘어간다.
+     */
+    public void runDecorators(java.util.List<org.domi.furnace.api.worldgen.ChunkDecorator> decorators, FeatureWorldView view, int ox, int oz) {
+        if (decorators.isEmpty()) return;
+        RegionView r = new RegionView(view, ox, oz, decorationSeed(seed, ox, oz));
+        try {
+            for (var d : decorators) {
+                try {
+                    d.decorate(r);
+                } catch (RuntimeException | LinkageError e) {
+                    failed("decorator " + d.getClass().getName(), ox, oz, e);
+                }
+            }
+        } finally {
+            r.closed = true;
+        }
+    }
+
     // ------------------------------------------------------------------ 청크 하나(NOISE·SURFACE·CARVERS)
 
     private final class ChunkView implements GenerationChunk {
         final ChunkColumn col;
         final int cx, cz;
+        final int[] biomeIds;
         volatile boolean closed;
+        boolean biomesChanged;
 
-        ChunkView(ChunkColumn col, int cx, int cz) {
+        ChunkView(ChunkColumn col, int cx, int cz, int[] biomeIds) {
             this.col = col;
             this.cx = cx;
             this.cz = cz;
+            this.biomeIds = biomeIds;
         }
 
         private void check(int x, int z) {
-            if (closed) throw new IllegalStateException("훅이 끝난 뒤에는 청크를 쓸 수 없다");
-            if ((x & ~15) != 0 || (z & ~15) != 0) throw new IndexOutOfBoundsException("청크 안 좌표는 0..15: " + x + "," + z);
+            if (closed) throw new IllegalStateException("the chunk cannot be written after the hook has finished");
+            if ((x & ~15) != 0 || (z & ~15) != 0) throw new IndexOutOfBoundsException("coordinates inside a chunk must be 0..15: " + x + "," + z);
         }
 
         @Override public String world() { return world; }
@@ -262,6 +358,17 @@ public final class GenHooks {
         }
 
         @Override
+        public void setBiome(int x, int y, int z, String biome) {
+            check(x, z);
+            int id = biomeId(biome);
+            int ly = Math.clamp(y, col.minY(), col.maxY()) - col.minY();
+            int sec = ly >> 4, qy = (ly >> 2) & 3;
+            col.sections()[sec].setBiome(x >> 2, qy, z >> 2, id);
+            if (biomeIds != null) biomeIds[sec * 64 + qy * 16 + (z >> 2) * 4 + (x >> 2)] = id;
+            biomesChanged = true;
+        }
+
+        @Override
         public int highestBlockY(int x, int z) {
             check(x, z);
             for (int y = col.maxY(); y >= col.minY(); y--) {
@@ -287,7 +394,7 @@ public final class GenHooks {
         }
 
         private void open() {
-            if (closed) throw new IllegalStateException("훅이 끝난 뒤에는 영역을 쓸 수 없다");
+            if (closed) throw new IllegalStateException("the region cannot be written after the hook has finished");
         }
 
         private boolean inY(int y) { return y >= view.minY() && y <= view.maxY(); }
@@ -337,6 +444,43 @@ public final class GenHooks {
             open();
             if (!canRead(x, view.minY(), z)) return null;
             return biomeName(view.getBiomeId(x, Math.clamp(y, view.minY(), view.maxY()), z));
+        }
+
+        @Override
+        public int height(org.domi.furnace.api.worldgen.GenerationHeightmap heightmap, int x, int z) {
+            open();
+            if (!canRead(x, view.minY(), z)) return view.minY();
+            return switch (heightmap) {
+                case WORLD_SURFACE -> view.getSurfaceY(x, z) + 1;
+                case MOTION_BLOCKING -> view.getMotionBlockingY(x, z) + 1;
+                case MOTION_BLOCKING_NO_LEAVES -> view.getMotionBlockingNoLeavesY(x, z) + 1;
+                case OCEAN_FLOOR -> view.getOceanFloorY(x, z) + 1;
+                case WORLD_SURFACE_WG -> view.getWorldSurfaceWgY(x, z) + 1;
+                case OCEAN_FLOOR_WG -> view.getWgOceanFloorHeight(x, z);
+            };
+        }
+
+        @Override
+        public org.domi.furnace.api.nbt.NbtCompound createEntity(String type, double x, double y, double z, float yaw, float pitch, boolean randomize) {
+            open();
+            var env = view.mobEnv();
+            if (env == null) throw new UnsupportedOperationException("this decoration path has no generation world for entities");
+            var made = org.domi.furnace.server.world.gen.structure.StructureMobs.createForPlugin(env, type, x, y, z, yaw, pitch, randomize);
+            return made == null ? null : org.domi.furnace.server.plugin.ApiNbt.toApi(made);
+        }
+
+        @Override
+        public boolean addEntity(org.domi.furnace.api.nbt.NbtCompound entity) {
+            open();
+            var tag = org.domi.furnace.server.plugin.ApiNbt.toServer(entity);
+            var pos = tag.getList("Pos");
+            if (pos.size() != 3 || !(pos.get(0) instanceof Number px) || !(pos.get(1) instanceof Number py) || !(pos.get(2) instanceof Number pz)) {
+                throw new IllegalArgumentException("entity NBT without Pos");
+            }
+            double x = px.doubleValue(), y = py.doubleValue(), z = pz.doubleValue();
+            if (!canWrite((int) Math.floor(x), Math.clamp((int) Math.floor(y), view.minY(), view.maxY()), (int) Math.floor(z))) return false;
+            view.addEntityNbt(tag, x, z);
+            return true;
         }
 
         @Override

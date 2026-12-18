@@ -6,7 +6,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.advancements.AdvancementProgress")
 public final class AdvancementProgress implements Comparable<AdvancementProgress> {
 
     /** 바닐라 CriterionProgress — 달성 시각(없으면 미달성). */
@@ -67,6 +69,12 @@ public final class AdvancementProgress implements Comparable<AdvancementProgress
     }
 
     CriterionProgress criterion(String n) { return criteria.get(n); }
+
+    /** 기준을 달성한 시각, 없는 기준이거나 달성 전이면 null. */
+    public Instant obtained(String n) {
+        CriterionProgress c = criteria.get(n);
+        return c == null ? null : c.obtained;
+    }
 
     /** 선택자 advancements= 용: 기준 달성 여부(진행에 없는 기준이면 null). */
     public Boolean criterionState(String n) {

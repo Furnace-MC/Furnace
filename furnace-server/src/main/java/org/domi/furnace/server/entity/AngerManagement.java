@@ -16,6 +16,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.io.nbt.NbtList;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.warden.AngerManagement")
 public final class AngerManagement {
     static final int CONVERSION_DELAY = 2;
     public static final int MAX_ANGER = 150;
@@ -62,7 +63,7 @@ public final class AngerManagement {
         return Integer.compare(ib, ia);
     };
 
-    /** conversionDelay 초깃값 = Mth.randomBetweenInclusive(RandomSource.create(), 0, 2) — 새 난수라 월드 난수와 무관. */
+    /** conversionDelay 초깃값 = Mth.randomBetweenInclusive(새 난수, 0, 2) — 새 난수라 월드 난수와 무관. */
     public AngerManagement(Predicate<Targetable> filter, org.domi.furnace.server.block.RandomSource fresh) {
         this.filter = filter;
         this.conversionDelay = fresh.nextInt(3);
@@ -105,7 +106,7 @@ public final class AngerManagement {
         return null;
     }
 
-    static UUID uuidOf(Targetable t) { return t instanceof Player p ? p.uuid() : ((Entity) t).uuid(); }
+    public static UUID uuidOf(Targetable t) { return t instanceof Player p ? p.uuid() : ((Entity) t).uuid(); }
 
     private void sortAndUpdateHighestAnger() {
         highestAnger = 0;

@@ -1,0 +1,127 @@
+# 서버·명령 영역(영역 8) 손 shim 의 명세 이전(2026-11-27). 몸통은 손 조각(원래 손 shim 그대로), 머리는 잠금 파일. 열거형 상수는 명세가 적는다.
+class net.minecraft.commands.BrigadierExceptions
+class net.minecraft.commands.CommandBuildContext
+class net.minecraft.commands.CommandSource
+  sendSystemMessage
+  acceptsSuccess
+  acceptsFailure
+  shouldInformAdmins
+class net.minecraft.commands.arguments.DimensionArgument
+class net.minecraft.commands.arguments.blocks.BlockPredicateArgument
+class net.minecraft.commands.arguments.blocks.BlockStateParser
+class net.minecraft.commands.arguments.item.ItemPredicateArgument
+class net.minecraft.server.MinecraftServer
+  playerIdleTimeout:I => org.domi.furnace.compat.nms.NmsServerState.playerIdleTimeout port write
+  motd:Lnet/kyori/adventure/text/Component; => org.domi.furnace.compat.nms.NmsServerState.motd pure
+  localIp:Ljava/lang/String; => org.domi.furnace.compat.nms.NmsServerState.localIp pure
+  preventProxyConnections:Z => org.domi.furnace.compat.nms.NmsServerState.preventProxyConnections pure
+  console:Lorg/bukkit/command/ConsoleCommandSender; => org.domi.furnace.compat.nms.NmsServerFields.console pure
+  isDemo:Z => org.domi.furnace.compat.nms.NmsServerFields.isDemo pure
+  ticksUntilAutosave:I => org.domi.furnace.compat.nms.NmsServerFields.ticksUntilAutosave pure
+  isSaving:Z => org.domi.furnace.compat.nms.NmsServerFields.isSaving pure
+  onlineMode:Z => org.domi.furnace.compat.nms.NmsServerFields.onlineMode pure
+  port:I => org.domi.furnace.compat.nms.NmsServerFields.port pure
+  singleplayerProfile:Lcom/mojang/authlib/GameProfile; => org.domi.furnace.compat.nms.NmsServerFields.singleplayerProfile pure
+class net.minecraft.server.ServerInfo
+class net.minecraft.server.TickTask
+class net.minecraft.server.dedicated.DedicatedPlayerList
+class net.minecraft.server.dedicated.DedicatedServer
+  settings:Lnet/minecraft/server/dedicated/DedicatedServerSettings; => org.domi.furnace.compat.nms.NmsDedicatedSettings.settings pure
+class net.minecraft.server.level.ChunkResult
+class net.minecraft.server.level.FullChunkStatus
+  INACCESSIBLE
+  FULL
+  BLOCK_TICKING
+  ENTITY_TICKING
+class net.minecraft.server.level.ServerChunkCache
+class net.minecraft.server.level.ServerLevel
+class net.minecraft.server.level.ServerPlayer  owner=org.domi.furnace.compat.nms.NmsEntityOwner
+  # 열린 창 닫기(Player.containerMenu 리다이렉트와 짝 — 서버가 창을 닫고 필드를 맞춘다, 2026-12-17)
+  closeContainer()V -> @hand write
+  closeContainer(Lorg/bukkit/event/inventory/InventoryCloseEvent$Reason;)V -> @hand write
+  closeUnloadedInventory -> @hand write
+  doCloseContainer -> @hand write
+  server:Lnet/minecraft/server/MinecraftServer; => org.domi.furnace.compat.nms.NmsServerFields.playerServer pure
+  camera:Lnet/minecraft/world/entity/Entity; => org.domi.furnace.compat.nms.NmsServerFields.playerCamera read=any
+  chatVisibility:Lnet/minecraft/world/entity/player/ChatVisiblity; => org.domi.furnace.compat.nms.NmsServerFields.playerChatVisibility read=any
+  stats:Lnet/minecraft/stats/ServerStatsCounter; => org.domi.furnace.compat.nms.NmsServerFields.playerStats read=any
+  recipeBook:Lnet/minecraft/stats/ServerRecipeBook; => org.domi.furnace.compat.nms.NmsServerFields.playerRecipeBook read=any
+  textFilter:Lnet/minecraft/server/network/TextFilter; => org.domi.furnace.compat.nms.NmsServerFields.playerTextFilter pure
+  chatSession:Lnet/minecraft/network/chat/RemoteChatSession; => org.domi.furnace.compat.nms.NmsServerFields.playerChatSession pure
+  language:Ljava/lang/String; => org.domi.furnace.compat.nms.NmsServerFields.playerLanguage read=any
+class net.minecraft.server.level.ServerPlayerGameMode
+  level:Lnet/minecraft/server/level/ServerLevel; => org.domi.furnace.compat.nms.NmsServerFields.gameModeLevel read=any
+class net.minecraft.server.level.TicketType
+class net.minecraft.server.level.progress.ChunkProgressListener
+class net.minecraft.server.network.ServerCommonPacketListenerImpl
+  server:Lnet/minecraft/server/MinecraftServer; => org.domi.furnace.compat.nms.NmsServerFields.packetListenerServer pure
+class net.minecraft.server.network.ServerConnectionListener
+class net.minecraft.server.network.ServerGamePacketListenerImpl
+class net.minecraft.server.packs.PackResources
+class net.minecraft.server.packs.PackType
+  CLIENT_RESOURCES = ("assets")
+  SERVER_DATA = ("data")
+class net.minecraft.server.packs.repository.Pack
+class net.minecraft.server.packs.repository.PackCompatibility
+  TOO_OLD = ("old")
+  TOO_NEW = ("new")
+  COMPATIBLE = ("compatible")
+class net.minecraft.server.packs.repository.PackSource
+class net.minecraft.server.packs.repository.RepositorySource
+class net.minecraft.server.players.PlayerList
+  ops:Lnet/minecraft/server/players/ServerOpList; => org.domi.furnace.compat.nms.NmsStoredLists.ops pure
+  bans:Lnet/minecraft/server/players/UserBanList; => org.domi.furnace.compat.nms.NmsStoredLists.bans pure
+  ipBans:Lnet/minecraft/server/players/IpBanList; => org.domi.furnace.compat.nms.NmsStoredLists.ipBans pure
+  whitelist:Lnet/minecraft/server/players/UserWhiteList; => org.domi.furnace.compat.nms.NmsStoredLists.whitelist pure
+  allowCommandsForAllPlayers:Z => org.domi.furnace.compat.nms.NmsStoredLists.allowCommandsForAllPlayers port write
+  doWhiteList:Z => org.domi.furnace.compat.nms.NmsStoredLists.doWhiteList pure
+class net.minecraft.server.level.ChunkMap
+class net.minecraft.server.level.ChunkHolder
+  playerProvider = @hand
+class net.minecraft.server.level.ChunkHolder$PlayerProvider
+  getPlayers
+class net.minecraft.server.level.ThreadedLevelLightEngine
+# 바닐라 ChunkStorage#close 는 IO 일꾼을 닫는다 — Furnace 는 청크 IO 를 서버 IO 풀이 가지므로 이 껍데기에는 닫을 것이 없다(빈 몸통).
+class net.minecraft.world.level.chunk.storage.ChunkStorage
+  close -> @empty pure
+class net.minecraft.commands.CommandSourceStack
+  source:Lnet/minecraft/commands/CommandSource; => org.domi.furnace.compat.nms.NmsServerFields.stackSource read=any
+  server:Lnet/minecraft/server/MinecraftServer; => org.domi.furnace.compat.nms.NmsServerFields.stackServer pure
+  textName:Ljava/lang/String; => org.domi.furnace.compat.nms.NmsServerFields.stackTextName read=any
+  silent:Z => org.domi.furnace.compat.nms.NmsServerFields.stackSilent pure
+  permissionLevel:I => org.domi.furnace.compat.nms.NmsServerFields.stackPermissionLevel read=any
+  worldPosition:Lnet/minecraft/world/phys/Vec3; => org.domi.furnace.compat.nms.NmsServerFields.stackWorldPosition read=any
+  level:Lnet/minecraft/server/level/ServerLevel; => org.domi.furnace.compat.nms.NmsServerFields.stackLevel read=any
+  entity:Lnet/minecraft/world/entity/Entity; => org.domi.furnace.compat.nms.NmsServerFields.stackEntity read=any
+  rotation:Lnet/minecraft/world/phys/Vec2; => org.domi.furnace.compat.nms.NmsServerFields.stackRotation read=any
+  displayName:Lnet/minecraft/network/chat/Component; => org.domi.furnace.compat.nms.NmsServerFields.stackDisplayName read=any
+class net.minecraft.advancements.Advancement
+class net.minecraft.advancements.AdvancementHolder
+class net.minecraft.advancements.AdvancementRewards
+class net.minecraft.advancements.AdvancementRequirements
+class net.minecraft.commands.CommandResultCallback
+class net.minecraft.commands.CommandSigningContext
+class net.minecraft.commands.arguments.EntityAnchorArgument
+class net.minecraft.util.TaskChainer
+# 다시 읽히는 레지스트리 손잡이(2026-12-17): MinecraftServer#reloadableRegistries 가 서버 레지스트리 묶음(전리품 층 포함)으로 만든다
+ref net.minecraft.server.ReloadableServerRegistries
+ref net.minecraft.server.ReloadableServerRegistries$Holder
+  <init>
+  get
+  lookup
+  getKeys
+  getLootTable
+# 전용 서버 설정 보기(2026-12-17): DedicatedServer.settings 를 읽는 Paper 몸통(getProperties·isSpawningMonsters 등 31개)이 살도록, 지금
+# server.properties 값으로 만든 Paper DedicatedServerProperties 를 쥔 DedicatedServerSettings 를 돌려준다(NmsDedicatedSettings).
+ref net.minecraft.server.dedicated.Settings
+ref net.minecraft.server.dedicated.DedicatedServerProperties
+  <init>
+ref net.minecraft.server.dedicated.DedicatedServerSettings
+  getProperties
+# 관리자·차단·IP 차단·허용 목록(2026-12-17): PlayerList 목록 필드가 서버 목록을 비추는 Paper 목록 객체를 준다(NmsStoredLists).
+ref net.minecraft.server.players.StoredUserEntry
+ref net.minecraft.server.players.StoredUserList
+ref net.minecraft.server.players.ServerOpList
+ref net.minecraft.server.players.UserBanList
+ref net.minecraft.server.players.IpBanList
+ref net.minecraft.server.players.UserWhiteList

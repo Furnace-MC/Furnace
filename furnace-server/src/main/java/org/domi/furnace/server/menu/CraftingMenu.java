@@ -3,7 +3,9 @@ package org.domi.furnace.server.menu;
 
 import java.util.function.BooleanSupplier;
 import org.domi.furnace.server.entity.ItemStack;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.CraftingMenu")
 public class CraftingMenu extends AbstractContainerMenu implements RecipeBookMenu {
 
     public static final int RESULT_SLOT = 0, CRAFT_SLOT_START = 1, CRAFT_SLOT_END = 10, INV_SLOT_START = 10, INV_SLOT_END = 37,
@@ -46,6 +48,7 @@ public class CraftingMenu extends AbstractContainerMenu implements RecipeBookMen
 
     @Override
     public boolean stillValid(MenuPlayer player) {
+        if (!checkReachable) return true;   // CraftBukkit: 강제로 연 창은 거리·블록을 보지 않는다
         return blockIsCraftingTable.getAsBoolean()
                 && player.distanceToSqr(blockPos[0] + 0.5, blockPos[1] + 0.5, blockPos[2] + 0.5) <= 64.0;
     }

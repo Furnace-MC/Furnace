@@ -2,6 +2,7 @@
 // shouldFreeze·shouldSnow 의 온도 부분)을 한곳에 둔다.
 package org.domi.furnace.server.world;
 
+import org.domi.furnace.api.GameVersion;
 import com.google.gson.JsonObject;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,7 +14,12 @@ public final class BiomeWeather {
     /** 강수 종류(Biome.Precipitation). */
     public static final String NONE = "none", RAIN = "rain", SNOW = "snow";
 
-    public record Climate(float temperature, boolean frozen, boolean hasPrecipitation) {
+    public record Climate(float temperature, boolean frozen, boolean hasPrecipitation, float downfall) {
+
+        public Climate(float temperature, boolean frozen, boolean hasPrecipitation) { this(temperature, frozen, hasPrecipitation, 0.4F); }
+
+        /** Biome.getTemperature(pos): 높이 보정 온도(frozen 잡음 포함). */
+        public float temperatureAt(int x, int y, int z) { return BiomeClimate.temperature(temperature, frozen, x, y, z); }
 
         /** Biome.warmEnoughToRain(pos): 높이 보정 온도 ≥ 0.15. */
         public boolean warmEnoughToRain(int x, int y, int z) { return !BiomeClimate.coldEnoughToSnow(temperature, frozen, x, y, z); }
@@ -25,7 +31,7 @@ public final class BiomeWeather {
         }
     }
 
-    private static final Climate DEFAULT = new Climate(0.5F, false, true);
+    private static final Climate DEFAULT = new Climate(0.5F, false, true, 0.5F);
     private static final Map<String, Climate> CACHE = new ConcurrentHashMap<>();
     /** 플러그인 바이옴(GameRegistryStore)의 날씨 성질 — 바닐라 JSON 보다 먼저 본다. 플러그인이 꺼지면 빠진다. */
     private static final Map<String, Climate> CUSTOM = new ConcurrentHashMap<>();
@@ -49,12 +55,13 @@ public final class BiomeWeather {
     private static Climate load(String biome) {
         try {
             WorldgenData d = data;
-            if (d == null) data = d = WorldgenData.load("worldgen/1.21.1");
+            if (d == null) data = d = WorldgenData.load("worldgen/" + GameVersion.RESOURCE_TAG);
             JsonObject b = d.biome(biome);
             float t = b.has("temperature") ? b.get("temperature").getAsFloat() : 0.5F;
             boolean frozen = b.has("temperature_modifier") && "frozen".equals(b.get("temperature_modifier").getAsString());
             boolean precip = !b.has("has_precipitation") || b.get("has_precipitation").getAsBoolean();
-            return new Climate(t, frozen, precip);
+            float downfall = b.has("downfall") ? b.get("downfall").getAsFloat() : 0.5F;
+            return new Climate(t, frozen, precip, downfall);
         } catch (RuntimeException e) {
             return DEFAULT;
         }

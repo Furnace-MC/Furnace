@@ -1,6 +1,7 @@
 // 바닐라 JSON 직렬화(ComponentSerialization + JsonOps, Gson disableHtmlEscaping)와 같은 문자열을 만든다.
-// 필드 순서는 바닐라 출력을 그대로 따른다(DFU RecordCodecBuilder 의 인코딩 순서): 내용 → extra → 스타일
-// (hoverEvent, insertion, font, obfuscated, clickEvent, italic, underlined, strikethrough, color, bold), 호버는 contents → action.
+// 필드 순서는 바닐라 출력을 그대로 따른다(DFU RecordCodecBuilder 의 인코딩 순서).
+// 내용, extra, 스타일 순이다. 스타일 안은 hoverEvent, insertion, font, obfuscated, clickEvent, italic, underlined, strikethrough, color, bold 순이다.
+// 호버는 contents, action 순이다.
 package org.domi.furnace.api.text;
 
 import java.util.List;
@@ -97,6 +98,64 @@ final class TextJson {
         return n.toString();
     }
 
+    /** show_item 의 컴포넌트 패치(SNBT)를 JSON 으로(NbtOps → JsonOps 변환처럼 수는 수, 묶음은 객체). 없거나 비었으면 쓰지 않는다. */
+    private static void writeComponents(String snbt, StringBuilder sb) {
+        if (snbt == null || snbt.isBlank()) return;
+        Object v;
+        try {
+            v = org.domi.furnace.api.nbt.Snbt.parse(snbt);
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (!(v instanceof org.domi.furnace.api.nbt.NbtCompound c) || c.keys().isEmpty()) return;
+        sb.append(",\"components\":");
+        nbtJson(c, sb);
+    }
+
+    private static void nbtJson(Object v, StringBuilder sb) {
+        switch (v) {
+            case org.domi.furnace.api.nbt.NbtCompound c -> {
+                sb.append('{');
+                boolean first = true;
+                for (var e : c.entries()) {
+                    if (!first) sb.append(',');
+                    first = false;
+                    quote(e.getKey(), sb);
+                    sb.append(':');
+                    nbtJson(e.getValue(), sb);
+                }
+                sb.append('}');
+            }
+            case org.domi.furnace.api.nbt.NbtList l -> {
+                sb.append('[');
+                for (int i = 0; i < l.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    nbtJson(l.get(i), sb);
+                }
+                sb.append(']');
+            }
+            case byte[] a -> {
+                sb.append('[');
+                for (int i = 0; i < a.length; i++) sb.append(i > 0 ? "," : "").append(a[i]);
+                sb.append(']');
+            }
+            case int[] a -> {
+                sb.append('[');
+                for (int i = 0; i < a.length; i++) sb.append(i > 0 ? "," : "").append(a[i]);
+                sb.append(']');
+            }
+            case long[] a -> {
+                sb.append('[');
+                for (int i = 0; i < a.length; i++) sb.append(i > 0 ? "," : "").append(a[i]);
+                sb.append(']');
+            }
+            case String str -> quote(str, sb);
+            case Float f -> sb.append(Float.isFinite(f) ? f.toString() : "0");
+            case Double d -> sb.append(Double.isFinite(d) ? d.toString() : "0");
+            default -> sb.append(v);   // byte·short·int·long
+        }
+    }
+
     private static void writeStyle(Style s, boolean[] first, StringBuilder sb) {
         if (s.isEmpty()) return;
         if (s.hoverEvent() != null) {
@@ -108,6 +167,7 @@ final class TextJson {
                     sb.append("{\"id\":");
                     quote(si.item(), sb);
                     if (si.count() != 1) sb.append(",\"count\":").append(si.count());
+                    writeComponents(si.components(), sb);
                     sb.append('}');
                 }
                 case HoverEvent.ShowEntity se -> {

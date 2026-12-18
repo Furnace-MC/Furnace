@@ -6,7 +6,9 @@ import java.util.ArrayList;
 import java.util.List;
 import org.domi.furnace.server.data.ResourceId;
 import org.domi.furnace.server.entity.ItemStack;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.ItemCombinerMenu")
 public abstract class ItemCombinerMenu extends AbstractContainerMenu {
 
     protected final BlockAccess access;
@@ -86,6 +88,7 @@ public abstract class ItemCombinerMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(MenuPlayer p) {
+        if (!checkReachable) return true;   // CraftBukkit: 강제로 연 창은 거리·블록을 보지 않는다
         return isValidBlock() && p.distanceToSqr(blockPos[0], blockPos[1], blockPos[2]) < 8.5 * 8.5;   // canInteractWithBlock(pos, 4.0): 거리 4.5 + 4.0
     }
 

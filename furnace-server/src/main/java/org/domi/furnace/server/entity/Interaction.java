@@ -6,13 +6,14 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.Interaction")
 public class Interaction extends Entity {
 
     /** getPistonPushReaction = IGNORE. */
     @Override
     public boolean ignoresPistonPush() { return true; }
 
-    public static final int DATA_WIDTH = 8, DATA_HEIGHT = 9, DATA_RESPONSE = 10;
+    public static final int DATA_WIDTH = EntityDataIds.Interaction_DATA_WIDTH_ID, DATA_HEIGHT = EntityDataIds.Interaction_DATA_HEIGHT_ID, DATA_RESPONSE = EntityDataIds.Interaction_DATA_RESPONSE_ID;
     private int[] attackPlayer, interactionPlayer;
     private long attackTime, interactionTime;
 
@@ -28,11 +29,38 @@ public class Interaction extends Entity {
         entityData.define(DATA_RESPONSE, SetEntityData.SERIALIZER_BOOLEAN, false);
     }
 
-    private void updateSize() { setDimensions((Float) entityData.get(DATA_WIDTH), (Float) entityData.get(DATA_HEIGHT), dimEye); }
+    /**
+     * 바닐라 makeBoundingBox: 상자는 늘 칸의 너비·높이로 만든다(getDimensions() = scalable(width, height)). 몸 크기(dimW·dimH·눈 높이)는
+     * 종류 기본값(0×0) 그대로이고 자세가 바뀔 때({@link #refreshDimensions})만 칸을 따라간다 — 칸 쓰기는 상자만 바꾼다.
+     */
+    @Override
+    protected AABB makeBb(double px, double py, double pz) {
+        double hw = (Float) entityData.get(DATA_WIDTH) / 2.0F;
+        float h = (Float) entityData.get(DATA_HEIGHT);
+        return new AABB(px - hw, py, pz - hw, px + hw, py + h, pz + hw);
+    }
 
-    public void setWidth(float w) { entityData.set(DATA_WIDTH, w); updateSize(); }
+    /** 바닐라 refreshDimensions(getDimensions(pose) = scalable(width, height), 눈 높이 0.85 배). noPhysics 라 자리 옮기기는 없다. */
+    @Override
+    protected void refreshDimensions() {
+        float h = (Float) entityData.get(DATA_HEIGHT);
+        setDimensions((Float) entityData.get(DATA_WIDTH), h, h * 0.85F);
+    }
 
-    public void setHeight(float h) { entityData.set(DATA_HEIGHT, h); updateSize(); }
+    public float width() { return (Float) entityData.get(DATA_WIDTH); }
+
+    public float height() { return (Float) entityData.get(DATA_HEIGHT); }
+
+    public void setWidth(float w) { entityData.set(DATA_WIDTH, w); }
+
+    public void setHeight(float h) { entityData.set(DATA_HEIGHT, h); }
+
+    /** Interaction.onSyncedDataUpdated: 너비·높이 칸이 바뀌면 상자만 다시 만든다(Entity 다음, setBoundingBox(makeBoundingBox())). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        super.onSyncedDataUpdated(index);
+        if (index == DATA_HEIGHT || index == DATA_WIDTH) refreshBoundingBox();
+    }
 
     public void setResponse(boolean r) { entityData.set(DATA_RESPONSE, r); }
 
@@ -115,6 +143,6 @@ public class Interaction extends Entity {
             interactionTime = c.getLong("timestamp");
         }
         entityData.set(DATA_RESPONSE, tag.getBoolean("response"));
-        updateSize();
+        refreshBoundingBox();
     }
 }

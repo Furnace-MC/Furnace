@@ -5,7 +5,9 @@ import java.util.List;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.recipe.RecipeManager;
 import org.domi.furnace.server.recipe.RecipeManager.SmithingEntry;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.SmithingMenu")
 public class SmithingMenu extends ItemCombinerMenu {
 
     public static final int TEMPLATE_SLOT = 0, BASE_SLOT = 1, ADDITIONAL_SLOT = 2, RESULT_SLOT = 3;
@@ -23,13 +25,13 @@ public class SmithingMenu extends ItemCombinerMenu {
 
     @Override protected boolean isValidBlock() { return access.stillBlock(); }
 
-    @Override protected boolean mayPickup(MenuPlayer p, boolean hasStack) {
+    @Override public boolean mayPickup(MenuPlayer p, boolean hasStack) {
         RecipeManager rm = player.recipes();
         return selectedRecipe != null && rm != null
                 && selectedRecipe.recipe().matches(inputSlots.get(0), inputSlots.get(1), inputSlots.get(2), rm.context());
     }
 
-    @Override protected void onTake(MenuPlayer p, ItemStack stack) {
+    @Override public void onTake(MenuPlayer p, ItemStack stack) {
         p.onItemCrafted(stack, stack.count());
         if (recipeUsed != null) {
             p.triggerRecipeCrafted(recipeUsed, List.of(inputSlots.get(0), inputSlots.get(1), inputSlots.get(2)));

@@ -13,11 +13,11 @@ class LoginPacketsTest {
     @Test
     void loginStart_reads() {
         ByteBuf buf = Unpooled.buffer();
-        Types.writeString(buf, "TestPlayer");
+        Types.writeString(buf, "Dominicus");
         UUID id = UUID.randomUUID();
         Types.writeUuid(buf, id);
         LoginStart p = LoginStart.read(buf);
-        assertEquals("TestPlayer", p.name());
+        assertEquals("Dominicus", p.name());
         assertEquals(id, p.uuid());
         buf.release();
     }
@@ -25,12 +25,12 @@ class LoginPacketsTest {
     @Test
     void loginSuccess_writes_idAndName() {
         UUID id = UUID.randomUUID();
-        LoginSuccess p = new LoginSuccess(id, "TestPlayer");
+        LoginSuccess p = new LoginSuccess(id, "Dominicus");
         assertEquals(0x02, p.id());
         ByteBuf buf = Unpooled.buffer();
         p.write(buf);
         assertEquals(id, Types.readUuid(buf));
-        assertEquals("TestPlayer", Types.readString(buf, 16));
+        assertEquals("Dominicus", Types.readString(buf, 16));
         assertEquals(0, Types.readVarInt(buf));   // property count
         assertEquals(1, buf.readByte());          // strict error handling = true (바닐라 서버)
         buf.release();
@@ -38,7 +38,7 @@ class LoginPacketsTest {
 
     @Test
     void offlineUuid_isDeterministic() {
-        assertEquals(LoginStart.offlineUuid("TestPlayer"), LoginStart.offlineUuid("TestPlayer"));
+        assertEquals(LoginStart.offlineUuid("Dominicus"), LoginStart.offlineUuid("Dominicus"));
         assertNotEquals(LoginStart.offlineUuid("a"), LoginStart.offlineUuid("b"));
     }
 }

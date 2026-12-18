@@ -4,6 +4,15 @@
 // 비었거나 같은 아이템이면 받는 것으로 본다.
 package org.domi.furnace.compat.paper;
 
+import org.bukkit.craftbukkit.inventory.CraftInventoryAnvil;
+import org.bukkit.craftbukkit.inventory.CraftInventoryBrewer;
+import org.bukkit.craftbukkit.inventory.CraftInventoryCrafting;
+import org.bukkit.craftbukkit.inventory.CraftInventoryEnchanting;
+import org.bukkit.craftbukkit.inventory.CraftInventoryFurnace;
+import org.bukkit.craftbukkit.inventory.CraftInventoryView;
+import org.bukkit.craftbukkit.inventory.view.CraftAnvilView;
+import org.bukkit.craftbukkit.inventory.view.CraftEnchantmentView;
+
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -17,8 +26,9 @@ import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.domi.furnace.api.inventory.InventorySnapshot;
 import org.domi.furnace.api.item.ItemStack;
+import org.bukkit.craftbukkit.inventory.CraftInventoryCustom;
 
-final class CompatInventories {
+public final class CompatInventories {
 
     private CompatInventories() {}
 
@@ -27,32 +37,99 @@ final class CompatInventories {
     // ------------------------------------------------------------------ 창
 
     /** 이벤트의 창. 플러그인 메뉴면 그 메뉴의 인벤토리를 위쪽에 둔다. */
-    static CompatInventoryView view(org.domi.furnace.api.entity.Player fp, InventorySnapshot snap, org.domi.furnace.api.menu.Menu menu, ItemStack cursor) {
+    static CraftInventoryView view(org.domi.furnace.api.entity.Player fp, InventorySnapshot snap, org.domi.furnace.api.menu.Menu menu, ItemStack cursor) {
+        return view(fp, snap, menu, cursor, Extras.NONE);
+    }
+
+    /** 창 종류별 위쪽 인벤토리가 이벤트에서 받는 값: 제작 레시피·결과 칸 쓰기, 모루 상태, 마법 부여 제안. */
+    record Extras(EventInventories.CompatRecipe recipe, boolean resultWritable, ItemStack resultOverride, EventInventories.AnvilState anvil,
+                  org.bukkit.enchantments.EnchantmentOffer[] offers) {
+        static final Extras NONE = new Extras(null, false, null, null, null);
+    }
+
+    static CraftInventoryView view(org.domi.furnace.api.entity.Player fp, InventorySnapshot snap, org.domi.furnace.api.menu.Menu menu, ItemStack cursor,
+                                    Extras extras) {
         CraftPlayer p = (CraftPlayer) Compat.player(fp);
-        CompatMenuInventory own = CompatMenuInventory.of(menu);
-        if (own != null) return new CompatInventoryView(p, own, own.getType(), own.title(), cursor);
+        CraftInventoryCustom own = CraftInventoryCustom.of(menu);
+        if (own != null) return new CraftInventoryView(p, own, own.getType(), own.titleText(), cursor);
         InventoryType type = menu != null ? menuType(menu.type()) : type(snap.type(), snap.size());
         int top = topSize(snap.type(), snap.size());
-        Inventory inv = new SnapshotInventory(type, snap.contents().subList(0, Math.min(top, snap.size())), top, snap.type());
+        java.util.List<ItemStack> contents = new java.util.ArrayList<>(snap.contents().subList(0, Math.min(top, snap.size())));
+        if (extras.resultOverride() != null && !contents.isEmpty()) contents.set(0, extras.resultOverride());
         String title = menu != null ? Compat.legacy(menu.title()) : type.getDefaultTitle();
-        return new CompatInventoryView(p, inv, type, title, cursor);
+        return typedView(p, type, contents, top, snap.type(), title, cursor, menu != null ? Extras.NONE : extras, snap.merchant());
+    }
+
+    /** 종류에 맞는 위쪽 인벤토리(제작·모루·양조·마법 부여는 Bukkit 하위 인벤토리)와 창. contents 가 null 이면 내용을 모른다. */
+    private static CraftInventoryView typedView(CraftPlayer p, InventoryType type, java.util.List<ItemStack> contents, int top, String key, String title,
+                                                 ItemStack cursor, Extras extras, org.domi.furnace.api.inventory.MerchantLink merchant) {
+        switch (type) {
+            case MERCHANT -> {
+                if (merchant != null) return merchantView(p, SnapshotInventory.slots(key, contents, top), title, cursor, merchant);
+                return new CraftInventoryView(p, SnapshotInventory.of(type, contents, top, key), type, title, cursor);
+            }
+            case WORKBENCH, CRAFTING -> {
+                java.util.function.IntPredicate writable = extras.resultWritable() ? i -> i == 0 : i -> false;
+                return new CraftInventoryView(p, new CraftInventoryCrafting(SnapshotInventory.slots(key, contents, top, writable), type, extras.recipe()), type, title, cursor);
+            }
+            case ANVIL -> {
+                return new CraftAnvilView(p, new CraftInventoryAnvil(SnapshotInventory.slots(key, contents, top), extras.anvil()), title, cursor);
+            }
+            case ENCHANTING -> {
+                return new CraftEnchantmentView(p, new CraftInventoryEnchanting(SnapshotInventory.slots(key, contents, top)), title, cursor, extras.offers());
+            }
+            case BREWING -> {
+                return new CraftInventoryView(p, new CraftInventoryBrewer(SnapshotInventory.slots(key, contents, top), () -> null), type, title, cursor);
+            }
+            case FURNACE, BLAST_FURNACE, SMOKER -> {
+                return new CraftInventoryView(p, new CraftInventoryFurnace(SnapshotInventory.slots(key, contents, top), type, BlockInventories.cookingKind(type), () -> null), type, title, cursor);
+            }
+            default -> {
+                return new CraftInventoryView(p, SnapshotInventory.of(type, contents, top, key), type, title, cursor);
+            }
+        }
+    }
+
+    /**
+     * Server.craftItemResult 가 PrepareItemCraftEvent 에 넘기는 제작 창(Paper CraftingMenu 와 같게 3×3, 칸 0 이 결과). 결과 칸만 쓸 수 있다.
+     * grid 는 9칸까지(모자라면 빈 칸), recipe 는 맞은 레시피(없으면 null).
+     */
+    public static CraftInventoryView craftingView(CraftPlayer p, java.util.List<ItemStack> grid, org.bukkit.inventory.Recipe recipe, ItemStack result) {
+        java.util.List<ItemStack> contents = new java.util.ArrayList<>(10);
+        contents.add(result == null ? ItemStack.EMPTY : result);
+        for (int i = 0; i < 9; i++) contents.add(i < grid.size() ? grid.get(i) : ItemStack.EMPTY);
+        var inv = new CraftInventoryCrafting(SnapshotInventory.slots("minecraft:crafting_table", contents, 10, i -> i == 0), InventoryType.WORKBENCH, recipe);
+        return new CraftInventoryView(p, inv, InventoryType.WORKBENCH, InventoryType.WORKBENCH.getDefaultTitle(), null);
     }
 
     /** 이벤트 밖(getOpenInventory): 지금 열린 화면. 플러그인 메뉴가 아니면 위쪽 칸 내용은 모른다. */
-    static CompatInventoryView openView(CraftPlayer p) {
+    public static CraftInventoryView openView(CraftPlayer p) {
         var fp = p.furnaceHandle();
         var menu = fp.currentMenu();
-        CompatMenuInventory own = CompatMenuInventory.of(menu);
-        if (own != null) return new CompatInventoryView(p, own, own.getType(), own.title(), null);
+        CraftInventoryCustom own = CraftInventoryCustom.of(menu);
+        if (own != null) return new CraftInventoryView(p, own, own.getType(), own.titleText(), null);
         if (menu != null) {
             InventoryType t = menuType(menu.type());
-            return new CompatInventoryView(p, new SnapshotInventory(t, null, menu.size(), menu.type().key()), t, Compat.legacy(menu.title()), null);
+            return new CraftInventoryView(p, SnapshotInventory.of(t, null, menu.size(), menu.type().key()), t, Compat.legacy(menu.title()), null);
         }
         String key = fp.openContainerType();
         if (key == null) key = "minecraft:player";
         InventoryType t = type(key, -1);
         int top = key.equals("minecraft:player") ? 5 : t.getDefaultSize();
-        return new CompatInventoryView(p, new SnapshotInventory(t, null, top, key), t, t.getDefaultTitle(), null);
+        String titleKey = fp.openContainerTitleKey();   // 블록 창: Paper 는 번역 키 제목을 그대로 낸다
+        return typedView(p, t, null, top, key, titleKey != null ? titleKey : t.getDefaultTitle(), null, Extras.NONE, fp.openMerchantLink());
+    }
+
+    /** 거래 창: 상대 상인(주민·떠돌이 상인은 그 엔티티, 플러그인 상인은 만든 상인 객체)과 고른 거래·맞는 거래를 지금 값으로 읽는다. */
+    public static org.bukkit.craftbukkit.inventory.view.CraftMerchantView merchantView(CraftPlayer p, org.domi.furnace.api.inventory.Inventory slots, String title,
+            ItemStack cursor, org.domi.furnace.api.inventory.MerchantLink link) {
+        java.util.function.Supplier<org.bukkit.inventory.Merchant> merchant = link.entity() != null
+                ? () -> (org.bukkit.inventory.Merchant) Compat.entity(link.entity())
+                : () -> org.bukkit.craftbukkit.inventory.CraftMerchantCustom.of(link.custom());
+        java.util.function.Supplier<org.bukkit.inventory.InventoryHolder> holder = link.entity() != null
+                ? () -> (org.bukkit.inventory.InventoryHolder) Compat.entity(link.entity()) : () -> null;
+        return new org.bukkit.craftbukkit.inventory.view.CraftMerchantView(p,
+                new org.bukkit.craftbukkit.inventory.CraftInventoryMerchant(slots, holder, merchant, link.selectedIndex(), link.activeIndex()), title, cursor);
     }
 
     /** 위쪽 칸 수: 플레이어 인벤토리 창은 2×2 제작(결과 포함 5), 나머지는 창 칸에서 플레이어 인벤토리 36 을 뺀 것. */
@@ -176,6 +253,19 @@ final class CompatInventories {
                 return InventoryAction.UNKNOWN;
             }
         }
+    }
+
+    /**
+     * 결과 칸(제작 결과 등 — 놓을 수 없는 칸)의 InventoryAction. CraftBukkit 은 커서를 든 PICKUP 에서 칸이 받지 못하면(mayPlace=false)
+     * 같은 아이템이고 합쳐 한 묶음에 들어갈 때만 PICKUP_ALL, 아니면 NOTHING 이다. 그 밖의 클릭은 보통 규칙.
+     */
+    static InventoryAction resultAction(String type, int slot, int button, ItemStack current, ItemStack cursor, ItemStack hotbar, boolean creative) {
+        if (type.equals("pickup") && (button == 0 || button == 1) && slot >= 0 && !current.isEmpty() && !cursor.isEmpty()) {
+            return current.isSimilar(cursor) && current.amount() + cursor.amount() <= maxStack(cursor) ? InventoryAction.PICKUP_ALL : InventoryAction.NOTHING;
+        }
+        // Paper: 숫자키는 단축 칸이 차 있으면 결과 칸이 받을 수 없어(mayPlace=false) NOTHING
+        if (type.equals("swap") && slot >= 0 && !hotbar.isEmpty()) return InventoryAction.NOTHING;
+        return action(type, slot, button, current, cursor, hotbar, creative, false);
     }
 
     static int maxStack(ItemStack s) { return CompatItems.copyOf(s).getMaxStackSize(); }

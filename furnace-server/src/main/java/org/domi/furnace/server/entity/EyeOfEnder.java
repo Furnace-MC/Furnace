@@ -7,10 +7,11 @@ import org.domi.furnace.server.item.ItemContext;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.EyeOfEnder")
 public class EyeOfEnder extends Entity {
     @Override public boolean isAttackable() { return false; }
 
-    public static final int DATA_ITEM_STACK = 8;
+    public static final int DATA_ITEM_STACK = EntityDataIds.EyeOfEnder_DATA_ITEM_STACK;
     private double tx, ty, tz;
     private int life;
     private boolean surviveAfterDeath;
@@ -44,7 +45,10 @@ public class EyeOfEnder extends Entity {
     public int life() { return life; }
 
     /** signalTo(pos): 12칸보다 멀면 그 방향 12칸 + 위 8칸을 향하고, 아니면 그 자리를 향한다. */
-    public void signalTo(Pos pos) {
+    public void signalTo(Pos pos) { signalTo(pos, true); }
+
+    /** Paper signalTo(pos, resetLife): 켜면 수명 0 으로 되돌리고 떨어뜨릴지를 다시 굴린다(끄면 목표만 바꾼다). */
+    public void signalTo(Pos pos, boolean resetLife) {
         double dx = pos.x() - x(), dz = pos.z() - z();
         double len = Math.sqrt(dx * dx + dz * dz);
         if (len > 12.0) {
@@ -56,9 +60,18 @@ public class EyeOfEnder extends Entity {
             ty = pos.y();
             tz = pos.z();
         }
-        life = 0;
-        surviveAfterDeath = random.nextInt(5) > 0;
+        if (resetLife) {
+            life = 0;
+            surviveAfterDeath = random.nextInt(5) > 0;
+        }
     }
+
+    /** Paper 필드 life·surviveAfterDeath 접근(CraftEnderSignal 의 despawnTimer·dropItem). */
+    public void setLife(int v) { life = v; }
+
+    public boolean surviveAfterDeath() { return surviveAfterDeath; }
+
+    public void setSurviveAfterDeath(boolean v) { surviveAfterDeath = v; }
 
     @Override
     public void tick() {
@@ -88,7 +101,7 @@ public class EyeOfEnder extends Entity {
         life++;
         if (life > 80) {
             playSound("minecraft:entity.ender_eye.death", 1.0F, 1.0F);
-            discard();
+            discard(surviveAfterDeath ? org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DROP : org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);   // Paper
             if (surviveAfterDeath) {
                 var ie = new ItemEntity(level, level.nextEntityId(), x(), y(), z(), getItem());
                 level.addFreshEntity(ie);

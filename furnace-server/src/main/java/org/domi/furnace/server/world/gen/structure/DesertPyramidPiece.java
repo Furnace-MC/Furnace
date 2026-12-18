@@ -8,7 +8,21 @@ import org.domi.furnace.server.world.gen.feature.FeatureWorldView;
 
 import java.util.Map;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.levelgen.structure.structures.DesertPyramidPiece")
 public final class DesertPyramidPiece extends StructurePiece {
+    @Override
+    public String pieceType() { return "tedp"; }
+
+    @Override
+    protected void saveAdditional(org.domi.furnace.server.net.io.nbt.NbtCompound t) {
+        // ScatteredFeaturePiece 필드
+        t.putInt("Width", WIDTH);
+        t.putInt("Height", HEIGHT);
+        t.putInt("Depth", DEPTH);
+        t.putInt("HPos", heightPosition);
+        for (int i = 0; i < 4; i++) t.putBoolean("hasPlacedChest" + i, hasPlacedChest[i]);
+    }
+
 
     public static final int WIDTH = 21;
     public static final int HEIGHT = 15;
@@ -349,7 +363,7 @@ public final class DesertPyramidPiece extends StructurePiece {
         }
         {
             // RandomSource.create(level.getSeed()).forkPositional().at(worldPos(x-2, roofY, z-2))
-            org.domi.furnace.server.world.gen.carver.LegacyRandom base = new org.domi.furnace.server.world.gen.carver.LegacyRandom(view.worldSeed());
+            org.domi.furnace.server.world.gen.carver.LegacyRandom base = new org.domi.furnace.server.world.gen.carver.LegacyRandom(view.levelSeed(false, view.worldSeed()));
             long fork = base.nextLong();
             long ps = org.domi.furnace.server.world.gen.structure.template.PlaceSettings.getSeed(getWorldX(x - 2, z - 2), getWorldY(roofY), getWorldZ(x - 2, z - 2));
             org.domi.furnace.server.world.gen.carver.LegacyRandom pr = new org.domi.furnace.server.world.gen.carver.LegacyRandom(ps ^ fork);
@@ -402,7 +416,7 @@ public final class DesertPyramidPiece extends StructurePiece {
         int cx = bb.minX() + (bb.maxX() - bb.minX() + 1) / 2;
         int cy = bb.minY() + (bb.maxY() - bb.minY() + 1) / 2;
         int cz = bb.minZ() + (bb.maxZ() - bb.minZ() + 1) / 2;
-        org.domi.furnace.server.world.gen.carver.LegacyRandom base = new org.domi.furnace.server.world.gen.carver.LegacyRandom(c.view.worldSeed());
+        org.domi.furnace.server.world.gen.carver.LegacyRandom base = new org.domi.furnace.server.world.gen.carver.LegacyRandom(c.view.levelSeed(false, c.view.worldSeed()));
         long fork = base.nextLong();
         org.domi.furnace.server.world.gen.carver.LegacyRandom r = new org.domi.furnace.server.world.gen.carver.LegacyRandom(
             org.domi.furnace.server.world.gen.structure.template.PlaceSettings.getSeed(cx, cy, cz) ^ fork);
@@ -422,9 +436,13 @@ public final class DesertPyramidPiece extends StructurePiece {
         }
     }
 
+    private static final java.util.Set<String> BRUSHABLE_BLOCK = java.util.Set.of("minecraft:brushable_block");
+
     private static void placeSuspiciousSand(PostCtx c, int[] p) {
         if (!c.writableBox.isInside(p[0], p[1], p[2])) return;
         c.view.setBlock(p[0], p[1], p[2], c.blocks().defaultStateId("minecraft:suspicious_sand"));
+        // getBlockEntity(pos, BRUSHABLE_BLOCK) 가 있을 때만 표·시드를 넣는다 — 플러그인 레벨의 것은 바꿀 수 없어 있으면 오류
+        if (c.view.pluginLevelOwnsBlockEntity(p[0], p[1], p[2], BRUSHABLE_BLOCK)) return;
         org.domi.furnace.server.net.io.nbt.NbtCompound nbt = new org.domi.furnace.server.net.io.nbt.NbtCompound();
         nbt.putString("id", "minecraft:brushable_block");
         nbt.putInt("x", p[0]); nbt.putInt("y", p[1]); nbt.putInt("z", p[2]);

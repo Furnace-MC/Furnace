@@ -5,6 +5,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.effect.MobEffect;
 import org.domi.furnace.server.effect.MobEffectInstance;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Husk")
 public class Husk extends Zombie {
 
     public Husk(ChunkLevel level, int id) { super(EntityType.HUSK, level, id); }
@@ -16,10 +17,10 @@ public class Husk extends Zombie {
         boolean hit = super.doHurtTarget(t);
         if (hit && getItemBySlot(EquipmentSlot.MAINHAND).isEmpty() && t instanceof LivingEntity le) {
             float f = level.getCurrentDifficultyAt(blockPosition()).effectiveDifficulty();
-            le.addEffect(new MobEffectInstance(MobEffect.HUNGER, 140 * (int) f));
+            le.addEffect(new MobEffectInstance(MobEffect.HUNGER, 140 * (int) f), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
         } else if (hit && getItemBySlot(EquipmentSlot.MAINHAND).isEmpty() && t instanceof Player p) {
             float f = level.getCurrentDifficultyAt(blockPosition()).effectiveDifficulty();
-            p.vitals().addEffect(new MobEffectInstance(MobEffect.HUNGER, 140 * (int) f));
+            p.vitals().addEffect(new MobEffectInstance(MobEffect.HUNGER, 140 * (int) f), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
         }
         return hit;
     }

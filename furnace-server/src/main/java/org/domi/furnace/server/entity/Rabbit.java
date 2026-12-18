@@ -16,8 +16,9 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Rabbit")
 public class Rabbit extends Animal {
-    public static final int DATA_TYPE = 17;
+    public static final int DATA_TYPE = EntityDataIds.Rabbit_DATA_TYPE_ID;
     public static final int TYPE_BROWN = 0, TYPE_WHITE = 1, TYPE_BLACK = 2, TYPE_WHITE_SPLOTCHED = 3, TYPE_GOLD = 4, TYPE_SALT = 5, TYPE_EVIL = 99;
     private static final String EVIL_ATTACK_MODIFIER = "minecraft:evil";
 
@@ -25,6 +26,10 @@ public class Rabbit extends Animal {
     private boolean wasOnGround;
     private int jumpDelayTicks;
     int moreCarrotTicks;
+
+    public int moreCarrotTicks() { return moreCarrotTicks; }
+
+    public void setMoreCarrotTicks(int t) { moreCarrotTicks = t; }
 
     public Rabbit(ChunkLevel level, int id) {
         super(EntityType.RABBIT, level, id);
@@ -189,7 +194,7 @@ public class Rabbit extends Animal {
             targetSelector.addGoal(1, new HurtByTargetGoal(this).setAlertOthers());
             targetSelector.addGoal(2, new NearestAttackableTargetGoal(this, Player.class, true));
             targetSelector.addGoal(2, new NearestAttackableTargetGoal(this, Wolf.class, true));
-            attributes().get(Attribute.ATTACK_DAMAGE).addOrReplaceModifier(new AttributeModifier(EVIL_ATTACK_MODIFIER, 5.0, AttributeModifier.ADD_VALUE));
+            attributes().get(Attribute.ATTACK_DAMAGE).addOrReplaceTransientModifier(new AttributeModifier(EVIL_ATTACK_MODIFIER, 5.0, AttributeModifier.ADD_VALUE));
             if (!hasCustomName()) setCustomName(org.domi.furnace.api.text.Text.translatable("entity.minecraft.killer_bunny"));   // 이름 없으면 킬러 토끼
         } else {
             attributes().get(Attribute.ATTACK_DAMAGE).removeModifier(EVIL_ATTACK_MODIFIER);
@@ -368,11 +373,15 @@ public class Rabbit extends Animal {
                 int state = level.getBlockState(above);
                 if (canRaid && B.is(state, "minecraft:carrots")) {
                     int age = B.prop("age").intValue(state);
+                    // CraftBukkit(+Paper 새 상태): EntityChangeBlockEvent 를 막으면 그 자리에서 끝낸다(canRaid·대기 틱도 그대로)
                     if (age == 0) {
+                        if (!B.entityChange(level, rabbit, above, B.fluidLeftover(state))) return;
                         level.setBlock(above, org.domi.furnace.server.block.Blocks.get().defaultState("minecraft:air"), 2, 512);
-                        level.destroyBlock(above, true, null, 512);
+                        level.destroyBlockByEntity(above, true, rabbit);   // 바닐라: destroyBlock(pos, true, rabbit)
                     } else {
+                        if (!B.entityChange(level, rabbit, above, B.prop("age").withInt(state, age - 1))) return;
                         level.setBlock(above, B.prop("age").withInt(state, age - 1), 2, 512);
+                        level.gameEventFrom("minecraft:block_change", above, rabbit, -1);   // 바닐라: Context.of(rabbit) — 새 상태 없음
                         level.levelEvent(null, 2001, above, state);
                     }
                     rabbit.moreCarrotTicks = 40;

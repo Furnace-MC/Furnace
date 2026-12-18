@@ -1,5 +1,5 @@
 // 바닐라 ServerGamePacketListenerImpl.handleMovePlayer(1.21.1)의 서버 검증: 너무 빠른 이동(moved too quickly), 충돌로 어긋난 이동(moved wrongly),
-// 이동 후 블록에 끼는 위치 되돌리기(isPlayerCollidingWithBlocks), 떠 있는 틱 세기와 비행 킥(tick 의 clientIsFloating).
+// 이동 후 블록·단단한 엔티티에 끼는 위치 되돌리기(isPlayerCollidingWithAnythingNew), 떠 있는 틱 세기와 비행 킥(tick 의 clientIsFloating).
 // 플레이어를 가진 region 스레드에서만 부른다. 연결(IO) 스레드는 패킷을 Player 의 검증 대기열에 넣기만 한다.
 // 바닐라와 다른 점은 docs/feature-parity/context-notes.md 2026-10-31 항목.
 package org.domi.furnace.server.entity;
@@ -83,7 +83,7 @@ public final class PlayerMoveValidator {
         if (s.clientIsFloating && !p.isSleeping() && p.vehicle() == null && !p.vitals().isDeadOrDying()) {
             if (++s.aboveGroundTickCount > maximumFlyingTicks(p)) {
                 log.warn("{} was kicked for floating too long!", p.name());
-                p.kick(new org.domi.furnace.server.net.protocol.play.Disconnect(Text.translatable("multiplayer.disconnect.flying")));
+                p.kick(new org.domi.furnace.server.net.protocol.play.Disconnect(Text.translatable("multiplayer.disconnect.flying")), org.domi.furnace.api.event.player.PlayerKickEvent.Cause.FLYING_PLAYER);
             }
         } else {
             s.clientIsFloating = false;
@@ -155,8 +155,26 @@ public final class PlayerMoveValidator {
         boolean belowBefore = s.verticalCollisionBelow;
         GameMode mode = p.gameMode();
         boolean noPhysics = mode == GameMode.SPECTATOR;
-        double[] mv = move(level, p, l, m, n, noPhysics);   // {x, y, z, verticalCollisionBelow(0/1)}
+        // handleMovePlayer ①: 서버가 아는 땅 + 패킷은 땅 아님 + 위로 → jumpFromGround(PlayerJumpEvent 는 3단계)
+        if (!noPhysics && p.motion().isJumpPacket(packetOnGround, up)) {
+            // Paper PlayerJumpEvent: from = 마지막으로 알린 자리(없으면 지금 자리), to = 패킷이 말한 자리·시선. 취소면 from 으로 되돌리고 이 패킷은 없던 것
+            boolean base = p.moveEventBaseSet();
+            double fx = base ? p.moveEventX() : p.x(), fy = base ? p.moveEventY() : p.y(), fz = base ? p.moveEventZ() : p.z();
+            float fyaw = base ? p.moveEventYaw() : p.yaw(), fpitch = base ? p.moveEventPitch() : p.pitch();
+            double tx = c.hasPos() ? c.x() : p.x(), ty = c.hasPos() ? c.y() : p.y(), tz = c.hasPos() ? c.z() : p.z();
+            float tyaw = c.hasRot() ? c.yaw() : p.yaw(), tpitch = c.hasRot() ? c.pitch() : p.pitch();
+            double[] back = level.gameEvents().playerJump(p, fx, fy, fz, fyaw, fpitch, tx, ty, tz, tyaw, tpitch);
+            if (back != null) {   // 취소: 처리기가 바꾼 from 으로 보정 텔레포트(Paper internalTeleport)하고 이동 이벤트 기준도 그 자리로
+                reject(p, back[0], back[1], back[2], (float) back[3], (float) back[4]);
+                p.moveEventBase(back[0], back[1], back[2], (float) back[3], (float) back[4]);
+                return false;
+            }
+            p.motion().jumpFromGround(level);
+        }
+        double[] mv = move(level, p, l, m, n, noPhysics);   // {x, y, z, verticalCollisionBelow(0/1), 요청 3, 충돌 뒤 3}
         s.verticalCollisionBelow = mv[3] != 0.0;
+        // ② player.move(PLAYER) 가 서버 속도에 남기는 것(충돌 축 0·튐·블록 속도 계수)
+        if (!noPhysics) p.motion().afterClientMove(level, new double[] {mv[4], mv[5], mv[6]}, new double[] {mv[7], mv[8], mv[9]}, mv[0], mv[1], mv[2]);
         l = d - mv[0];
         m = e - mv[1];
         m = 0.0;   // 바닐라: if (m > -0.5 || m < 0.5) m = 0 — 언제나 참이라 세로 차이는 보지 않는다
@@ -167,8 +185,10 @@ public final class PlayerMoveValidator {
             wrongly = true;
             log.warn("{} moved wrongly!", p.name());
         }
-        if (noPhysics || (!wrongly || !level.noCollision(oldBox)) && !isPlayerCollidingWithBlocks(level, p, oldBox, mv, d, e, f)) {
+        // noCollision(player, 옛 상자): 바닐라는 player.move 뒤라 보더 가까움·블록 문맥 발 높이(비계·가루눈)를 옮긴 자리(mv)에서 본다
+        if (noPhysics || (!wrongly || !level.noCollision(p, mv[0], mv[1], mv[2], oldBox)) && !isPlayerCollidingWithAnythingNew(level, p, oldBox, mv, d, e, f)) {
             p.applyMove(d, e, f, g, h, packetOnGround);
+            p.motion().packetOnGround(packetOnGround);   // ③ player.onGround = packet.isOnGround()
             boolean autoSpin = p.autoSpinAttackTicks > 0;
             // m 은 위에서 0 으로 만들었으므로 m >= -0.03125 는 언제나 참(바닐라 그대로)
             s.clientIsFloating = !belowBefore && mode != GameMode.SPECTATOR && !level.flightAllowed() && !p.vitals().mayfly()
@@ -211,15 +231,15 @@ public final class PlayerMoveValidator {
     }
 
     /**
-     * isPlayerCollidingWithBlocks: 클라이언트가 말한 자리의 몸통(1e-5 줄임)과 겹치는 블록 충돌 모양 중에,
-     * 이동 전 몸통(1e-5 줄임)과는 겹치지 않는 것이 하나라도 있으면 참(= 새로 벽 속으로 들어갔다).
+     * isPlayerCollidingWithAnythingNew: 클라이언트가 말한 자리의 몸통(1e-5 줄임)과 겹치는 충돌 모양(getCollisions — 단단한 엔티티 몸 다음 블록,
+     * 보더 없음) 중에, 이동 전 몸통(1e-5 줄임)과는 겹치지 않는 것이 하나라도 있으면 참(= 새로 벽·배 속으로 들어갔다).
      */
-    static boolean isPlayerCollidingWithBlocks(ChunkLevel level, Player p, AABB oldBox, double[] moved, double d, double e, double f) {
+    static boolean isPlayerCollidingWithAnythingNew(ChunkLevel level, Player p, AABB oldBox, double[] moved, double d, double e, double f) {
         double hw = p.bbWidth() / 2.0;
         AABB box = new AABB(moved[0] - hw, moved[1], moved[2] - hw, moved[0] + hw, moved[1] + height(p), moved[2] + hw)
                 .move(d - moved[0], e - moved[1], f - moved[2]);
         AABB old = oldBox.deflate(1.0E-5F);
-        for (var shape : level.blockCollisions(box.deflate(1.0E-5F))) {
+        for (var shape : level.collisions(p, moved[1], box.deflate(1.0E-5F))) {   // 문맥 발 높이 = 옮긴 자리(바닐라는 player.move 뒤)
             if (!shape.overlaps(old, 0.0, 0.0, 0.0)) return true;
         }
         return false;
@@ -229,18 +249,18 @@ public final class PlayerMoveValidator {
      * Entity.move(MoverType.PLAYER, delta) 중 위치·충돌에 관한 부분(플레이어가 서 있는 현재 위치 기준, 플레이어 상태는 바꾸지 않는다):
      * 관전자는 충돌 없이, 아니면 Player.maybeBackOffFromEdge(웅크리고 땅 위면 낭떠러지 쪽 이동을 0.05 씩 줄임) → 충돌(걸어 오르기 포함).
      * 거미줄 등의 stuckSpeedMultiplier 는 플레이어에게 아직 없다(가정: 그 안에서는 더 관대하다).
-     * 결과 {x, y, z, verticalCollisionBelow}.
+     * 결과 {x, y, z, verticalCollisionBelow, 요청 dx, dy, dz(maybeBackOffFromEdge 뒤), 충돌 뒤 dx, dy, dz}.
      */
     static double[] move(ChunkLevel level, Player p, double dx, double dy, double dz, boolean noPhysics) {
         double px = p.x(), py = p.y(), pz = p.z();
-        if (noPhysics) return new double[] {px + dx, py + dy, pz + dz, 0.0};
+        if (noPhysics) return new double[] {px + dx, py + dy, pz + dz, 0.0, dx, dy, dz, dx, dy, dz};
         AABB box = box(p);
         float step = (float) p.attributes().value(org.domi.furnace.server.attribute.Attribute.STEP_HEIGHT);   // maxUpStep = generic.step_height(기본 0.6, /attribute·수정자가 바꾼다)
         boolean onGround = p.onGround();
         double[] back = maybeBackOffFromEdge(level, p, box, onGround, step, dx, dy, dz);
         dx = back[0];
         dz = back[2];
-        double[] r = Entity.collideMove(level, box, onGround, step, dx, dy, dz);
+        double[] r = Entity.collideMove(level, p, box, onGround, step, dx, dy, dz);
         double lenSqr = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
         if (lenSqr > 1.0E-7) {
             px += r[0];
@@ -248,7 +268,7 @@ public final class PlayerMoveValidator {
             pz += r[2];
         }
         boolean below = dy != r[1] && dy < 0.0;
-        return new double[] {px, py, pz, below ? 1.0 : 0.0};
+        return new double[] {px, py, pz, below ? 1.0 : 0.0, dx, dy, dz, r[0], r[1], r[2]};
     }
 
     /** Player.maybeBackOffFromEdge. */
@@ -257,21 +277,21 @@ public final class PlayerMoveValidator {
             double d = mx, e = mz;
             double h = Math.signum(d) * 0.05;
             double i = Math.signum(e) * 0.05;
-            while (d != 0.0 && canFallAtLeast(level, box, d, 0.0, step)) {
+            while (d != 0.0 && canFallAtLeast(level, p, box, d, 0.0, step)) {
                 if (Math.abs(d) <= 0.05) {
                     d = 0.0;
                     break;
                 }
                 d -= h;
             }
-            while (e != 0.0 && canFallAtLeast(level, box, 0.0, e, step)) {
+            while (e != 0.0 && canFallAtLeast(level, p, box, 0.0, e, step)) {
                 if (Math.abs(e) <= 0.05) {
                     e = 0.0;
                     break;
                 }
                 e -= i;
             }
-            while (d != 0.0 && e != 0.0 && canFallAtLeast(level, box, d, e, step)) {
+            while (d != 0.0 && e != 0.0 && canFallAtLeast(level, p, box, d, e, step)) {
                 d = Math.abs(d) <= 0.05 ? 0.0 : d - h;
                 e = Math.abs(e) <= 0.05 ? 0.0 : e - i;
             }
@@ -283,11 +303,11 @@ public final class PlayerMoveValidator {
     /** isAboveGround(maxDownStep): 땅 위이거나, 떨어진 거리가 걸어 오르기 높이보다 짧고 그 아래(높이 − 떨어진 거리)에 받침이 있다. */
     private static boolean isAboveGround(ChunkLevel level, Player p, AABB box, boolean onGround, float step) {
         float fall = p.vitals().fallDistance();
-        return onGround || fall < step && !canFallAtLeast(level, box, 0.0, 0.0, step - fall);
+        return onGround || fall < step && !canFallAtLeast(level, p, box, 0.0, 0.0, step - fall);
     }
 
-    /** canFallAtLeast(dx, dz, distance): 발밑 얇은 상자(아래로 distance + 1e-5)에 충돌이 없다. */
-    private static boolean canFallAtLeast(ChunkLevel level, AABB b, double x, double z, double distance) {
-        return level.noCollision(new AABB(b.minX() + x, b.minY() - distance - 1.0E-5F, b.minZ() + z, b.maxX() + x, b.minY(), b.maxZ() + z));
+    /** canFallAtLeast(dx, dz, distance): 발밑 얇은 상자(아래로 distance + 1e-5)에 충돌(noCollision(player, …) — 배·셜커·보더 포함)이 없다. */
+    private static boolean canFallAtLeast(ChunkLevel level, Player p, AABB b, double x, double z, double distance) {
+        return level.noCollision(p, new AABB(b.minX() + x, b.minY() - distance - 1.0E-5F, b.minZ() + z, b.maxX() + x, b.minY(), b.maxZ() + z));
     }
 }

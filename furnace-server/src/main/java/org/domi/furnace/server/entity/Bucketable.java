@@ -5,6 +5,7 @@ package org.domi.furnace.server.entity;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Bucketable")
 public interface Bucketable {
 
     String BUCKET_ENTITY_DATA = "minecraft:bucket_entity_data";
@@ -82,7 +83,7 @@ public interface Bucketable {
             var adv = p.advancements();
             if (adv != null) adv.trigger("minecraft:filled_bucket", org.domi.furnace.server.ServerCore.lootStackOf(bucket));
         });
-        mob.discard();
+        mob.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
         return true;
     }
 }

@@ -9,7 +9,9 @@ import java.util.function.Predicate;
 import java.util.concurrent.CompletableFuture;
 import org.domi.furnace.server.command.brigadier.Suggestions;
 import org.domi.furnace.server.command.brigadier.SuggestionsBuilder;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.commands.SharedSuggestionProvider")
 public final class SharedSuggestions {
 
     private SharedSuggestions() {}
@@ -120,7 +122,7 @@ public final class SharedSuggestions {
         return suggest(out, builder);
     }
 
-    static boolean matchesSubStr(String input, String substring) {
+    public static boolean matchesSubStr(String input, String substring) {
         for (int i = 0; !substring.startsWith(input, i); i++) {
             int dot = substring.indexOf('.', i);
             int under = substring.indexOf('_', i);

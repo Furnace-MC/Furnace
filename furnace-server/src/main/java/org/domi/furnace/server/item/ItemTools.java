@@ -2,13 +2,19 @@
 // 컴포넌트 값은 기본값(아이템 보고서) 위에 스택 패치를 얹은 것. 파싱한 Tool 은 컴포넌트 값마다 캐시한다.
 package org.domi.furnace.server.item;
 
+import org.domi.furnace.api.GameVersion;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.loot.ItemData;
 
+@VanillaPort({
+        "net.minecraft.world.item.ItemStack",
+        "net.minecraft.world.item.component.Tool",
+        "net.minecraft.world.item.enchantment.EnchantmentHelper"})
 public final class ItemTools {
     private ItemTools() {}
 
@@ -154,6 +160,17 @@ public final class ItemTools {
                 && component(s, "minecraft:unbreakable") == null;
     }
 
+    /** isDamaged: 부술 수 있는 아이템이고 피해를 입었다. */
+    public static boolean isDamaged(ItemStack s) { return isDamageable(s) && damage(s) > 0; }
+
+    /** isStackable: 최대 개수가 1 보다 크고, 부술 수 있는 아이템이면 멀쩡할 때만. */
+    public static boolean isStackable(ItemStack s) {
+        return ItemStackCodecs.maxStackSize(s) > 1 && (!isDamageable(s) || !isDamaged(s));
+    }
+
+    /** isEnchanted: 마법 부여 목록(저장된 마법 부여 아님)이 비어 있지 않다. */
+    public static boolean isEnchanted(ItemStack s) { return !EnchantTools.levels(s, ENCHANTMENTS).isEmpty(); }
+
     public static int maxDamage(ItemStack s) { return component(s, "minecraft:max_damage") instanceof Number n ? n.intValue() : 0; }
 
     public static int damage(ItemStack s) {
@@ -180,7 +197,7 @@ public final class ItemTools {
         var d = defaultAttributes;
         if (d == null) {
             d = new java.util.HashMap<>();
-            try (var in = ItemTools.class.getClassLoader().getResourceAsStream("items/default_attributes_1.21.1.txt")) {
+            try (var in = ItemTools.class.getClassLoader().getResourceAsStream("items/default_attributes_" + GameVersion.RESOURCE_TAG + ".txt")) {
                 if (in != null) {
                     var r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
                     String line;

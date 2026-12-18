@@ -24,14 +24,16 @@ import org.domi.furnace.server.world.gameevent.GameEventContext;
 import org.domi.furnace.server.world.gameevent.PositionSource;
 import org.domi.furnace.server.world.gameevent.VibrationSystem;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.warden.Warden")
 public class Warden extends Monster implements VibrationSystem {
-    public static final int DATA_CLIENT_ANGER_LEVEL = 16;
+    public static final int DATA_CLIENT_ANGER_LEVEL = EntityDataIds.Warden_CLIENT_ANGER_LEVEL;
     private static final int VIBRATION_COOLDOWN_TICKS = 40, DARKNESS_DISPLAY_LIMIT = 200, DARKNESS_DURATION = 260, DARKNESS_RADIUS = 20,
             DARKNESS_INTERVAL = 120, ANGERMANAGEMENT_TICK_DELAY = 20, DEFAULT_ANGER = 35, PROJECTILE_ANGER = 10, RECENT_PROJECTILE_TICK_THRESHOLD = 100,
             TOUCH_COOLDOWN_TICKS = 20, ON_HURT_ANGER_BOOST = 20;
     private static final int PROJECTILE_ANGER_DISTANCE = 30;
 
-    private AngerManagement angerManagement = new AngerManagement(this::canTargetEntity, org.domi.furnace.server.block.RandomSource.create());
+    private AngerManagement angerManagement = new AngerManagement(this::canTargetEntity,
+            org.domi.furnace.server.block.RandomSource.createFor(id(), org.domi.furnace.server.block.RandomSeeds.Purpose.WARDEN_ANGER));
     private VibrationSystem.Data vibrationData = new VibrationSystem.Data();
     private final VibrationSystem.User vibrationUser = new VibrationUser();
     private final DynamicGameEventListener<VibrationSystem.Listener> dynamicListener =
@@ -89,10 +91,10 @@ public class Warden extends Monster implements VibrationSystem {
 
     public boolean isDiggingOrEmerging() { return getPose() == POSE_DIGGING || getPose() == POSE_EMERGING; }
 
-    /** 파고들기·나오기 동안 몸 높이 1(EntityDimensions.scalable(폭, 1)). */
+    /** Warden.getDefaultDimensions: 파고들기·나오기 동안 몸 높이 1(EntityDimensions.scalable(폭, 1)). 자세 칸이 바뀌면 Entity 훅이 부른다. */
     @Override
-    public void setPose(int pose) {
-        super.setPose(pose);
+    protected void refreshDimensions() {
+        int pose = getPose();
         boolean low = pose == POSE_DIGGING || pose == POSE_EMERGING;
         float h = low ? 1.0F : EntityType.WARDEN.height();
         setDimensions(EntityType.WARDEN.width(), h, h * 0.85F);
@@ -149,10 +151,7 @@ public class Warden extends Monster implements VibrationSystem {
         getBrain().tick(level, this);
         super.customServerAiStep();
         if ((tickCount + id()) % DARKNESS_INTERVAL == 0) applyDarknessAround(level, new Vec3(x(), y(), z()), this, DARKNESS_RADIUS);
-        if (tickCount % ANGERMANAGEMENT_TICK_DELAY == 0) {
-            angerManagement.tick(level, this::canTargetEntity);
-            syncClientAngerLevel();
-        }
+        if (tickCount % ANGERMANAGEMENT_TICK_DELAY == 0) tickAnger();
         WardenAi.updateActivity(this);
     }
 
@@ -188,6 +187,12 @@ public class Warden extends Monster implements VibrationSystem {
     // ------------------------------------------------------------------ 분노
 
     public AngerManagement angerManagement() { return angerManagement; }
+
+    /** 분노 식히기·UUID 변환 한 번(20틱마다 customServerAiStep 이, 호환 계층의 AngerManagement.tick 이 부른다). */
+    public void tickAnger() {
+        angerManagement.tick(level, this::canTargetEntity);
+        syncClientAngerLevel();
+    }
 
     public AngerManagement.AngerLevel getAngerLevel() { return AngerManagement.AngerLevel.byAnger(getActiveAnger()); }
 
@@ -270,7 +275,7 @@ public class Warden extends Monster implements VibrationSystem {
             double dx = p.x() - pos.x(), dy = p.y() - pos.y(), dz = p.z() - pos.z();
             if (!(dx * dx + dy * dy + dz * dz < (double) radius * radius)) return;
             MobEffectInstance cur = p.vitals().getEffect(MobEffect.DARKNESS);
-            if (cur == null || cur.amplifier() < inst.amplifier() || cur.endsWithin(DARKNESS_DISPLAY_LIMIT - 1)) p.vitals().addEffect(new MobEffectInstance(inst));
+            if (cur == null || cur.amplifier() < inst.amplifier() || cur.endsWithin(DARKNESS_DISPLAY_LIMIT - 1)) p.vitals().addEffect(new MobEffectInstance(inst), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.WARDEN);
         });
     }
 
@@ -305,8 +310,8 @@ public class Warden extends Monster implements VibrationSystem {
             y--;
             Pos pos = new Pos(x, y, z), above = new Pos(x, y + 1, z);
             int state = level.getBlockState(pos);
-            if (B.behavior(aboveState).getCollisionShape(aboveState, level, above, null).isEmpty()
-                    && B.behavior(state).getCollisionShape(state, level, pos, null).isFaceFull(org.domi.furnace.server.block.Dir.UP)) {
+            if (B.behavior(aboveState).getCollisionShape(aboveState, level, above, org.domi.furnace.server.block.CollisionContext.EMPTY).isEmpty()
+                    && B.behavior(state).getCollisionShape(state, level, pos, org.domi.furnace.server.block.CollisionContext.EMPTY).isFaceFull(org.domi.furnace.server.block.Dir.UP)) {
                 return above;
             }
             aboveState = state;
@@ -335,7 +340,7 @@ public class Warden extends Monster implements VibrationSystem {
     }
 
     @Override
-    public boolean checkSpawnObstruction(ChunkLevel level) { return super.checkSpawnObstruction(level) && level.noCollision(boundingBox()); }
+    public boolean checkSpawnObstruction(ChunkLevel level) { return super.checkSpawnObstruction(level) && level.noCollision(this, boundingBox()); }
 
     // ------------------------------------------------------------------ 진동
 

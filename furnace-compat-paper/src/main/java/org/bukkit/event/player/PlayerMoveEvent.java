@@ -23,11 +23,11 @@ public class PlayerMoveEvent extends PlayerEvent implements Cancellable {
 
     /** 도착 칸 바꾸기는 Furnace 이동 이벤트가 아직 받지 않는다 — 취소(되돌리기)만 된다. */
     public void setTo(Location to) {
-        throw new org.domi.furnace.compat.paper.UnsupportedFeature("PlayerMoveEvent#setTo", "이동 이벤트는 취소만 받는다(도착 칸을 바꾸려면 취소 후 텔레포트)");
+        throw new org.domi.furnace.compat.paper.UnsupportedFeature("PlayerMoveEvent#setTo", "the move event can only be cancelled (to change the destination, cancel and teleport)");
     }
 
     public void setFrom(Location from) {
-        throw new org.domi.furnace.compat.paper.UnsupportedFeature("PlayerMoveEvent#setFrom", "이동 이벤트의 출발 칸은 바꿀 수 없다");
+        throw new org.domi.furnace.compat.paper.UnsupportedFeature("PlayerMoveEvent#setFrom", "the origin of a move event cannot be changed");
     }
 
     public boolean hasChangedPosition() {
@@ -54,4 +54,13 @@ public class PlayerMoveEvent extends PlayerEvent implements Cancellable {
     public HandlerList getHandlers() { return handlers; }
 
     public static HandlerList getHandlerList() { return handlers; }
+
+    /**
+     * Check if the player has moved to a new block in the event, disregarding a possible world change
+     *
+     * @return whether the player has moved to a new block or not
+     */
+    public boolean hasExplicitlyChangedBlock() {
+        return from.getBlockX() != to.getBlockX() || from.getBlockY() != to.getBlockY() || from.getBlockZ() != to.getBlockZ();
+    }
 }

@@ -1,10 +1,8 @@
 package org.domi.furnace.compat.paper;
 
-import org.bukkit.Server;
-import org.bukkit.command.CommandSender;
 
-/** 플레이어·콘솔이 아닌 Furnace 발신자(명령 블록 등). */
-class CompatSender implements CommandSender {
+/** 플레이어·콘솔·RCON 이 아닌 Furnace 발신자(명령 블록 등). Paper 처럼 {@link org.bukkit.craftbukkit.command.ServerCommandSender} 아래. */
+class CompatSender extends org.bukkit.craftbukkit.command.ServerCommandSender {
 
     private final org.domi.furnace.api.command.CommandSender handle;
 
@@ -21,16 +19,13 @@ class CompatSender implements CommandSender {
     }
 
     @Override
-    public Server getServer() { return org.bukkit.Bukkit.getServer(); }
-
-    @Override
     public String getName() { return handle.name(); }
 
     @Override
     public boolean isOp() { return handle.isOp(); }
 
     @Override
-    public void setOp(boolean value) { throw new UnsupportedOperationException("이 발신자의 OP 는 바꿀 수 없다"); }
+    public void setOp(boolean value) { throw new UnsupportedOperationException("the operator status of this sender cannot be changed"); }
 
     @Override
     public boolean isPermissionSet(String name) { return handle.isPermissionSet(name); }

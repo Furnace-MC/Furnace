@@ -15,6 +15,7 @@ import org.domi.furnace.server.entity.ai.brain.Sensor;
 import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 import org.domi.furnace.server.world.GameMode;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.sensing.TemptingSensor")
 public class TemptingSensor extends Sensor<PathfinderMob> {
     public static final int TEMPTATION_RANGE = 10;
     private static final TargetingConditions TEMPT_TARGETING = TargetingConditions.forNonCombat().range(10.0).ignoreLineOfSight();
@@ -28,7 +29,7 @@ public class TemptingSensor extends Sensor<PathfinderMob> {
         List<Player> list = new ArrayList<>();
         level.forEachPlayer(p -> {
             if (p.gameMode() != GameMode.SPECTATOR && !p.isDisconnected() && TEMPT_TARGETING.test(mob, p) && NearestLivingEntitySensor.distSqr(mob, p) < 100.0
-                    && playerHoldingTemptation(p)) list.add(p);
+                    && playerHoldingTemptation(p) && !mob.hasPassenger(p)) list.add(p);   // 바닐라: 나를 탄 플레이어는 빼고
         });
         list.sort(Comparator.comparingDouble(p -> NearestLivingEntitySensor.distSqr(mob, p)));
         if (!list.isEmpty()) brain.setMemory(MemoryModuleType.TEMPTING_PLAYER, list.get(0));

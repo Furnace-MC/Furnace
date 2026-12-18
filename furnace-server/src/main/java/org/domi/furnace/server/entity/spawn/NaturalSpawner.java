@@ -5,6 +5,7 @@
 // WanderingTraderSpawner·VillageSiege, 청크 생성 동물은 spawnMobsForChunkGeneration.
 package org.domi.furnace.server.entity.spawn;
 
+import org.domi.furnace.server.i18n.Lang;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -24,6 +25,7 @@ import org.domi.furnace.server.entity.EntityType;
 import org.domi.furnace.server.entity.Mob;
 import org.domi.furnace.server.entity.Player;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.NaturalSpawner")
 public final class NaturalSpawner {
     private static final int MAGIC_NUMBER = 289;   // 17²
     private static final MobCategory[] SPAWNING_CATEGORIES = java.util.Arrays.stream(MobCategory.values()).filter(c -> c != MobCategory.MISC).toArray(MobCategory[]::new);
@@ -109,7 +111,7 @@ public final class NaturalSpawner {
                 try {
                     ok = f.fn().allow(cat, type, level.dimension(), pos.x(), pos.y(), pos.z(), biome, nearest == null ? null : nearest.uuid());
                 } catch (Throwable t) {
-                    org.slf4j.LoggerFactory.getLogger(NaturalSpawner.class).warn("플러그인 {} 의 스폰 필터가 예외를 던져 뗀다", f.owner(), t);
+                    org.slf4j.LoggerFactory.getLogger(NaturalSpawner.class).warn(Lang.t("plugin.spawn-filter-threw", f.owner()), t);
                     dropFilter(f);
                     continue;
                 }
@@ -217,7 +219,10 @@ public final class NaturalSpawner {
     /** NaturalSpawner.spawnForChunk. spawnFriendlies=동물, spawnEnemies=몬스터, spawnPassives=400틱마다(유지 종류). */
     public static void spawnForChunk(ChunkLevel level, int cx, int cz, SpawnState state, boolean spawnFriendlies, boolean spawnEnemies, boolean spawnPassives) {
         for (MobCategory cat : SPAWNING_CATEGORIES) {
-            if ((spawnFriendlies || !cat.isFriendly()) && (spawnEnemies || cat.isFriendly()) && (spawnPassives || !cat.isPersistent()) && state.canSpawnForCategory(cat, cx, cz)) {
+            // Paper NaturalSpawner.spawnForChunk: 종류마다 ticksPerSpawnCategory 가 0 이 아니고 게임 시간이 그 배수일 때만. 바꾸지 않았으면 바닐라 규칙(유지 종류는 400틱마다).
+            long interval = level.toggles().spawnInterval(cat);
+            boolean due = interval == org.domi.furnace.server.world.WorldToggles.UNSET ? spawnPassives || !cat.isPersistent() : interval != 0 && level.gameTime() % interval == 0;
+            if ((spawnFriendlies || !cat.isFriendly()) && (spawnEnemies || cat.isFriendly()) && due && state.canSpawnForCategory(cat, cx, cz)) {
                 spawnCategoryForChunk(cat, level, cx, cz, state);
             }
         }
@@ -357,11 +362,11 @@ public final class NaturalSpawner {
 
     /**
      * NaturalSpawner.spawnMobsForChunkGeneration: 새로 만든 청크에 동물을 놓는다(청크 좌표·세계 시드로 정한 난수 — 바닐라와 같은 수열).
-     * 바이옴은 청크 왼쪽 위 모서리 맨 위 칸, 확률은 바이옴의 creature_spawn_probability.
+     * 바이옴은 청크 왼쪽 위 모서리 맨 위 칸(maxBuildHeight - 1), 확률은 바이옴의 creature_spawn_probability.
      */
     public static void spawnMobsForChunkGeneration(ChunkLevel level, int cx, int cz, long worldSeed) {
         int minX = cx * 16, minZ = cz * 16;
-        String biome = biomeName(level, new Pos(minX, 319, minZ));
+        String biome = biomeName(level, new Pos(minX, level.maxBuildHeight() - 1, minZ));   // 바닐라 getMaxBuildHeight() - 1(네더·엔드 255)
         if (biome == null) return;
         List<BiomeSpawns.SpawnerData> list = BiomeSpawns.mobs(biome, MobCategory.CREATURE);
         if (list.isEmpty()) return;

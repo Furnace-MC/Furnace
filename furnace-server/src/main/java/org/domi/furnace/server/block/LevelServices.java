@@ -15,6 +15,9 @@ public interface LevelServices {
     /** 서버 설정 pvp(server.properties). 서버 없이 쓰는 레벨은 켜짐. */
     default boolean pvp() { return true; }
 
+    /** 이 레벨의 플러그인 켬·끔 값(허공 피해 등). 월드가 없으면 기본값. */
+    default org.domi.furnace.server.world.WorldToggles toggles() { return org.domi.furnace.server.world.WorldToggles.NONE; }
+
     /** 서버 점수판(팀 충돌 규칙 조회용). 서버 없이 쓰는 레벨은 null. */
     default org.domi.furnace.server.scores.Scoreboard scoreboard() { return null; }
 
@@ -36,6 +39,12 @@ public interface LevelServices {
     /** Level.getRainLevel(1.0F)(0..1, 날씨가 바뀔 때 서서히 변한다). */
     default float rainLevel() { return isRaining() ? 1f : 0f; }
 
+    /** Level.getRainLevel(delta)(틱 사이 보간). 하늘빛 없는 차원은 0. 시계가 없는 서비스는 delta 를 무시한다. */
+    default float rainLevel(float delta) { return rainLevel(); }
+
+    /** Level.getThunderLevel(delta) = 천둥 세기 보간 × 비 세기 보간. */
+    default float thunderLevel(float delta) { return thunderLevel(); }
+
     /** 천둥 세기(비 세기를 곱하기 전, 0..1). */
     default float thunderLevel() { return isThundering() ? 1f : 0f; }
 
@@ -43,12 +52,21 @@ public interface LevelServices {
 
     long gameTime();
 
+    /**
+     * 바닐라 Level.skyDarken 칸 — ServerLevel.tick 이 날씨 진행 뒤·시간 진행 전에 한 번 정해 두고 그 틱 내내(그 뒤 다음 틱까지) 같은 값.
+     * 저장 칸이 없는 구현은 -1(부르는 쪽이 그때그때 계산).
+     */
+    default int skyDarken() { return -1; }
+
     String dimension();
 
     boolean ultraWarm();
 
     /** DimensionType.hasSkyLight. */
     default boolean hasSkyLight() { return true; }
+
+    /** 빛 계산 풀(T-064, furnace.properties light.async). null 이면 끔 — region 스레드가 틱 끝에 그 자리에서 계산한다(기본). */
+    default java.util.concurrent.Executor lightExecutor() { return org.domi.furnace.server.config.LightSettings.executorIfEnabled(); }
 
     /** 이 레벨의 차원 타입(높이·천장·좌표 비). 기본: 차원 키가 바닐라 세 차원이면 그 타입, 아니면 오버월드. */
     default org.domi.furnace.server.world.DimensionType dimensionType() {
@@ -59,8 +77,23 @@ public interface LevelServices {
     /** server.properties max-chained-neighbor-updates. */
     int maxChainedNeighborUpdates();
 
-    /** 같은 차원의 접속자 전원에게. */
+    /**
+     * 같은 차원의 플레이어 목록(바닐라 {@code level.players()}): 죽고 20틱이 지났거나 엔드 크레딧을 보는 플레이어는 빠진다(엔티티가 제거됐다).
+     * 잠 비율·사라짐·스폰·근접 조회·입자·폭발 같은 "레벨 안 엔티티" 판정용.
+     */
     void forEachPlayer(Consumer<Player> c);
+
+    /**
+     * 같은 차원에 접속한 플레이어 전원(바닐라 {@code PlayerList.broadcast} 가 보는 서버 전체 목록에서 차원이 같은 것) — 죽음 화면·크레딧 중인
+     * 플레이어 포함. 소리·레벨 이벤트·블록 이벤트 방송용. 기본은 {@link #forEachPlayer} 와 같다(제거 개념이 없는 구현).
+     */
+    default void forEachConnectedPlayer(Consumer<Player> c) { forEachPlayer(c); }
+
+    /**
+     * forEachPlayer 와 같은 플레이어·같은 순서를 근접 색인으로 거를 수 있는 목록(실서버 월드). null 이면 근접 조회도 forEachPlayer 를
+     * 모두 훑는다. forEachPlayer 를 바꿔 쓰는 구현은 이것을 그와 맞게 주거나 null 로 둬야 한다(Delegating 은 넘기지 않는다).
+     */
+    default org.domi.furnace.server.world.PlayerRoster.Level playerIndex() { return null; }
 
     /** MinecraftServer.getLevel(key): 이 서버가 띄운 다른 차원의 레벨. 띄우지 않았으면 null(바닐라도 null 이면 포털이 아무것도 안 한다). */
     default ChunkLevel otherLevel(String dimension) { return null; }
@@ -202,6 +235,9 @@ public interface LevelServices {
     /** RandomizableContainer.unpackLootTable(null): 열지 않은 전리품 상자를 채운다(부술 때). 데이터 팩이 없으면 아무것도. */
     default void unpackContainerLoot(Object container) {}
 
+    /** Paper unpackLootTable(player, true) — {@link BlockLevel#unpackContainerLootForced}. */
+    default void unpackContainerLootForced(Object container) { unpackContainerLoot(container); }
+
     /** 서버 레시피 매니저(RecipeManager, 없으면 null) — 화로 굽기 등. */
     default Object recipes() { return null; }
 
@@ -222,7 +258,7 @@ public interface LevelServices {
 
     /** 바닐라 기본값이 false 인 참/거짓 게임룰(DEFAULT 가 참으로 답하지 않을 것들). */
     java.util.Set<String> DEFAULT_FALSE_RULES = java.util.Set.of("lavaSourceConversion", "doImmediateRespawn", "doLimitedCrafting",
-            "universalAnger", "reducedDebugInfo", "disableElytraMovementCheck", "disableRaids");
+            "universalAnger", "reducedDebugInfo", "disableElytraMovementCheck", "disableRaids", "keepInventory", "tntExplosionDropDecay");
 
     /** 표지판 클릭 명령(BlockLevel.runSignCommand). player 는 Player(없으면 null). */
     default void runSignCommand(Player player, int x, int y, int z, String command) {}
@@ -290,6 +326,7 @@ public interface LevelServices {
         public int gameRuleInt(String name) { return d.gameRuleInt(name); }
         public int difficulty() { return d.difficulty(); }
         public boolean pvp() { return d.pvp(); }
+        public org.domi.furnace.server.world.WorldToggles toggles() { return d.toggles(); }
         public org.domi.furnace.server.plugin.GameEvents gameEvents() { return d.gameEvents(); }
         public org.domi.furnace.server.scores.Scoreboard scoreboard() { return d.scoreboard(); }
         public boolean worldAdventure() { return d.worldAdventure(); }
@@ -299,12 +336,15 @@ public interface LevelServices {
         public boolean isRaining() { return d.isRaining(); }
         public boolean isThundering() { return d.isThundering(); }
         public float rainLevel() { return d.rainLevel(); }
+        public float rainLevel(float delta) { return d.rainLevel(delta); }
+        public float thunderLevel(float delta) { return d.thunderLevel(delta); }
         public float thunderLevel() { return d.thunderLevel(); }
         public long dayTime() { return d.dayTime(); }
         public long gameTime() { return d.gameTime(); }
         public String dimension() { return d.dimension(); }
         public boolean ultraWarm() { return d.ultraWarm(); }
         public boolean hasSkyLight() { return d.hasSkyLight(); }
+        public java.util.concurrent.Executor lightExecutor() { return d.lightExecutor(); }
         public org.domi.furnace.server.world.DimensionType dimensionType() { return d.dimensionType(); }
         public int maxChainedNeighborUpdates() { return d.maxChainedNeighborUpdates(); }
         public void forEachPlayer(Consumer<Player> c) { d.forEachPlayer(c); }
@@ -344,6 +384,7 @@ public interface LevelServices {
         public boolean flightAllowed() { return d.flightAllowed(); }
         public boolean tickRunsNormally() { return d.tickRunsNormally(); }
         public void unpackContainerLoot(Object container) { d.unpackContainerLoot(container); }
+        public void unpackContainerLootForced(Object container) { d.unpackContainerLootForced(container); }
         public Object recipes() { return d.recipes(); }
         public org.domi.furnace.server.loot.LootData loot() { return d.loot(); }
         public boolean biomeIs(int x, int y, int z, String tag) { return d.biomeIs(x, y, z, tag); }

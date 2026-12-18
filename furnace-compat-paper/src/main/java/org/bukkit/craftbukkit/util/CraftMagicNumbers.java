@@ -1,5 +1,6 @@
 package org.bukkit.craftbukkit.util;
 
+import org.domi.furnace.api.GameVersion;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import org.bukkit.Material;
@@ -26,6 +27,17 @@ public final class CraftMagicNumbers implements UnsafeValues {
 
     private static Furnace f() { return Compat.furnace(); }
 
+    /** Paper: api-version 이 없는 플러그인이 옛 플러그인. */
+    public static boolean isLegacy(org.bukkit.plugin.PluginDescriptionFile pdf) { return pdf.getAPIVersion() == null; }
+
+    @Override
+    public org.bukkit.damage.DamageSource.Builder createDamageSourceBuilder(org.bukkit.damage.DamageType damageType) {
+        return new org.bukkit.craftbukkit.damage.CraftDamageSourceBuilder(damageType);
+    }
+
+    @Override
+    public org.bukkit.damage.DamageEffect getDamageEffect(String key) { return org.bukkit.craftbukkit.damage.CraftDamageEffect.getById(key); }
+
     // ---- Material ↔ NMS
 
     public static Block getBlock(Material material) {
@@ -36,6 +48,21 @@ public final class CraftMagicNumbers implements UnsafeValues {
     public static Item getItem(Material material) {
         if (material == null || !material.isItem()) return null;
         return Item.byKey(material.getKey().toString());
+    }
+
+    /** 옛 데이터 값: Furnace 는 옛 평탄화 표를 갖지 않아 늘 0 이다(지금 상태의 속성은 옛 값으로 바꾸지 않는다). */
+    public static byte toLegacyData(net.minecraft.world.level.block.state.BlockState state) { return 0; }
+
+    /**
+     * 옛 (재료, 데이터) → 상태. Paper 처럼 블록이 아닌 재료는 공기의 기본 상태다. 옛 데이터 값은 지원하지 않아 무시하고 기본 상태를 돌려준다 —
+     * 데이터가 0 이 아니면 부른 플러그인마다 한 번 알린다(조용히 다른 블록이 나오지 않게).
+     */
+    public static net.minecraft.world.level.block.state.BlockState getBlock(Material material, byte data) {
+        if (data != 0) {
+            org.domi.furnace.compat.nms.NmsCaller.warnOnce("legacy-block-data", "compat.legacy-block-data");
+        }
+        Block b = getBlock(material);
+        return (b == null ? net.minecraft.world.level.block.Blocks.AIR : b).defaultBlockState();
     }
 
     /** Bukkit Material 열거형에 없는 블록(데이터 팩·플러그인 블록)이면 null. */
@@ -51,8 +78,117 @@ public final class CraftMagicNumbers implements UnsafeValues {
 
     /** 1.21.1 의 SharedConstants 값(바닐라 서버 jar version.json 의 world_version). */
     static int dataVersionOf(String minecraftVersion) {
-        if ("1.21.1".equals(minecraftVersion)) return 3955;
-        throw new UnsupportedFeature("UnsafeValues#getDataVersion", "마인크래프트 " + minecraftVersion + " 의 데이터 버전 표가 없다");
+        if (GameVersion.MINECRAFT.equals(minecraftVersion)) return GameVersion.DATA_VERSION;
+        throw new UnsupportedFeature("UnsafeValues#getDataVersion", "there is no data version table for Minecraft " + minecraftVersion);
+    }
+
+    /**
+     * Paper CraftLegacy.toLegacy: 옛 상수면 그대로, 아니면 대응하는 LEGACY_ 상수. Furnace 는 LEGACY_ 상수가 없어(Material.isLegacy 는 늘 false) 옛 상수로 바꿀 수 없다 —
+     * 조용히 현재 상수를 돌려주면 옛 플러그인이 틀린 값을 믿으니 알린다.
+     */
+    @Override
+    public Material toLegacy(Material material) {
+        if (material == null) return null;
+        throw new UnsupportedFeature("UnsafeValues#toLegacy", "Furnace has no LEGACY_ Material constants");
+    }
+
+    /** Paper CraftLegacy.fromLegacy(Material): 옛 상수가 아니면 그대로(Furnace 의 Material 은 모두 지금 상수). */
+    @Override
+    public Material fromLegacy(Material material) { return material; }
+
+    /** Paper CraftLegacy.fromLegacy(MaterialData): 아이템 형이 옛 상수가 아니면 그 형 그대로. */
+    @Override
+    public Material fromLegacy(org.bukkit.material.MaterialData material) { return fromLegacy(material, false); }
+
+    @Override
+    public Material fromLegacy(org.bukkit.material.MaterialData material, boolean itemPriority) { return material.getItemType(); }
+
+    /** Paper: CraftBlockData.fromData(CraftMagicNumbers.getBlock(material, data)) — 옛 데이터 값은 지원하지 않아 0 이 아니면 한 번 알리고 기본 상태. */
+    @Override
+    public org.bukkit.block.data.BlockData fromLegacy(Material material, byte data) {
+        if (data != 0) org.domi.furnace.compat.nms.NmsCaller.warnOnce("legacy-block-data", "compat.legacy-block-data");
+        return org.domi.furnace.compat.paper.CompatBlockData.create(material);
+    }
+
+    @Override
+    public Material getMaterial(String material, int version) {
+        com.google.common.base.Preconditions.checkArgument(material != null, "material == null");
+        com.google.common.base.Preconditions.checkArgument(version <= getDataVersion(), "Newer version! Server downgrades are not supported!");
+        if (version == getDataVersion()) return Material.getMaterial(material);
+        var fixer = org.domi.furnace.api.Furnace.server().dataFixer();
+        String name = material.toLowerCase(java.util.Locale.ROOT);
+        String fixed = fixer.fixItemName("minecraft:" + name, version);
+        if (fixed.equals("minecraft:" + name)) fixed = fixer.fixBlockName("minecraft:" + name, version);
+        return Material.matchMaterial(fixed);
+    }
+
+    private int dataVersionOfTag(net.minecraft.nbt.CompoundTag tag) {
+        int version = tag.getInt("DataVersion");
+        com.google.common.base.Preconditions.checkArgument(version <= getDataVersion(), "Newer version! Server downgrades are not supported!");
+        return version;
+    }
+
+    private byte[] serializeNbtToBytes(net.minecraft.nbt.CompoundTag tag) {
+        tag.putInt("DataVersion", getDataVersion());
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try {
+            net.minecraft.nbt.NbtIo.writeCompressed(tag, out);
+        } catch (java.io.IOException e) {
+            throw new RuntimeException(e);
+        }
+        return out.toByteArray();
+    }
+
+    private net.minecraft.nbt.CompoundTag deserializeNbtFromBytes(byte[] data) {
+        try {
+            return net.minecraft.nbt.NbtIo.readCompressed(new java.io.ByteArrayInputStream(data), net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+        } catch (java.io.IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @Override
+    public byte[] serializeItem(org.bukkit.inventory.ItemStack item) {
+        com.google.common.base.Preconditions.checkNotNull(item, "null cannot be serialized");
+        com.google.common.base.Preconditions.checkArgument(item.getType() != Material.AIR, "air cannot be serialized");
+        var api = org.domi.furnace.compat.paper.CompatItems.toFurnace(item);
+        return serializeNbtToBytes(net.minecraft.nbt.CompoundTag.fromFurnace(org.domi.furnace.compat.nms.NmsChunks.bridge().itemToNbt(api)));
+    }
+
+    @Override
+    public org.bukkit.inventory.ItemStack deserializeItem(byte[] data) {
+        com.google.common.base.Preconditions.checkNotNull(data, "null cannot be deserialized");
+        com.google.common.base.Preconditions.checkArgument(data.length > 0, "cannot deserialize nothing");
+        net.minecraft.nbt.CompoundTag tag = deserializeNbtFromBytes(data);
+        int version = dataVersionOfTag(tag);
+        var nbt = tag.furnace();
+        if (version < getDataVersion()) nbt = org.domi.furnace.api.Furnace.server().dataFixer().fixItemStack(nbt, version);
+        var stack = org.domi.furnace.compat.nms.NmsChunks.bridge().itemFromNbt(nbt);
+        if (stack == null) throw new IllegalArgumentException("Could not parse the item");
+        return org.domi.furnace.compat.paper.CompatItems.copyOf(stack);
+    }
+
+    @Override
+    public byte[] serializeEntity(org.bukkit.entity.Entity entity) {
+        com.google.common.base.Preconditions.checkNotNull(entity, "null cannot be serialized");
+        com.google.common.base.Preconditions.checkArgument(entity instanceof org.bukkit.craftbukkit.entity.CraftEntity, "only CraftEntities can be serialized");
+        net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();
+        // Paper Entity#serializeEntity: 승객을 잠시 떼고 save — 승객은 저장하지 않는다.
+        ((org.bukkit.craftbukkit.entity.CraftEntity) entity).getHandle().save(tag);
+        tag.remove("Passengers");
+        return serializeNbtToBytes(tag);
+    }
+
+    @Override
+    public org.bukkit.entity.Entity deserializeEntity(byte[] data, org.bukkit.World world, boolean preserveUUID) {
+        com.google.common.base.Preconditions.checkNotNull(data, "null cannot be deserialized");
+        com.google.common.base.Preconditions.checkArgument(data.length > 0, "cannot deserialize nothing");
+        net.minecraft.nbt.CompoundTag tag = deserializeNbtFromBytes(data);
+        int version = dataVersionOfTag(tag);
+        if (version < getDataVersion()) tag = net.minecraft.nbt.CompoundTag.fromFurnace(org.domi.furnace.api.Furnace.server().dataFixer().fixEntity(tag.furnace(), version));
+        if (!preserveUUID) tag.remove("UUID");
+        return net.minecraft.world.entity.EntityType.create(tag, ((org.bukkit.craftbukkit.CraftWorld) world).getHandle())
+                .orElseThrow(() -> new IllegalArgumentException("An ID was not found for the data. Did you downgrade?")).getBukkitEntity();
     }
 
     @Override
@@ -76,9 +212,114 @@ public final class CraftMagicNumbers implements UnsafeValues {
     @Override
     public String getMainLevelName() {
         for (var w : f().worlds()) if ("minecraft:overworld".equals(w.dimension())) return w.name();
-        throw new IllegalStateException("오버월드가 아직 없다");
+        throw new IllegalStateException("the overworld does not exist yet");
     }
 
     @Override
     public int nextEntityId() { return f().packets().nextEntityId(); }
+
+    /**
+     * Paper 1.21.1 의 매핑 지문(Spigot 이름 매핑 판) — 플러그인이 "같은 판의 서버인가"를 이 문자열로 확인한다(SkinsRestorer 등, 리플렉션).
+     * 값은 Paper 1.21.1 서버 바이트코드의 상수 그대로(T-264 덫 계측 11-23 에서 잡힘).
+     */
+    public String getMappingsVersion() { return "7092ff1ff9352ad7e2260dc150e6a3ec"; }
+
+    /**
+     * Paper: 더 받는 것이 있는 통계는 "minecraft.custom:minecraft.&lt;Bukkit 키&gt;"(Paper 그대로 — 바닐라 기준 이름이 아니다), 없는 통계는 바닐라 사용자 통계 이름
+     * (CraftStatistic 대응표: Stat.getName = "minecraft.custom:minecraft.&lt;바닐라 이름&gt;").
+     */
+    @Override
+    public String getStatisticCriteriaKey(org.bukkit.Statistic statistic) {
+        if (statistic.getType() != org.bukkit.Statistic.Type.UNTYPED) return "minecraft.custom:minecraft." + statistic.getKey().getKey();
+        return "minecraft.custom:minecraft." + org.domi.furnace.compat.paper.BukkitStatistics.vanillaCustomStat(statistic);
+    }
+
+    @Override
+    public org.bukkit.NamespacedKey getBiomeKey(org.bukkit.RegionAccessor accessor, int x, int y, int z) {
+        return org.domi.furnace.compat.paper.CompatBiomes.get(accessor, x, y, z);
+    }
+
+    @Override
+    public void setBiomeKey(org.bukkit.RegionAccessor accessor, int x, int y, int z, org.bukkit.NamespacedKey biomeKey) {
+        org.domi.furnace.compat.paper.CompatBiomes.set(accessor, x, y, z, biomeKey);
+    }
+
+    // ---- 번역 키·빈 스택·수리 재료(Paper CraftMagicNumbers 그대로)
+
+    @Override
+    public String getTranslationKey(org.bukkit.inventory.ItemStack itemStack) {
+        return org.domi.furnace.compat.paper.ItemTranslationKeys.of(itemStack.asFurnace());
+    }
+
+    @Override
+    public String getTranslationKey(org.bukkit.entity.EntityType type) {
+        com.google.common.base.Preconditions.checkArgument(type.getName() != null, "Invalid name of EntityType %s for translation key", type);
+        return "entity.minecraft." + type.getName();
+    }
+
+    @Override
+    public String getTranslationKey(org.bukkit.attribute.Attribute attribute) { return attribute.getTranslationKey(); }
+
+    @Override
+    public String getItemTranslationKey(Material material) { return material.getItemTranslationKey(); }
+
+    @Override
+    public String getBlockTranslationKey(Material material) { return material.getBlockTranslationKey(); }
+
+    @Override
+    public org.bukkit.inventory.ItemStack createEmptyStack() { return org.domi.furnace.compat.paper.CompatItems.plain(Material.AIR, 0); }
+
+    @Override
+    public boolean isValidRepairItemStack(org.bukkit.inventory.ItemStack itemToBeRepaired, org.bukkit.inventory.ItemStack repairMaterial) {
+        if (!itemToBeRepaired.getType().isItem() || !repairMaterial.getType().isItem()) return false;
+        return f().gameRegistries().isValidRepairItem(itemToBeRepaired.getType().getKey().toString(), repairMaterial.getType().getKey().toString());
+    }
+
+    @Override
+    public net.kyori.adventure.text.serializer.gson.GsonComponentSerializer gsonComponentSerializer() {
+        return net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson();
+    }
+
+    @Override
+    public net.kyori.adventure.text.serializer.gson.GsonComponentSerializer colorDownsamplingGsonComponentSerializer() {
+        return net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.colorDownsamplingGson();
+    }
+
+    @Override
+    public net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer legacyComponentSerializer() {
+        return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection();
+    }
+
+    @Override
+    public net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer plainTextSerializer() {
+        return net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+    }
+
+    @Override
+    public net.kyori.adventure.text.flattener.ComponentFlattener componentFlattener() { return io.papermc.paper.adventure.PaperAdventure.FLATTENER; }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public net.kyori.adventure.text.serializer.plain.PlainComponentSerializer plainComponentSerializer() { return io.papermc.paper.adventure.PaperAdventure.PLAIN; }
+
+    @Override
+    public String getTimingsServerName() { return "Unknown Server"; }
+
+    @Override
+    public void reportTimings() {}
+
+    @Override
+    public String get(Class<?> aClass, String value) { return value; }
+
+    @Override
+    public <T extends org.bukkit.Keyed> T get(org.bukkit.Registry<T> registry, org.bukkit.NamespacedKey namespacedKey) { return registry.get(namespacedKey); }
+
+    @Override
+    public byte[] processClass(PluginDescriptionFile pdf, String path, byte[] clazz) { return clazz; }
+
+    @Override
+    public io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<org.bukkit.plugin.Plugin> createPluginLifecycleEventManager(
+            org.bukkit.plugin.java.JavaPlugin plugin, java.util.function.BooleanSupplier registrationCheck) {
+        return new org.domi.furnace.compat.lifecycle.PluginLifecycleManager<>(plugin, registrationCheck);
+    }
 }

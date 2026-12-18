@@ -9,8 +9,9 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Ocelot")
 public class Ocelot extends Animal {
-    public static final int DATA_TRUSTING = 17;
+    public static final int DATA_TRUSTING = EntityDataIds.Ocelot_DATA_TRUSTING;
     private AvoidEntityGoal ocelotAvoidPlayersGoal;
     private TemptGoal temptGoal;
 
@@ -19,9 +20,9 @@ public class Ocelot extends Animal {
         reassessTrustingGoals();
     }
 
-    boolean isTrusting() { return (Boolean) entityData.get(DATA_TRUSTING); }
+    public boolean isTrusting() { return (Boolean) entityData.get(DATA_TRUSTING); }
 
-    private void setTrusting(boolean v) {
+    public void setTrusting(boolean v) {
         entityData.set(DATA_TRUSTING, v);
         reassessTrustingGoals();
     }
@@ -79,7 +80,7 @@ public class Ocelot extends Animal {
     }
 
     @Override
-    public boolean removeWhenFarAway(double distSqr) { return !isTrusting() && tickCount > 2400; }
+    public boolean removeWhenFarAway(double distSqr) { return !isTrusting() && tickCount > 2400 && !hasCustomName() && !isLeashed(); }
 
     @Override
     protected void createAttributes(AttributeMap map) {

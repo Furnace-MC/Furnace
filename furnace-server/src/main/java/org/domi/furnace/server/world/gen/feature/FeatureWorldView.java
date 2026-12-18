@@ -134,12 +134,24 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         } else if (!inCenterChunk(worldX, worldZ)) {
             return false;
         }
+        if (sink != null) {   // 통로 모드: 그 레벨이 받아들였는가가 setBlock 의 답(바닐라 WorldGenLevel.setBlock 의 반환값)
+            int count = debugSetBlockCalls;
+            setBlock(worldX, worldY, worldZ, stateId);
+            return debugSetBlockCalls != count;
+        }
         setBlock(worldX, worldY, worldZ, stateId);
         return true;
     }
 
-    /** 생성 중 블록 엔티티 NBT(상자 loot table 등)를 해당 칸의 청크에 남긴다. */
+    /**
+     * 생성 중 블록 엔티티 NBT(상자 loot table 등)를 해당 칸의 청크에 남긴다. 통로 모드는 바닐라·Paper 의 "그 칸 getBlockEntity 가 있으면 내용을 넣는다" 자리라
+     * 그 레벨에 블록 엔티티가 있으면 {@link UnsupportedOperationException}, 없으면 아무것도 하지 않는다({@link #requireNoBlockEntity}).
+     */
     public void putGeneratedBlockEntity(int worldX, int worldY, int worldZ, org.domi.furnace.server.net.io.nbt.NbtCompound nbt) {
+        if (sink != null) {
+            requireNoBlockEntity(worldX, worldY, worldZ);
+            return;
+        }
         ChunkColumn target;
         int lx, lz;
         if (gridCols != null) {
@@ -158,8 +170,12 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         target.putGeneratedBlockEntity(lx, worldY, lz, nbt);
     }
 
-    /** 엔티티 스폰 요청(구조물 마커 등) — 위치가 속한 청크에 NBT 로 남긴다. 월드 좌표 정확 위치. */
+    /** 엔티티 스폰 요청(구조물 마커 등) — 위치가 속한 청크에 NBT 로 남긴다. 월드 좌표 정확 위치. 몹(finalizeSpawn)은 {@link #addStructureMob}. */
     public org.domi.furnace.server.net.io.nbt.NbtCompound addEntity(String id, double x, double y, double z, float yaw, float pitch) {
+        if (pluginPlacement) {
+            pluginEntity(id, x, y, z);
+            if (sink != null) return new org.domi.furnace.server.net.io.nbt.NbtCompound();   // 통로가 받았다 — 사본에 남기지 않는다
+        }
         int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
         ChunkColumn target;
         if (gridCols != null) {
@@ -181,6 +197,45 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         nbt.put("Rotation", rot);
         target.addGeneratedEntity(nbt);
         return nbt;
+    }
+
+    // ------------------------------------------------------------------ 구조물 몹(T-221)
+
+    /** 몹을 만들고 마무리할 world(배치 길마다 — 월드젠 장식·실제 레벨·플러그인 레벨). */
+    private org.domi.furnace.server.world.gen.structure.StructureMobs.Env mobEnv;
+
+    public void setMobEnv(org.domi.furnace.server.world.gen.structure.StructureMobs.Env env) { this.mobEnv = env; }
+
+    public org.domi.furnace.server.world.gen.structure.StructureMobs.Env mobEnv() { return mobEnv; }
+
+    private org.domi.furnace.server.world.gen.structure.StructureMobs.Env requireMobEnv() {
+        if (mobEnv == null) throw new IllegalStateException("structure mobs need a placement world (setMobEnv) - this placement path does not set one");
+        return mobEnv;
+    }
+
+    /**
+     * 조각이 코드로 만드는 몹(바닐라 EntityType.create(world.getLevel()) → before → moveTo(x, y, z, 0, 0) → finalizeSpawn(STRUCTURE) →
+     * addFreshEntityWithPassengers). reason 은 플러그인 스폰 이유(CraftBukkit 이름).
+     */
+    public void addStructureMob(String id, double x, double y, double z, java.util.function.Consumer<org.domi.furnace.server.entity.Mob> before, String reason) {
+        org.domi.furnace.server.world.gen.structure.StructureMobs.spawn(requireMobEnv(), id, x, y, z, before, reason);
+    }
+
+    /** 여러 몹을 모두 만든 뒤 하나씩 마무리(저택 표시). after 는 몹마다 더한 뒤. */
+    public void addStructureMobs(java.util.List<String> ids, double x, double y, double z,
+                                 java.util.function.Consumer<org.domi.furnace.server.entity.Mob> before, String reason, Runnable after) {
+        org.domi.furnace.server.world.gen.structure.StructureMobs.spawnGroup(requireMobEnv(), ids, x, y, z, before, reason, after);
+    }
+
+    /**
+     * 템플릿 몹(바닐라 placeEntities, finalizeEntities): NBT 로 만들어 moveTo → finalizeSpawn(STRUCTURE) → addFreshEntityWithPassengers.
+     * 서버가 만들 수 없는 종류면 거짓(월드젠·/place 는 NBT 를 그대로 남긴다; 플러그인 레벨 통로는 같은 결과를 낼 수 없어 오류).
+     */
+    public boolean addTemplateMob(org.domi.furnace.server.net.io.nbt.NbtCompound nbt, double x, double y, double z, float yRot, float xRot) {
+        var env = requireMobEnv();
+        if (org.domi.furnace.server.world.gen.structure.StructureMobs.spawnTemplate(env, nbt, x, y, z, yRot, xRot, true) != null) return true;
+        if (sink != null) throw new UnsupportedOperationException("template mob " + nbt.tags().get("id") + " is not an entity the server can make");
+        return false;
     }
 
     /** 완성된 엔티티 NBT(Pos 포함)를 그 위치의 청크에 남긴다(구조물 템플릿 엔티티). */
@@ -295,7 +350,7 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
             int nx = Math.floorDiv(worldX, 16);
             int nz = Math.floorDiv(worldZ, 16);
             if (!inReadRange(nx, nz)) return minY - 1;
-            ChunkColumn neighbor = cell(nx, nz);
+            ChunkColumn neighbor = heightCell(nx, nz);
             if (neighbor == null) return minY - 1;
             return neighbor.motionBlockingBlockY(worldX - nx * 16, worldZ - nz * 16);
         }
@@ -308,8 +363,9 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         if (gridCols != null) {
             int nx = Math.floorDiv(worldX, 16);
             int nz = Math.floorDiv(worldZ, 16);
-            if (!inReadRange(nx, nz) || cell(nx, nz) == null) return minY - 1;
-            return cell(nx, nz).motionBlockingNoLeavesBlockY(worldX - nx * 16, worldZ - nz * 16);
+            ChunkColumn neighbor = inReadRange(nx, nz) ? heightCell(nx, nz) : null;
+            if (neighbor == null) return minY - 1;
+            return neighbor.motionBlockingNoLeavesBlockY(worldX - nx * 16, worldZ - nz * 16);
         }
         if (!inCenterChunk(worldX, worldZ)) return minY - 1;
         return col.motionBlockingNoLeavesBlockY(worldX - cx * 16, worldZ - cz * 16);
@@ -483,6 +539,8 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         if (!inWriteRange(nx, nz) || !inWorldY(worldY)) return;
         ChunkColumn neighbor = cell(nx, nz);
         if (neighbor == null) return;
+        // 통로 모드(T-211): 그 레벨이 거절하면(Paper 나무 기록의 부술 수 없는 블록 등) 사본에도 쓰지 않는다 — 다음 읽기가 거절을 그대로 본다
+        if (sink != null && !sinkSetBlock(worldX, worldY, worldZ, stateId)) return;
         debugSetBlockCalls++;
         neighbor.setBlock(worldX - nx * 16, worldY, worldZ - nz * 16, stateId);
         if (writeLog != null) writeLog.add(new long[]{worldX, worldY, worldZ, liveWriteFlags});
@@ -492,7 +550,7 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         int nx = Math.floorDiv(worldX, 16);
         int nz = Math.floorDiv(worldZ, 16);
         if (!inReadRange(nx, nz)) return minY - 1;
-        ChunkColumn neighbor = cell(nx, nz);
+        ChunkColumn neighbor = heightCell(nx, nz);
         if (neighbor == null) return minY - 1;
         return neighbor.surfaceBlockY(worldX - nx * 16, worldZ - nz * 16);
     }
@@ -501,7 +559,7 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         int nx = Math.floorDiv(worldX, 16);
         int nz = Math.floorDiv(worldZ, 16);
         if (!inReadRange(nx, nz)) return minY - 1;
-        ChunkColumn neighbor = cell(nx, nz);
+        ChunkColumn neighbor = heightCell(nx, nz);
         if (neighbor == null) return minY - 1;
         return neighbor.worldSurfaceWgBlockY(worldX - nx * 16, worldZ - nz * 16);
     }
@@ -510,7 +568,7 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         int nx = Math.floorDiv(worldX, 16);
         int nz = Math.floorDiv(worldZ, 16);
         if (!inReadRange(nx, nz)) return minY - 1;
-        ChunkColumn neighbor = cell(nx, nz);
+        ChunkColumn neighbor = heightCell(nx, nz);
         if (neighbor == null) return minY - 1;
         return neighbor.oceanFloorBlockY(worldX - nx * 16, worldZ - nz * 16);
     }
@@ -519,7 +577,7 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         int nx = Math.floorDiv(worldX, 16);
         int nz = Math.floorDiv(worldZ, 16);
         if (!inReadRange(nx, nz)) return minY;
-        ChunkColumn neighbor = cell(nx, nz);
+        ChunkColumn neighbor = heightCell(nx, nz);
         if (neighbor == null) return minY;
         return neighbor.wgOceanFloorHeight(worldX - nx * 16, worldZ - nz * 16);
     }
@@ -591,6 +649,222 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         v.writeLog = writeLog;
         v.edgeLog = edgeLog;
         return v;
+    }
+
+    // ------------------------------------------------------------------ 통로 모드(T-211)
+
+    /**
+     * 플러그인 레벨을 통한 배치(Paper {@code ConfiguredFeature#place(WorldGenLevel, …)}): 쓰기마다 그 레벨에 먼저 넘기고, 블록 엔티티는 그 레벨이 돌려주는
+     * 것을 본다. 블록 상태 읽기는 사본(월드 + 받아들인 쓰기), 하이트맵은 실제 청크(Paper 의 populator 는 하이트맵을 감싼 레벨에서 읽고 나무 기록은
+     * 하이트맵을 바꾸지 않는다).
+     */
+    public interface WriteSink {
+        /** 그 레벨의 setBlock(pos, state, flags). 거짓이면 쓰지 않은 것이다. */
+        boolean setBlock(int x, int y, int z, int state, int flags);
+
+        /** 그 레벨의 getBlockEntity(pos) 종류 id(예: minecraft:chest), 없으면 null. */
+        String blockEntityType(int x, int y, int z);
+
+        /** 그 레벨의 setBlock(pos, state, flags, maxUpdateDepth) — 인자 4개 판(구조물 조각). */
+        default boolean setBlock(int x, int y, int z, int state, int flags, int maxUpdateDepth) {
+            throw new UnsupportedOperationException("setBlock(pos, state, flags, maxUpdateDepth)");
+        }
+
+        /** 그 레벨의 getSeed()(throughGetLevel 이면 getLevel().getSeed()). */
+        default long levelSeed(boolean throughGetLevel) { throw new UnsupportedOperationException("getSeed"); }
+
+        /** 엔티티를 만들 때의 그 레벨 getLevel() — 던지면 그대로. */
+        default void entityLevel() { throw new UnsupportedOperationException("getLevel"); }
+
+        /** 그 레벨의 addFreshEntity(종류 id 의 새 엔티티). */
+        default void addEntity(String id, double x, double y, double z) { throw new UnsupportedOperationException("addFreshEntity"); }
+
+        /** 그 레벨의 blockUpdated(pos, block). */
+        default void blockUpdated(int x, int y, int z, int state) { throw new UnsupportedOperationException("blockUpdated"); }
+
+        /** 그 레벨의 getCurrentDifficultyAt(pos): {난이도 번호, 실효 난이도}(구조물 몹 — T-221). */
+        default float[] currentDifficultyAt(int x, int y, int z) { throw new UnsupportedOperationException("getCurrentDifficultyAt"); }
+
+        /** 그 레벨의 getMoonBrightness(). */
+        default float moonBrightness() { throw new UnsupportedOperationException("getMoonBrightness"); }
+
+        /** 그 레벨의 getBiome(pos) 바이옴 id. */
+        default String biomeAt(int x, int y, int z) { throw new UnsupportedOperationException("getBiome"); }
+
+        /** 그 레벨의 getEntitiesOfClass(Chicken.class, box, 아무도 안 탄 것)이 무엇이라도 돌려주는가. */
+        default boolean chickensToRide(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+            throw new UnsupportedOperationException("getEntitiesOfClass");
+        }
+    }
+
+    /** 가장자리 모양 갱신(StructureTemplate.updateShapeAtEdge 의 한 면)을 그 자리에서 실제 블록 동작으로 하는 쪽(통로 모드). */
+    public interface EdgeUpdater {
+        /** 나무 feature: updateShapeAtEdge(level, 3, …) — 쓰기 flag 2. */
+        default void update(int x, int y, int z, int dx, int dy, int dz) { update(x, y, z, dx, dy, dz, 2); }
+
+        /** 한 면, 쓰기는 writeFlags. */
+        void update(int x, int y, int z, int dx, int dy, int dz, int writeFlags);
+
+        /** 바닐라 Block.updateFromNeighbourShapes(state, level, pos) — 실제 블록 동작으로. */
+        int neighbourShapes(int state, int x, int y, int z);
+    }
+
+    private WriteSink sink;
+    /** 통로 모드의 실제 청크(사본 전) — 하이트맵을 여기서 읽는다. lazyFill 이 사본과 함께 채운다. */
+    private ChunkColumn[] originCols;
+    private EdgeUpdater edgeUpdater;
+
+    /** 통로 모드로 바꾼다(lazyLiveGrid 직후, 배치 전). */
+    public void useSink(WriteSink sink, ChunkColumn[] originCols, EdgeUpdater edgeUpdater) {
+        this.sink = java.util.Objects.requireNonNull(sink, "sink");
+        this.originCols = java.util.Objects.requireNonNull(originCols, "originCols");
+        this.edgeUpdater = edgeUpdater;
+    }
+
+    public EdgeUpdater edgeUpdater() { return edgeUpdater; }
+
+    /**
+     * 통로 모드인가(플러그인 레벨을 통한 배치). 통로 모드 분기는 이 클래스와 템플릿 배치 엔진({@code TemplatePlacer}·{@code ShapeUpdater})에만 둔다 —
+     * 그 밖의 월드젠 코드는 아래 뜻 이름 메서드를 부른다({@code AdapterBoundaryStaticTest.sinkModeStaysInPlacementEngine}).
+     */
+    public boolean sinkMode() { return sink != null; }
+
+    /**
+     * 바닐라·Paper 가 {@code level.getBlockEntity(pos)} 를 보고 내용(전리품 표·시드)을 넣는 자리: 통로 모드면 그 레벨의 블록 엔티티를 따르고(없거나 다른 종류면
+     * 건너뛴다, 있으면 바꿀 수 없어 {@link UnsupportedOperationException} — {@link #blockEntityPresent}) 참을 돌려준다 — 부른 쪽은 사본에 쓰지 않는다.
+     * 통로가 아니면 거짓(부른 쪽이 사본에 블록 엔티티를 쓴다).
+     */
+    public boolean pluginLevelOwnsBlockEntity(int worldX, int worldY, int worldZ, java.util.Set<String> types) {
+        if (sink == null) return false;
+        blockEntityPresent(worldX, worldY, worldZ, types);
+        return true;
+    }
+
+    /** 통로 모드면 이제부터 쓰기 flag 를 flags 로 하고 옛 값을 돌려준다(통로가 아니면 바꾸지 않는다). 끝나면 {@link #setLiveWriteFlags}(돌려받은 값). */
+    public int pluginLevelWriteFlags(int flags) {
+        int saved = liveWriteFlags;
+        if (sink != null) liveWriteFlags = flags;
+        return saved;
+    }
+
+    /** 바닐라가 레벨의 setBlock 을 거치지 않고 섹션에 바로 쓰는 feature(what) 자리: 통로 모드면 흉내 내지 않고 {@link UnsupportedOperationException}. */
+    public void requireDirectSectionWrites(String what) {
+        if (sink != null) throw new UnsupportedOperationException(what);
+    }
+
+    // ------------------------------------------------------------------ 구조물 통로(T-211 2단계)
+
+    /**
+     * 통로 쓰기의 인자 수: 음수면 레벨의 {@code setBlock(pos, state, flags)}(3개), 아니면 {@code setBlock(pos, state, flags, 이 깊이)}(4개).
+     * Paper 구조물 조각은 레벨을 {@code TransformerGeneratorAccess} 로 감싸 모든 쓰기가 4개(512)로 가고, 템플릿 본문·afterPlace 는 감싸지 않은 레벨에 3개로 간다.
+     */
+    private int sinkDepth = -1;
+
+    /** 통로 모드에서 이 쓰기만 flags 로(바닐라가 그 자리에서 다른 flag 를 주는 쓰기 — 직소 final_state·이글루 표시 3). 통로가 아니면 보통 setBlock. */
+    public void setBlock(int worldX, int worldY, int worldZ, int stateId, int flags) {
+        int saved = liveWriteFlags;
+        if (sink != null) liveWriteFlags = flags;
+        try {
+            setBlock(worldX, worldY, worldZ, stateId);
+        } finally {
+            liveWriteFlags = saved;
+        }
+    }
+
+    /** 바꾸고 옛 값을 돌려준다. */
+    public int setSinkDepth(int depth) {
+        int old = sinkDepth;
+        sinkDepth = depth;
+        return old;
+    }
+
+    private boolean sinkSetBlock(int x, int y, int z, int state) {
+        return sinkDepth < 0 ? sink.setBlock(x, y, z, state, liveWriteFlags) : sink.setBlock(x, y, z, state, liveWriteFlags, sinkDepth);
+    }
+
+    /** 플러그인이 부른 배치(통로 또는 서버 레벨에 바로)인가 — 몹 finalizeSpawn 자리를 정직하게 막는다. */
+    private boolean pluginPlacement;
+
+    public void setPluginPlacement(boolean on) { pluginPlacement = on; }
+
+    public boolean pluginPlacement() { return pluginPlacement; }
+
+    /** 그 칸의 블록 엔티티 내용을 바꿔야 하는 자리(통로 모드): 그 레벨에 블록 엔티티가 있으면 {@link UnsupportedOperationException}. 통로가 없으면 아무것도 안 한다. */
+    public void requireNoBlockEntity(int worldX, int worldY, int worldZ) {
+        if (sink == null) return;
+        String type = sink.blockEntityType(worldX, worldY, worldZ);
+        if (type != null) {
+            throw new UnsupportedOperationException("the level has a " + type + " block entity at " + worldX + ", " + worldY + ", " + worldZ
+                    + " that this structure would change - changing a block entity of a plugin level is not supported yet");
+        }
+    }
+
+    /** 통로 모드의 그 칸 블록 엔티티 종류(없으면 null). 통로가 없으면 null. */
+    public String sinkBlockEntityType(int worldX, int worldY, int worldZ) {
+        return sink == null ? null : sink.blockEntityType(worldX, worldY, worldZ);
+    }
+
+    /** 다음 엔티티 자리의 getLevel() 을 미리 부른다(바닐라가 엔티티를 만든 뒤 난수를 뽑는 자리 — 폐광 상자 광산수레). */
+    public void prepareEntity() {
+        if (!pluginPlacement || sink == null) return;
+        sink.entityLevel();
+        entityLevelAsked = true;
+    }
+
+    private boolean entityLevelAsked;
+
+    /** 플러그인 배치의 몹이 아닌 엔티티 자리(바닐라 차례): getLevel → addFreshEntity. */
+    private void pluginEntity(String id, double x, double y, double z) {
+        if (sink != null && !entityLevelAsked) sink.entityLevel();
+        entityLevelAsked = false;
+        if (sink != null) sink.addEntity(id, x, y, z);
+    }
+
+    /** 몹이 아닌 템플릿 엔티티(바닐라 placeEntities): 플러그인 배치면 {@link #pluginEntity} 를 거치고, 통로 모드면 참(사본에 남기지 않는다). */
+    public boolean pluginTemplateEntity(String id, double x, double y, double z) {
+        if (!pluginPlacement) return false;
+        pluginEntity(id, x, y, z);
+        return sink != null;
+    }
+
+    /**
+     * 바닐라 {@code world.getSeed()}(throughGetLevel 이면 {@code world.getLevel().getSeed()}) 자리: 통로가 있으면 그 레벨에 묻고, 월드 시드와 다르면
+     * {@link UnsupportedOperationException}(서버 구조물 코드는 월드 시드로 짜여 있다). 월드 시드를 돌려준다.
+     */
+    public long levelSeed(boolean throughGetLevel, long worldSeed) {
+        if (sink == null) return worldSeed;
+        long s = sink.levelSeed(throughGetLevel);
+        if (s != worldSeed) throw new UnsupportedOperationException("the plugin level has seed " + s + ", not the world seed");
+        return worldSeed;
+    }
+
+    /** 바닐라 {@code world.blockUpdated(pos, block)}(템플릿 모양 갱신 뒤) — 통로 모드면 그 레벨에 넘긴다. */
+    public void blockUpdated(int worldX, int worldY, int worldZ) {
+        if (sink != null) sink.blockUpdated(worldX, worldY, worldZ, getBlock(worldX, worldY, worldZ));
+    }
+
+    /** 지금 쓰기에 실리는 flag(통로·라이브 반영). */
+    public int liveWriteFlags() { return liveWriteFlags; }
+
+    /**
+     * 바닐라 {@code level.getBlockEntity(pos) instanceof …}(벌집 장식·보너스 상자·던전) 자리: 그 칸에 types 중 한 종류의 블록 엔티티가 있는가.
+     * 통로가 없으면 늘 참이다(월드젠·{@code /place}·묘목은 블록을 놓을 때 블록 엔티티가 생긴다). 통로 모드는 그 레벨이 돌려주는 것을 본다 — 없거나 다른
+     * 종류면 거짓(바닐라처럼 그 단계를 건너뛰고 난수도 쓰지 않는다). 있으면 그 블록 엔티티의 내용을 바꿔야 하는데 플러그인 레벨의 블록 엔티티를 고치는
+     * 길이 아직 없어 {@link UnsupportedOperationException}.
+     */
+    public boolean blockEntityPresent(int worldX, int worldY, int worldZ, java.util.Set<String> types) {
+        if (sink == null) return true;
+        String type = sink.blockEntityType(worldX, worldY, worldZ);
+        if (type == null || !types.contains(type)) return false;
+        throw new UnsupportedOperationException("the level already has a " + type + " block entity at " + worldX + ", " + worldY + ", " + worldZ
+                + " that this feature would change - changing a block entity of a plugin level is not supported yet");
+    }
+
+    /** 하이트맵을 읽을 청크: 통로 모드는 실제 청크, 아니면 사본. */
+    private ChunkColumn heightCell(int chunkX, int chunkZ) {
+        ChunkColumn c = cell(chunkX, chunkZ);
+        if (originCols == null || c == null) return c;
+        return originCols[gridIndex(chunkX, chunkZ)];
     }
 
     /** /place 라이브 격자: 범위 밖·로드 안 된 청크를 읽거나 쓴 횟수(0 이 아니면 결과를 믿을 수 없다). */

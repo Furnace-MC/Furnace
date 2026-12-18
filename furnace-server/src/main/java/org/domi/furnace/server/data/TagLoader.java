@@ -23,7 +23,9 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort({"net.minecraft.tags.TagLoader", "net.minecraft.tags.TagEntry", "net.minecraft.tags.TagFile"})
 public final class TagLoader {
 
     private static final Logger log = LoggerFactory.getLogger("Furnace");
@@ -54,6 +56,79 @@ public final class TagLoader {
         Map<String, int[]> out = new LinkedHashMap<>();
         for (var e : new TreeMap<>(built).entrySet()) out.put(e.getKey().toString(), e.getValue());
         return out;
+    }
+
+    /**
+     * 위와 같고, 형식 어댑터(Paper 의 LifecycleEvents.TAGS)가 이 레지스트리 태그를 고치려 하면 풀기 전(preFlatten)과 푼 뒤(postFlatten)에 끼어들게 한다.
+     * names 는 숫자 id → 원소 이름(숫자 id 순). 어댑터가 던지면 오류를 남기고 고치지 않은 결과를 쓴다.
+     */
+    public static Map<String, int[]> load(ResourceManager rm, String registry, Function<ResourceId, Integer> elementId, List<ResourceId> names,
+                                          org.domi.furnace.api.registry.RegistryEditor editor, boolean initial) {
+        if (editor == null || !wants(editor, registry)) return load(rm, registry, elementId);
+        Map<ResourceId, List<Entry>> raw = read(rm, tagsDir(registry));
+        try {
+            Map<String, List<org.domi.furnace.api.registry.RegistryEditor.TagEntryRef>> api = new LinkedHashMap<>();
+            for (var e : new TreeMap<>(raw).entrySet()) {
+                List<org.domi.furnace.api.registry.RegistryEditor.TagEntryRef> list = new ArrayList<>();
+                for (Entry x : e.getValue()) list.add(new org.domi.furnace.api.registry.RegistryEditor.TagEntryRef(x.id().toString(), x.tag(), x.required(), x.pack()));
+                api.put(e.getKey().toString(), list);
+            }
+            api = editor.preFlatten(registry, initial, api);
+            Map<ResourceId, List<Entry>> edited = new HashMap<>();
+            for (var e : api.entrySet()) {
+                ResourceId tag = ResourceId.tryParse(e.getKey());
+                if (tag == null) continue;
+                List<Entry> list = new ArrayList<>();
+                for (var x : e.getValue()) {
+                    ResourceId id = ResourceId.tryParse(x.id());
+                    if (id != null) list.add(new Entry(id, x.tag(), x.required(), x.source()));
+                }
+                edited.put(tag, list);
+            }
+            raw = edited;
+        } catch (RuntimeException ex) {
+            log.error("A tag editor failed before flattening the {} tags; they stay as the data packs defined them", registry, ex);
+        }
+        Map<ResourceId, int[]> built = build(raw, elementId);
+        try {
+            Map<String, List<String>> named = new LinkedHashMap<>();
+            for (var e : new TreeMap<>(built).entrySet()) {
+                List<String> list = new ArrayList<>(e.getValue().length);
+                for (int x : e.getValue()) list.add(names.get(x).toString());
+                named.put(e.getKey().toString(), list);
+            }
+            named = editor.postFlatten(registry, initial, named, s -> {
+                ResourceId id = ResourceId.tryParse(s);
+                return id != null && elementId.apply(id) != null;
+            });
+            Map<ResourceId, int[]> edited = new HashMap<>();
+            for (var e : named.entrySet()) {
+                ResourceId tag = ResourceId.tryParse(e.getKey());
+                if (tag == null) continue;
+                LinkedHashSet<Integer> ids = new LinkedHashSet<>();
+                for (String name : e.getValue()) {
+                    ResourceId id = ResourceId.tryParse(name);
+                    Integer x = id == null ? null : elementId.apply(id);
+                    if (x != null) ids.add(x);
+                }
+                edited.put(tag, ids.stream().mapToInt(Integer::intValue).toArray());
+            }
+            built = edited;
+        } catch (RuntimeException ex) {
+            log.error("A tag editor failed after flattening the {} tags; they stay as they were", registry, ex);
+        }
+        Map<String, int[]> out = new LinkedHashMap<>();
+        for (var e : new TreeMap<>(built).entrySet()) out.put(e.getKey().toString(), e.getValue());
+        return out;
+    }
+
+    private static boolean wants(org.domi.furnace.api.registry.RegistryEditor editor, String registry) {
+        try {
+            return editor.wantsTags(registry);
+        } catch (RuntimeException ex) {
+            log.error("A tag editor failed to answer for {}", registry, ex);
+            return false;
+        }
     }
 
     /**

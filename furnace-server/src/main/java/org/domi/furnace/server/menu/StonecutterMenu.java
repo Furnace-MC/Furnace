@@ -7,7 +7,9 @@ import org.domi.furnace.server.data.ResourceId;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.recipe.RecipeManager;
 import org.domi.furnace.server.recipe.RecipeManager.StonecuttingEntry;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.StonecutterMenu")
 public class StonecutterMenu extends AbstractContainerMenu {
 
     public static final int INPUT_SLOT = 0, RESULT_SLOT = 1, INV_SLOT_START = 2, INV_SLOT_END = 29, USE_ROW_SLOT_START = 29, USE_ROW_SLOT_END = 38;
@@ -69,6 +71,7 @@ public class StonecutterMenu extends AbstractContainerMenu {
     @Override public int[] containerBlockPos() { return blockPos; }
 
     @Override public boolean stillValid(MenuPlayer player) {
+        if (!checkReachable) return true;   // CraftBukkit: 강제로 연 창은 거리·블록을 보지 않는다
         return access.stillBlock() && player.distanceToSqr(blockPos[0] + 0.5, blockPos[1] + 0.5, blockPos[2] + 0.5) <= 64.0;
     }
 
@@ -156,4 +159,10 @@ public class StonecutterMenu extends AbstractContainerMenu {
         resultContainer.removeNoUpdate(0);   // resultContainer.removeItemNoUpdate(1) — 결과는 돌려주지 않고 버린다
         clearContainer(player, inputContainer);
     }
+
+    /** 바닐라 {@code StonecutterMenu#getNumRecipes}. */
+    public int getNumRecipes() { return recipes.size(); }
+
+    /** 바닐라 {@code StonecutterMenu#hasInputItem}: 입력 칸에 아이템이 있고 레시피 목록이 비지 않았다. */
+    public boolean hasInputItem() { return inputSlot.hasItem() && !recipes.isEmpty(); }
 }
