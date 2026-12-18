@@ -7,12 +7,13 @@ import org.domi.furnace.server.entity.ai.Goal;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.SpellcasterIllager")
 public abstract class SpellcasterIllager extends AbstractIllager {
-    public static final int DATA_SPELL_CASTING_ID = 17;
+    public static final int DATA_SPELL_CASTING_ID = EntityDataIds.SpellcasterIllager_DATA_SPELL_CASTING_ID;
     protected int spellCastingTickCount;
     private IllagerSpell currentSpell = IllagerSpell.NONE;
 
-    protected enum IllagerSpell { NONE, SUMMON_VEX, FANGS, WOLOLO, DISAPPEAR, BLINDNESS }
+    public enum IllagerSpell { NONE, SUMMON_VEX, FANGS, WOLOLO, DISAPPEAR, BLINDNESS }
 
     protected SpellcasterIllager(EntityType type, ChunkLevel level, int id) { super(type, level, id); }
 
@@ -39,6 +40,9 @@ public abstract class SpellcasterIllager extends AbstractIllager {
         if (isCastingSpell()) return IllagerArmPose.SPELLCASTING;
         return isCelebrating() ? IllagerArmPose.CELEBRATING : IllagerArmPose.CROSSED;
     }
+
+    /** 바닐라 getCurrentSpell(서버 쪽: currentSpell 필드). */
+    public IllagerSpell currentSpell() { return currentSpell; }
 
     public boolean isCastingSpell() { return spellCastingTickCount > 0; }
 

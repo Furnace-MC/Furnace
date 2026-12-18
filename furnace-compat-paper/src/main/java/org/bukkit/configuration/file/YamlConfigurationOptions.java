@@ -1,5 +1,8 @@
 package org.bukkit.configuration.file;
 
+import java.util.List;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 public class YamlConfigurationOptions extends FileConfigurationOptions {
 
     private int indent = 2;
@@ -44,7 +47,7 @@ public class YamlConfigurationOptions extends FileConfigurationOptions {
     public int indent() { return indent; }
 
     public YamlConfigurationOptions indent(int value) {
-        if (value < 2 || value > 9) throw new IllegalArgumentException("indent 는 2~9");
+        if (value < 2 || value > 9) throw new IllegalArgumentException("indent must be 2..9");
         this.indent = value;
         return this;
     }
@@ -55,4 +58,21 @@ public class YamlConfigurationOptions extends FileConfigurationOptions {
         this.width = value;
         return this;
     }
+
+    @NotNull
+    @Override
+    public YamlConfigurationOptions setHeader(@Nullable List<String> value) {
+        super.setHeader(value);
+        return this;
+    }
+
+    @NotNull
+    @Override
+    public YamlConfigurationOptions setFooter(@Nullable List<String> value) {
+        super.setFooter(value);
+        return this;
+    }
+
+
+
 }

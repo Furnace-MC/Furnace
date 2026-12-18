@@ -12,9 +12,10 @@ import org.domi.furnace.server.block.entity.BaseCommandBlock;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.vehicle.MinecartCommandBlock")
 public class MinecartCommandBlock extends AbstractMinecart {
 
-    public static final int DATA_ID_COMMAND_NAME = 14, DATA_ID_LAST_OUTPUT = 15;
+    public static final int DATA_ID_COMMAND_NAME = EntityDataIds.MinecartCommandBlock_DATA_ID_COMMAND_NAME, DATA_ID_LAST_OUTPUT = EntityDataIds.MinecartCommandBlock_DATA_ID_LAST_OUTPUT;
     /** 활성화 레일 실행 간격(틱). */
     private static final int ACTIVATION_DELAY = 4;
 
@@ -76,17 +77,20 @@ public class MinecartCommandBlock extends AbstractMinecart {
      * 엔티티를 가진 region 스레드에서만.
      */
     private void syncData() {
-        String cmd = logic.command();
-        if (!cmd.equals(entityData.get(DATA_ID_COMMAND_NAME))) {
-            entityData.set(DATA_ID_COMMAND_NAME, cmd);
-            logic.setCommand(cmd);
-        }
-        Text out = logic.lastOutput();
-        if (!out.equals(entityData.get(DATA_ID_LAST_OUTPUT))) {
-            entityData.set(DATA_ID_LAST_OUTPUT, out);
-            logic.setLastOutput(out);
-        }
+        entityData.set(DATA_ID_COMMAND_NAME, logic.command());
+        entityData.set(DATA_ID_LAST_OUTPUT, logic.lastOutput());
     }
+
+    /** MinecartCommandBlock.onSyncedDataUpdated: 명령 칸 → setCommand(성공 횟수 0), 출력 칸 → setLastOutput(AbstractMinecart 다음). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        super.onSyncedDataUpdated(index);
+        if (index == DATA_ID_LAST_OUTPUT) logic.setLastOutput((Text) entityData.get(DATA_ID_LAST_OUTPUT));
+        else if (index == DATA_ID_COMMAND_NAME) logic.setCommand((String) entityData.get(DATA_ID_COMMAND_NAME));
+    }
+
+    /** 플러그인 API(Paper CraftMinecartCommand#setCommand·lastOutput 의 onUpdated)용: 명령·출력 칸 데이터를 지금 값으로 맞춘다. 소유 스레드에서만. */
+    public void syncCommandData() { syncData(); }
 
     /** set_command_minecart 적용(소유 region 스레드): 명령·출력 기록을 바꾸고 데이터를 동기화. */
     public void applyEdit(String command, boolean trackOutput) {

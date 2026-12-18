@@ -2,6 +2,7 @@
 // 진동은 블록 엔티티(SculkSensorBlockEntity)가 듣는다.
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
@@ -12,6 +13,7 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.block.Prop;
 import org.domi.furnace.server.block.RandomSource;
 
+@VanillaPort("net.minecraft.world.level.block.SculkSensorBlock")
 public class SculkSensorBlock extends BaseEntityBlock {
 
     static final Prop PHASE = B.prop("sculk_sensor_phase"), POWER = B.prop("power");
@@ -106,7 +108,8 @@ public class SculkSensorBlock extends BaseEntityBlock {
         return dir == Dir.UP ? B.behavior(state).getSignal(state, level, pos, dir) : 0;
     }
 
-    public static boolean canActivate(int state) { return "inactive".equals(PHASE.valueName(state)); }
+    /** Paper: 감지기 블록 종류일 때만(타입 검사) 단계가 inactive 인지 본다. */
+    public static boolean canActivate(int state) { return B.behavior(state) instanceof SculkSensorBlock && "inactive".equals(PHASE.valueName(state)); }
 
     /** deactivate: 쿨다운으로, 10틱 뒤 틱. */
     public static void deactivate(BlockLevel level, Pos pos, int state) {
@@ -161,6 +164,9 @@ public class SculkSensorBlock extends BaseEntityBlock {
     @Override
     public void spawnAfterBreak(int state, BlockLevel level, Pos pos, ItemStack tool, boolean dropExperience) {
         super.spawnAfterBreak(state, level, pos, tool, dropExperience);
-        if (dropExperience) tryDropExperience(level, pos, tool, 5, 5);
+        if (dropExperience) popExperienceIfAny(level, pos, expDrop(state, level, pos, tool));
     }
+
+    @Override
+    public int expDrop(int state, BlockLevel level, Pos pos, ItemStack tool) { return experienceSample(level, tool, 5, 5); }
 }

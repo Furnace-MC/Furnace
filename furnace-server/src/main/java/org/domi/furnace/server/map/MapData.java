@@ -14,7 +14,9 @@ import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.io.nbt.NbtList;
 import org.domi.furnace.server.net.protocol.play.MapItemData;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.level.saveddata.maps.MapItemSavedData")
 public final class MapData {
 
     public static final int WIDTH = 128, HEIGHT = 128, MAX_BANNERS_OR_FRAMES = 256;
@@ -66,11 +68,12 @@ public final class MapData {
         boolean holdsMap(Predicate<ItemStack> predicate);
     }
 
-    private final int centerX, centerZ;
-    private final String dimension;
-    private final byte scale;
-    private final boolean trackingPosition, unlimitedTracking, locked;
-    private final byte[] colors = new byte[WIDTH * HEIGHT];
+    // CraftBukkit(Paper) MapView 가 바꾸므로 final 이 아니다(바닐라 MapItemSavedData 의 공개 필드와 같다) — 읽는 쪽은 아무 스레드
+    private volatile int centerX, centerZ;
+    private volatile String dimension;
+    private volatile byte scale;
+    private volatile boolean trackingPosition, unlimitedTracking, locked;
+    private final byte[] colors;
     private final List<Holding> carriedBy = new ArrayList<>();
     private final Map<Viewer, Holding> carriedByPlayers = new java.util.HashMap<>();
     private final Map<String, Banner> bannerMarkers = new java.util.HashMap<>();
@@ -80,6 +83,11 @@ public final class MapData {
     private volatile boolean dirty;
 
     private MapData(int x, int z, byte scale, boolean tracking, boolean unlimited, boolean locked, String dimension) {
+        this(x, z, scale, tracking, unlimited, locked, dimension, new byte[WIDTH * HEIGHT]);
+    }
+
+    private MapData(int x, int z, byte scale, boolean tracking, boolean unlimited, boolean locked, String dimension, byte[] colors) {
+        this.colors = colors;
         this.scale = scale;
         this.centerX = x;
         this.centerZ = z;
@@ -100,6 +108,18 @@ public final class MapData {
         return new MapData(cx, cz, scale, tracking, unlimited, false, dimension);
     }
 
+    /**
+     * Level.setMapData 로 들어오는 지도: 중심·배율을 그대로 받고(격자에 맞추지 않는다), 색 배열은 **복사하지 않고** 받은 배열 그대로 쓴다 —
+     * 플러그인이 쥔 배열과 서버 지도가 같은 배열이어야 이후 직접 쓰기가 보인다(바닐라는 같은 객체를 저장소에 둔다). 길이는 128*128 이어야 한다.
+     */
+    public static MapData adopt(int centerX, int centerZ, byte scale, boolean tracking, boolean unlimited, boolean locked, String dimension, byte[] colors) {
+        if (colors.length != WIDTH * HEIGHT) throw new IllegalArgumentException("map colors must be " + WIDTH * HEIGHT + " bytes, got " + colors.length);
+        return new MapData(centerX, centerZ, scale, tracking, unlimited, locked, dimension, colors);
+    }
+
+    /** 바닐라 setColorsDirty(x, y): 배열을 직접 고친 뒤 그 칸이 바뀌었음을 알린다(저장 대상으로 올리고 들고 있는 플레이어에게 조각을 보낸다). */
+    public synchronized void markColorsDirty(int x, int y) { setColorsDirty(x, y); }
+
     public int centerX() { return centerX; }
 
     public int centerZ() { return centerZ; }
@@ -109,6 +129,32 @@ public final class MapData {
     public byte scale() { return scale; }
 
     public boolean locked() { return locked; }
+
+    /** MapView.setScale/setCenterX/setCenterZ/setWorld/setLocked/setTrackingPosition/setUnlimitedTracking — 값만 바꾼다(저장 표시는 하지 않는다, Paper 와 같다). */
+    public void update(int centerX, int centerZ, String dimension, byte scale, boolean tracking, boolean unlimited, boolean locked) {
+        this.centerX = centerX;
+        this.centerZ = centerZ;
+        this.dimension = dimension;
+        this.scale = scale;
+        this.trackingPosition = tracking;
+        this.unlimitedTracking = unlimited;
+        this.locked = locked;
+    }
+
+    /** 플러그인(MapView 그리기 도구)이 정한 그리기. 있으면 Holding 이 색·표식을 이것에서 받는다(Paper HoldingPlayer.nextUpdatePacket). */
+    public interface Renderer {
+        /** 128*128 색 바이트와 표식. 보는 사람마다 다를 수 있다. */
+        Rendered render(Viewer viewer);
+    }
+
+    /** 그려진 결과: 색 배열(128*128)과 보이는 표식(Paper MapCursor.isVisible). */
+    public record Rendered(byte[] colors, List<Decoration> cursors) { }
+
+    private volatile Renderer renderer;
+
+    public void renderer(Renderer r) { this.renderer = r; }
+
+    public Renderer renderer() { return renderer; }
 
     public boolean trackingPosition() { return trackingPosition; }
 
@@ -430,17 +476,48 @@ public final class MapData {
 
         Holding(Viewer player) { this.player = player; }
 
-        private MapItemData.Patch createPatch() {
+        private MapItemData.Patch createPatch() { return createPatch(colors); }
+
+        private MapItemData.Patch createPatch(byte[] source) {
             int x = minDirtyX, y = minDirtyY;
             int w = maxDirtyX + 1 - minDirtyX, h = maxDirtyY + 1 - minDirtyY;
             byte[] data = new byte[w * h];
             for (int i = 0; i < w; i++) {
-                for (int j = 0; j < h; j++) data[i + j * w] = colors[x + i + (y + j) * WIDTH];
+                for (int j = 0; j < h; j++) data[i + j * w] = source[x + i + (y + j) * WIDTH];
             }
             return new MapItemData.Patch(x, y, w, h, data);
         }
 
+        /**
+         * 플러그인 그리기 도구가 있는 지도(Paper HoldingPlayer.nextUpdatePacket 의 비바닐라 가지): 바뀐 색이 없으면 5틱마다만 보고,
+         * 보낼 때마다 보는 사람의 그림을 새로 받아 색 조각은 바뀐 사각형만, 표식은 5틱마다 그림의 보이는 표식 전부를 보낸다.
+         */
+        private MapItemData nextRenderedPacket(int mapId, Renderer r) {
+            if (!dirtyData && tick % 5 != 0) {
+                tick++;
+                return null;
+            }
+            Rendered rendered = r.render(player);
+            MapItemData.Patch patch;
+            if (dirtyData) {
+                dirtyData = false;
+                patch = createPatch(rendered.colors());
+            } else {
+                patch = null;
+            }
+            List<Decoration> decos;
+            if (tick++ % 5 == 0) {
+                dirtyDecorations = false;
+                decos = new ArrayList<>(rendered.cursors());
+            } else {
+                decos = null;
+            }
+            return decos == null && patch == null ? null : new MapItemData(mapId, scale, locked, decos, patch);
+        }
+
         MapItemData nextUpdatePacket(int mapId) {
+            Renderer r = renderer;
+            if (r != null) return nextRenderedPacket(mapId, r);
             MapItemData.Patch patch;
             if (dirtyData) {
                 dirtyData = false;

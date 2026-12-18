@@ -16,9 +16,11 @@ import org.domi.furnace.server.players.GameProfileCache;
 import org.domi.furnace.server.players.PlayerLists;
 import org.domi.furnace.server.world.World;
 import org.domi.furnace.server.world.storage.LevelData;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+@VanillaPort({"net.minecraft.server.MinecraftServer", "net.minecraft.server.dedicated.DedicatedServer"})
 public final class ServerCore {
 
     private static final Logger log = LoggerFactory.getLogger("Server");
@@ -26,6 +28,7 @@ public final class ServerCore {
     private final ServerPropertiesFile settings;
     private final PlayerLists lists;
     private final GameProfileCache profileCache;
+    private final org.domi.furnace.server.item.ProfileFill.Service profileFill;
     private final World world;
     private final LevelData levelData;
     private final FurnaceScheduler scheduler;
@@ -35,16 +38,46 @@ public final class ServerCore {
     private final org.domi.furnace.server.world.WorldClock clock;
     /** 오버월드 보더(바닐라 overworld().getWorldBorder()) — 명령·level.dat·접속자 패킷이 이것을 쓴다. 다른 차원 보더는 이것을 따라간다. */
     private final org.domi.furnace.server.world.WorldBorder border;
-    private volatile Runnable halt = () -> {};
-    private volatile Runnable saveAll = () -> {};
+    /** /stop 의 JVM 끝내기(FurnaceMain 은 System::exit, 시험은 기록). null 이면 /stop 이 아무것도 안 한다(서버 조각 시험). */
+    private volatile java.util.function.IntConsumer haltExit;
+    /** /stop 이 JVM 을 끝내기 전에 도는 종료 단계(아직 없으면 바로 끝낸다). */
+    private volatile ShutdownSequence shutdownSequence;
+    /** /save-all·빈 서버 일시정지 저장(서버가 채운다). 돌려주는 future 는 저장이 끝나면 완료된다 — 부른 스레드를 막지 않는다. */
+    @FunctionalInterface
+    public interface SaveAll { java.util.concurrent.CompletableFuture<Void> save(boolean flush); }
+
+    private volatile SaveAll saveAll = flush -> java.util.concurrent.CompletableFuture.completedFuture(null);
+
+    /** 한 월드 저장(Paper World#save — 그 월드 청크를 IO 레인에 넣고 level.dat). */
+    public interface SaveWorld { java.util.concurrent.CompletableFuture<Void> save(World world); }
+
+    private volatile SaveWorld saveWorld = w -> java.util.concurrent.CompletableFuture.completedFuture(null);
 
     public ServerCore(ServerPropertiesFile settings, PlayerLists lists, GameProfileCache profileCache, World world,
                       LevelData levelData, FurnaceScheduler scheduler) {
         this.settings = settings;
         this.lists = lists;
         this.profileCache = profileCache;
+        // 이름·UUID 만 있는 머리의 스킨 확인(PlayerHeadItem.verifyComponentsAfterLoad) — 접속자·사용자 캐시·Mojang 이름 조회와 세션 서버. 서버가 멈출 때 closeProfileFill 이 뗀다.
+        this.profileFill = org.domi.furnace.server.item.ProfileFill.install(new org.domi.furnace.server.players.HeadProfileBackend(
+                n -> java.util.Optional.ofNullable(playerByName(n)).map(ServerCore::profileOf), profileCache,
+                new org.domi.furnace.server.players.HeadProfileBackend.Sessions() {
+                    private final java.time.Duration delay = org.domi.furnace.server.players.HeadProfileBackend.RETRY_DELAY;
+                    private final int attempts = org.domi.furnace.server.players.HeadProfileBackend.ATTEMPTS;
+
+                    @Override
+                    public java.util.concurrent.CompletableFuture<java.util.Optional<org.domi.furnace.server.players.GameProfile>> lookupByName(String name) {
+                        return sessionService().lookupByNameRetrying(name, attempts, delay);
+                    }
+
+                    @Override
+                    public java.util.concurrent.CompletableFuture<java.util.Optional<org.domi.furnace.server.players.GameProfile>> fetchProfile(java.util.UUID id) {
+                        return sessionService().fetchProfileRetrying(id, attempts, delay);
+                    }
+                }));
         this.world = world;
         this.border = world.border();
+        bindBorderEvents(world);
         org.domi.furnace.server.map.MapStore.install(world.worldDir());   // 지도 저장 데이터(world/data/map_N.dat) 읽기
         this.levelData = levelData;
         this.scheduler = scheduler;
@@ -62,6 +95,11 @@ public final class ServerCore {
         this.biomeZoomSeed = org.domi.furnace.server.net.protocol.play.LoginPlay.obfuscateSeed(levelData.seed);
         this.clock.restore(levelData.gameTime, levelData.dayTime, levelData.clearWeatherTime, levelData.rainTime,
                 levelData.thunderTime, levelData.raining, levelData.thundering);
+        this.clock.hooks(new org.domi.furnace.server.world.WorldClock.Hooks() {
+            @Override public boolean rain(String dimension, boolean to, int cause) { return gameEventsOrNone().weatherChange(dimension, to, cause); }
+            @Override public boolean thunder(String dimension, boolean to, int cause) { return gameEventsOrNone().thunderChange(dimension, to, cause); }
+            @Override public java.util.OptionalLong timeSkip(String dimension, int reason, long amount) { return gameEventsOrNone().timeSkip(dimension, reason, amount); }
+        });
         // 바닐라 createLevels: 저장된 보더 설정을 적용한 뒤에 리스너를 붙인다(적용 중 변경은 접속자에게 알리지 않는다).
         this.border.setAbsoluteMaxSize(settings.get().maxWorldSize);   // server.properties max-world-size (ServerLevel: setAbsoluteMaxSize)
         this.border.applySettings(levelData.worldBorder);
@@ -69,12 +107,15 @@ public final class ServerCore {
         this.customBossEvents = new org.domi.furnace.server.bossbar.CustomBossEvents(this::playerByUuid);
         this.customBossEvents.load(levelData.customBossEventsData());
         this.scheduledEvents.load(levelData.scheduledEventsData());
-        this.scoreboard = org.domi.furnace.server.scores.ServerScoreboard.open(this::players, world.worldDir());
+        this.scoreboards = new org.domi.furnace.server.scores.PlayerScoreboards(this::players);
+        this.scoreboard = org.domi.furnace.server.scores.ServerScoreboard.open(scoreboards::mainViewers, world.worldDir());   // 주 점수판 패킷은 주 점수판을 보는 플레이어에게만
+        scoreboards.main(scoreboard);
         this.commands = new Commands(this);
         this.functions = new org.domi.furnace.server.function.FunctionManager(this,
                 (org.domi.furnace.api.concurrent.ThreadOwner) scheduler.global(), org.domi.furnace.server.function.FunctionLibrary.EMPTY);
         world.levelServices(levelServices);
         this.pluginHost = new org.domi.furnace.server.plugin.PluginHost(this, java.nio.file.Path.of("plugins"));
+        org.domi.furnace.server.map.MapStore.initializeListener(id -> events().call(new org.domi.furnace.api.event.server.MapInitializeEvent(id)));
     }
 
     private final org.domi.furnace.server.plugin.PluginHost pluginHost;
@@ -90,10 +131,21 @@ public final class ServerCore {
 
     /** 서버 점수판(모든 차원이 함께 쓴다). */
     public org.domi.furnace.server.scores.ServerScoreboard scoreboard() { return scoreboard; }
+    private final org.domi.furnace.server.scores.PlayerScoreboards scoreboards;
+
+    /** 플러그인 점수판·플레이어별 점수판(Paper CraftScoreboardManager). */
+    public org.domi.furnace.server.scores.PlayerScoreboards scoreboards() { return scoreboards; }
     private final org.domi.furnace.server.bossbar.CustomBossEvents customBossEvents;
 
     /** /bossbar 로 만든 커스텀 보스바. */
     public org.domi.furnace.server.bossbar.CustomBossEvents customBossEvents() { return customBossEvents; }
+
+    private volatile org.domi.furnace.server.world.WorldSettings worldSettings = org.domi.furnace.server.world.WorldSettings.DEFAULT;
+
+    /** furnace.properties 의 월드 설정(시드·훅·이름별 생성기 — T-222). 서버 본체가 시작 때 건다. */
+    public org.domi.furnace.server.world.WorldSettings worldSettings() { return worldSettings; }
+
+    public void worldSettings(org.domi.furnace.server.world.WorldSettings s) { this.worldSettings = java.util.Objects.requireNonNull(s); }
 
     private volatile org.domi.furnace.server.net.registry.RegistrySet registries;
 
@@ -112,27 +164,37 @@ public final class ServerCore {
         this.dataPacks = m;
         m.onReload(dp -> {
             installFunctions(dp.functions());   // 리로드 스레드(background)에서 오므로 전역으로 넘긴다(설계 §4.4 I4)
-            // 바닐라 reloadResources: 플레이어 발전 과제를 저장한 뒤 새 매니저로 다시 읽는다(보내는 것은 다음 틱 flushDirty)
-            var advancements = dp.advancements();
-            for (Player p : players()) {
-                var adv = p.advancements();
-                if (adv != null && advancements != null) {
-                    adv.save();
-                    adv.reload(advancements);
-                }
-            }
-            // 바닐라 PlayerList.reloadResources: 태그 방송 → 플레이어마다 레시피 목록 + 레시피 북 INIT
-            var packet = new org.domi.furnace.server.net.protocol.play.UpdateTagsPlay(dp.tags());
-            for (Player p : players()) p.send(packet);
-            var recipes = dp.recipes();
-            if (recipes == null) return;
-            if (pluginHost != null) pluginHost.recipes().reapply(recipes);   // 플러그인 레시피·제거 기록을 새 매니저에 입힌다(보내기 전에)
-            var recipePacket = new org.domi.furnace.server.net.protocol.play.UpdateRecipes(recipes.networkBody());
-            for (Player p : players()) {
-                p.send(recipePacket);
-                p.send(p.recipeBook().initPacket());
-            }
+            // Paper: 새 명령 트리를 만든 뒤 LifecycleEvents.COMMANDS 를 RELOAD 로 다시 부른다 — 형식 어댑터에 알린다(전역 스레드)
+            if (pluginHost != null) scheduler.global().execute(() -> pluginHost.pluginsImpl().dataPacksReloaded());
+            reloadPlayerResources(dp);
         });
+    }
+
+    /**
+     * 바닐라 PlayerList.reloadResources: 발전 과제를 저장한 뒤 새 매니저로 다시 읽고, 태그를 방송한 뒤 플레이어마다 레시피 목록·레시피 북을 보낸다.
+     * /reload 가 끝났을 때와 호환 계층의 Server#updateResources 가 부른다(전역 스레드에서).
+     */
+    public void reloadPlayerResources(org.domi.furnace.server.data.DataPackManager dp) {
+        // 바닐라 reloadResources: 플레이어 발전 과제를 저장한 뒤 새 매니저로 다시 읽는다(보내는 것은 다음 틱 flushDirty)
+        var advancements = dp.advancements();
+        for (Player p : players()) {
+            var adv = p.advancements();
+            if (adv != null && advancements != null) {
+                adv.save();
+                adv.reload(advancements);
+            }
+        }
+        // 바닐라 PlayerList.reloadResources: 태그 방송 → 플레이어마다 레시피 목록 + 레시피 북 INIT
+        var packet = new org.domi.furnace.server.net.protocol.play.UpdateTagsPlay(dp.tags());
+        for (Player p : players()) p.send(packet);
+        var recipes = dp.recipes();
+        if (recipes == null) return;
+        if (pluginHost != null) pluginHost.recipes().reapply(recipes);   // 플러그인 레시피·제거 기록을 새 매니저에 입힌다(보내기 전에)
+        var recipePacket = new org.domi.furnace.server.net.protocol.play.UpdateRecipes(recipes.networkBody());
+        for (Player p : players()) {
+            p.send(recipePacket);
+            p.send(p.recipeBook().initPacket());
+        }
     }
 
     /**
@@ -179,18 +241,24 @@ public final class ServerCore {
         // 하늘빛 없는 차원(네더·엔드)은 비 세기가 늘 0 — 바닐라 advanceWeatherCycle 이 hasSkyLight 일 때만 바꾼다
         public boolean isRaining() { return world.dimensionType().hasSkyLight() && clock.isRaining(); }
 
-        public boolean isThundering() { return world.dimensionType().hasSkyLight() && clock.thunderLevel() > 0.9f; }
+        public boolean isThundering() { return world.dimensionType().hasSkyLight() && !world.dimensionType().hasCeiling() && clock.isThundering(); }
 
-        /** 바닐라 Level.getBiome(pos)(확대 지터 포함). 지금 스레드가 그 region 을 가진 경우에만 — 아니면 null. */
+        /**
+         * 바닐라 Level.getBiome(pos)(확대 지터 포함). 지터로 고른 quart 는 이웃 청크일 수 있다(청크 가장자리 두 칸).
+         * 바닐라 LevelReader.getNoiseBiome 처럼 그 청크가 있으면 저장된 바이옴을 읽는다. 이 스레드가 그 청크를 읽을 수 없으면(다른 region·미로드)
+         * 새로 생성했을 때의 저장 바이옴({@link #generatorBiome}) — 생성 뒤 바이옴이 바뀐 이웃(/fillbiome·setBiome·생성 훅·옛/들여온 청크)만 다르다.
+         */
         public String biomeAt(int x, int y, int z) {
             var dp = dataPacks;
             if (dp == null || dp.loot() == null) return null;
             int[] q = org.domi.furnace.server.world.BiomeZoom.quart(biomeZoomSeed(world), x, y, z);
             int cx = q[0] >> 2, cz = q[2] >> 2;
-            if (!world.ownsChunkOnCurrentThread(cx, cz)) return null;
-            int id = world.regionizer().ownerOf(cx, cz).biomeIdAtQuart(q[0], q[1], q[2]);
             var names = dp.loot().registries().entries("minecraft:worldgen/biome");
-            return id >= 0 && id < names.size() ? names.get(id) : null;
+            if (world.ownsChunkOnCurrentThread(cx, cz)) {
+                int id = world.regionizer().ownerOf(cx, cz).biomeIdAtQuart(q[0], q[1], q[2]);
+                if (id >= 0) return id < names.size() ? names.get(id) : null;
+            }
+            return generatorBiome(world, q[0], q[1], q[2], names);
         }
 
         /** NaturalSpawner.getRoughBiome: 확대 지터 없이 ChunkAccess.getNoiseBiome(x>>2, y>>2, z>>2) — 지금 스레드가 그 region 을 가진 경우에만. */
@@ -277,7 +345,8 @@ public final class ServerCore {
         public int[] findNearestMapStructure(String structureTag, double[] origin, int radius, boolean skipExisting) {
             var b = explorerMapBackend(world);
             if (b == null) return null;
-            return b.findNearestMapStructure(structureTag, (int) Math.floor(origin[0]), (int) Math.floor(origin[1]), (int) Math.floor(origin[2]), radius);
+            return b.findNearestMapStructure(structureTag, (int) Math.floor(origin[0]), (int) Math.floor(origin[1]), (int) Math.floor(origin[2]), radius,
+                    skipExisting);
         }
 
         /**
@@ -310,14 +379,63 @@ public final class ServerCore {
 
     /** 명령이 전리품 표를 평가한다(/loot): random_sequence 또는 월드 난수, 최대 스택으로 나눈 결과. 데이터 팩이 없으면 빈 목록. */
     public java.util.List<ItemStack> commandLoot(World w, org.domi.furnace.server.loot.LootTable table, org.domi.furnace.server.loot.LootParams params) {
+        return rollLoot(w, table, params, 0L);
+    }
+
+    /** 바닐라 {@code LootTable#getRandomItems(LootParams, long)}(플러그인 호환 계층): 시드가 0 이 아니면 그 시드의 난수. 데이터 팩이 없으면 빈 목록. */
+    public java.util.List<ItemStack> rollLoot(World w, org.domi.furnace.server.loot.LootTable table, org.domi.furnace.server.loot.LootParams params, long seed) {
         var dp = dataPacks;
         if (dp == null || dp.loot() == null) return java.util.List.of();
         java.util.List<ItemStack> out = new java.util.ArrayList<>();
-        for (var st : table.getRandomItems(table.context(dp.loot(), lootWorldOf(w), params, 0L))) {
+        for (var st : table.getRandomItems(table.context(dp.loot(), lootWorldOf(w), params, seed))) {
             ItemStack is = dp.network().toItemStack(st);
             if (is != null && !is.isEmpty()) out.add(is);
         }
         return out;
+    }
+
+    /** 바닐라 {@code LootTable#getRandomItemsRaw}: 표 함수까지 적용하고 스택을 나누지 않는다(빈 스택은 그대로 둔다). */
+    public java.util.List<ItemStack> rollLootRaw(World w, org.domi.furnace.server.loot.LootTable table, org.domi.furnace.server.loot.LootParams params, long seed) {
+        var dp = dataPacks;
+        if (dp == null || dp.loot() == null) return java.util.List.of();
+        java.util.List<ItemStack> out = new java.util.ArrayList<>();
+        table.getRandomItemsRaw(table.context(dp.loot(), lootWorldOf(w), params, seed), st -> {
+            ItemStack is = dp.network().toItemStack(st);
+            out.add(is == null ? ItemStack.EMPTY : is);
+        });
+        return out;
+    }
+
+    /** 바닐라 {@code LootTable#fill(Container, LootParams, long)}: 칸 배열(빈 칸은 null)을 채운다. */
+    public void fillLoot(World w, org.domi.furnace.server.loot.LootTable table, org.domi.furnace.server.loot.LootParams params, long seed,
+                         org.domi.furnace.server.loot.LootStack[] cells,
+                         java.util.function.UnaryOperator<java.util.List<org.domi.furnace.server.loot.LootStack>> review) {
+        var dp = dataPacks;
+        if (dp == null || dp.loot() == null) return;
+        table.fill(cells, dp.loot(), lootWorldOf(w), params, seed, review);
+    }
+
+    /**
+     * 이 스레드가 읽을 수 없는(다른 region·미로드) 청크의 바이옴 대체값: 그 청크를 새로 생성했을 때 저장될 바이옴(quart y 를 죔).
+     * 바닐라가 이 조회를 하는 자리(청크 생성 스폰의 WorldGenRegion, 틱 도는 청크 옆)에서는 이웃 청크가 거의 늘 있어 그 저장 바이옴을 읽으므로,
+     * 생성기 바이옴 소스를 바로 묻는 getUncachedNoiseBiome 보다 이쪽이 맞다(R-트리 거리 동률에서 둘이 다르다 — PR #364 검토 R1).
+     * 평지·디버그 월드는 한 가지 바이옴. 모르는 생성기면 null.
+     */
+    public static String generatorBiome(World w, int qx, int qy, int qz, java.util.List<String> names) {
+        var src = w.worldSource();
+        if (src instanceof org.domi.furnace.server.world.gen.AnvilWorldSource a) src = a.base();
+        int id;
+        if (src instanceof org.domi.furnace.server.world.gen.NoiseWorldSource n) {
+            String b = n.storedBiomeAtQuart(qx, qy, qz);
+            return b == null || b.isEmpty() ? null : b;
+        } else if (src instanceof org.domi.furnace.server.world.gen.SuperflatWorldSource s) {
+            id = s.biomeId();
+        } else if (src instanceof org.domi.furnace.server.world.gen.DebugWorldSource d) {
+            id = d.biomeId();
+        } else {
+            return null;
+        }
+        return id >= 0 && id < names.size() ? names.get(id) : null;
     }
 
     /** 바이옴 확대 지터 시드(Level.getBiome — 명령의 biome 조건용). */
@@ -325,11 +443,12 @@ public final class ServerCore {
 
     /** 그 월드의 바이옴 확대 지터 시드 = 클라이언트가 LoginPlay/Respawn 으로 받는 hashed seed(차원별 시드를 정하지 않았으면 서버 시드 — 바닐라). */
     public long biomeZoomSeed(World w) {
-        return w.hasSeed() ? org.domi.furnace.server.net.protocol.play.LoginPlay.obfuscateSeed(w.seed()) : biomeZoomSeed;
+        // 월드가 시드를 정할 때 한 번 계산해 둔 값을 읽는다(SHA-256 을 부를 때마다 다시 하지 않는다 — O00-01, T-010)
+        return w.zoomSeedOr(biomeZoomSeed);
     }
 
     /** 그 월드의 생성 시드(정하지 않았으면 서버 시드). */
-    public long seedOf(World w) { return w.hasSeed() ? w.seed() : levelData.seed; }
+    public long seedOf(World w) { return w.seedOr(levelData.seed); }
 
     /**
      * /execute if predicate: 명령 문맥(origin, 있으면 this_entity)에서 조건 하나를 평가한다. 난수는 월드 난수(바닐라 level.getRandom).
@@ -368,6 +487,20 @@ public final class ServerCore {
     private org.domi.furnace.server.map.ExplorerMaps.Backend explorerMapBackend() { return explorerMapBackend(world); }
 
     /**
+     * 플러그인 API 의 탐험 지도(Paper CraftServer#createExplorerMap): MapItem.create(위치 추적·무제한 추적) → renderBiomePreviewMap → addTargetDecoration("+").
+     *
+     * @throws IllegalStateException 그 월드에 생성기가 없다
+     * @throws IllegalArgumentException 모르는 표식
+     */
+    public ItemStack createExplorerMap(World w, int x, int z, int scale, String decoration) {
+        var b = explorerMapBackend(w);
+        if (b == null) throw new IllegalStateException("world " + w.dimension() + " has no world generator for explorer maps");
+        var type = org.domi.furnace.server.map.MapDecorationType.byName(decoration);
+        if (type == null) throw new IllegalArgumentException("unknown map decoration: " + decoration);
+        return org.domi.furnace.server.map.ExplorerMaps.createAt(b, x, z, (byte) scale, type);
+    }
+
+    /**
      * 탐험 지도 지원: 구조물 찾기(StructureLocator — 바닐라 ServerLevel.findNearestMapStructure, 그 월드의 생성기)와
      * 지도 바탕용 바이옴(Level.getBiome — 확대 지터 포함, 생성기 바이옴). 월드 생성기가 없으면(평지·시험) null.
      */
@@ -382,11 +515,11 @@ public final class ServerCore {
             private final java.util.Set<String> waterBiomes =
                     org.domi.furnace.server.world.gen.structure.StructureRegistry.biomeTag("minecraft:water_on_map_outlines");
 
-            public int[] findNearestMapStructure(String tag, int x, int y, int z, int radius) {
+            public int[] findNearestMapStructure(String tag, int x, int y, int z, int radius, boolean skipKnown) {
                 if (!levelData.generateFeatures) return null;   // ServerLevel.findNearestMapStructure: level.dat 의 generate_features
                 var ids = org.domi.furnace.server.world.gen.structure.StructureRegistry.structureTag(tag);
                 if (ids == null) return null;
-                var f = gen.structureLocator().findNearest(ids, x, y, z, radius);
+                var f = gen.structureLocator().findNearest(ids, x, y, z, radius, skipKnown);
                 return f == null ? null : new int[] {f.x(), f.z()};
             }
 
@@ -458,7 +591,7 @@ public final class ServerCore {
                     }
                 }
                 if (any) {
-                    synchronized (p.menuLock()) { p.containerMenu().broadcastChanges(); }
+                    try (var menuHeld = p.menuLock().hold()) { p.containerMenu().broadcastChanges(); }
                 }
             }
 
@@ -514,23 +647,50 @@ public final class ServerCore {
     /**
      * 바닐라 RandomizableContainer.unpackLootTable — 열지 않은 전리품 상자를 채운다(region 스레드에서).
      * 표 이름을 먼저 지우고, 위치는 상자 중심, 연 플레이어가 this_entity. {@code w} 는 상자가 있는 월드(탐험 지도·바이옴 조건이 그 월드를 본다).
+     * Paper "replenishable lootables": 다시 채울 수 있는 용기는 {@link org.domi.furnace.server.loot.LootableData} 가 채울지·표를 남길지 정한다.
      */
     public void unpackLoot(World w, org.domi.furnace.server.block.entity.ContainerBlockEntity chest, Player opener) {
-        if (chest.lootTable == null || dataPacks == null || dataPacks.loot() == null) return;
+        unpackLoot(w, chest, opener, false);
+    }
+
+    /** Paper unpackLootTable(player, forceClearLootTable): 셜커 상자를 플레이어가 부술 때 표를 반드시 지운다(아이템에 기록이 남지 않게). */
+    public void unpackLoot(World w, org.domi.furnace.server.block.entity.ContainerBlockEntity chest, Player opener, boolean forceClear) {
+        // 바닐라는 표를 찾지 못해도(LootTable.EMPTY) 표 이름을 지운다 — 데이터 팩이 없을 때도 같다(채우기만 건너뜀)
+        if (chest.lootTable == null) return;
         String table = chest.lootTable;
-        chest.lootTable = null;
+        var cfg = org.domi.furnace.server.config.LootableSettings.current();
+        var data = chest.lootableData();
+        java.util.UUID who = opener == null ? null : opener.uuid();
+        var pos = new org.domi.furnace.server.block.Pos(chest.pos().x(), chest.pos().y(), chest.pos().z());
+        if (data != null && !data.shouldReplenish(true, cfg, who, canLoot -> replenishEvent(w, opener, pos, null, canLoot))) {
+            if (forceClear) chest.lootTable = null;
+            return;
+        }
         generatedLoot(opener, table);
-        fillLoot(w, chest.items, table, chest.lootSeed, new double[]{chest.pos().x() + 0.5, chest.pos().y() + 0.5, chest.pos().z() + 0.5}, opener);
+        if (forceClear || data == null || data.shouldClearLootTable(cfg, who, () -> chest.lootSeed = 0L)) chest.lootTable = null;
+        // 씨앗은 지운 뒤에 읽는다(Paper: reset-seed-on-fill 이면 0 = 무작위)
+        fillLoot(w, chest.items, table, chest.lootSeed, new double[]{chest.pos().x() + 0.5, chest.pos().y() + 0.5, chest.pos().z() + 0.5}, opener,
+                pos, null);
     }
 
     /** 바닐라 ContainerEntity.unpackChestVehicleLootTable — 엔티티 용기의 전리품 표를 푼다(그 엔티티의 region 스레드에서). 위치는 엔티티 위치. */
     public void unpackLoot(World w, org.domi.furnace.server.entity.ContainerEntity entity, Player opener) {
         String table = entity.lootTable();
-        if (table == null || dataPacks == null || dataPacks.loot() == null) return;
-        entity.setLootTable(null);
+        var cfg = org.domi.furnace.server.config.LootableSettings.current();
+        java.util.UUID who = opener == null ? null : opener.uuid();
+        // Paper: 표가 없으면 shouldReplenish 가 거짓. 데이터 팩이 없어도 표 이름은 지운다(바닐라 EMPTY 표와 같음, 채우기만 건너뜀)
+        if (!entity.lootableData().shouldReplenish(table != null, cfg, who,
+                canLoot -> replenishEvent(w, opener, null, entity.asEntity(), canLoot))) return;
         generatedLoot(opener, table);
+        if (entity.lootableData().shouldClearLootTable(cfg, who, () -> entity.setLootTableSeed(0L))) entity.setLootTable(null);
         var e = entity.asEntity();
-        fillLoot(w, entity.chestVehicleItems(), table, entity.lootTableSeed(), new double[]{e.x(), e.y(), e.z()}, opener);
+        fillLoot(w, entity.chestVehicleItems(), table, entity.lootTableSeed(), new double[]{e.x(), e.y(), e.z()}, opener, null, e);
+    }
+
+    /** Paper LootableInventoryReplenishEvent: 다시 채우기 직전, 털 수 없으면 취소된 채로 시작. 플러그인 호스트가 없으면 그 값 그대로. */
+    private boolean replenishEvent(World w, Player opener, org.domi.furnace.server.block.Pos block, org.domi.furnace.server.entity.Entity entity, boolean canLoot) {
+        if (pluginHost == null || opener == null) return canLoot;
+        return gameEvents().lootableReplenish(w.dimension(), pluginHost.player(opener), block, entity == null ? null : org.domi.furnace.server.plugin.EntityHandle.of(pluginHost, entity), canLoot);
     }
 
     /** 바닐라 unpackLootTable: 플레이어가 열어 전리품이 풀리면 전리품을 만들기 전에 player_generates_container_loot. */
@@ -541,7 +701,8 @@ public final class ServerCore {
     }
 
     /** LootTable.fill(container, params, seed): 빈 칸에 전리품을 흩어 넣는다. 데이터 팩이 없으면 아무것도. */
-    private void fillLoot(World w, ItemStack[] items, String tableName, long seed, double[] origin, Player opener) {
+    private void fillLoot(World w, ItemStack[] items, String tableName, long seed, double[] origin, Player opener,
+                          org.domi.furnace.server.block.Pos containerBlock, org.domi.furnace.server.entity.Entity containerEntity) {
         var dp = dataPacks;
         if (dp == null || dp.loot() == null) return;
         var loot = dp.loot();
@@ -554,7 +715,11 @@ public final class ServerCore {
             params.with(org.domi.furnace.server.loot.LootParams.THIS_ENTITY, () -> "minecraft:player");
             params.luck(lootEntity(opener).luck());   // 바닐라 unpackLootTable: withLuck(player.getLuck())
         }
-        table.fill(slots, loot, lootWorldOf(w), params, seed);
+        float luck = opener == null ? 0f : lootEntity(opener).luck();
+        // Paper LootTable.fill → LootGenerateEvent(plugin=false): 표를 굴린 뒤, 칸에 나누기 전
+        table.fill(slots, loot, lootWorldOf(w), params, seed, rolled -> gameEvents().lootGenerate(w.dimension(), tableName.indexOf(':') < 0 ? "minecraft:" + tableName : tableName,
+                opener == null ? null : pluginHost.player(opener), null, containerBlock,
+                containerEntity == null ? null : org.domi.furnace.server.plugin.EntityHandle.of(pluginHost, containerEntity), null, origin, luck, rolled, false));
         for (int i = 0; i < slots.length; i++) {
             if (slots[i] != null && slots[i] != occupied) items[i] = dp.network().toItemStack(slots[i]);
         }
@@ -571,6 +736,9 @@ public final class ServerCore {
 
     /** 서버 게임 코드가 플러그인 이벤트를 부르는 입구(ConnectionHandler 등). */
     public org.domi.furnace.server.plugin.GameEvents gameEvents() { return pluginHost.gameEvents(); }
+
+    /** 플러그인 호스트가 아직 없을 때(시작 중)는 아무 이벤트도 부르지 않는 걸이. */
+    private org.domi.furnace.server.plugin.GameEvents gameEventsOrNone() { return pluginHost == null ? org.domi.furnace.server.plugin.GameEvents.NONE : pluginHost.gameEvents(); }
 
     /** 이벤트 버스(구독자가 없으면 이벤트 객체를 만들지 않도록 hasSubscribers 로 먼저 묻는다). */
     public org.domi.furnace.server.plugin.EventBusImpl events() { return pluginHost.eventsImpl(); }
@@ -717,6 +885,9 @@ public final class ServerCore {
      * RCON 명령: IO 스레드가 부른다. 전역 스레드에서 실행하고(performPrefixedCommandAsync) 컨텍스트가 끝날 때까지 기다려 출력을 돌려준다.
      * 전역/region 스레드에서 부르면 데드락이므로 막는다(CommandFuture 가드).
      */
+    /** RCON 명령 대기 한도. 지연 결과가 가장 긴 /save-all(10분 안전망)보다 길어야 응답이 저장 결과를 담는다(바닐라 RCON 은 끝까지 기다린다). */
+    static final long RCON_COMMAND_WAIT_MINUTES = 11;
+
     public String runRconCommand(String command) throws Exception {
         var spawn = world.defaultSpawn();
         var sink = new org.domi.furnace.server.remote.RconConsole(() -> settings.get().broadcastRconToOps, spawn.x(), spawn.y(), spawn.z());
@@ -728,7 +899,7 @@ public final class ServerCore {
             command = ev.command();
         }
         commands.performPrefixedCommandAsync(org.domi.furnace.server.command.CommandSource.rcon(this, sink), command)
-                .get(5, java.util.concurrent.TimeUnit.MINUTES);
+                .get(RCON_COMMAND_WAIT_MINUTES, java.util.concurrent.TimeUnit.MINUTES);
         return sink.takeOutput();
     }
 
@@ -740,12 +911,96 @@ public final class ServerCore {
             if (ev.isCancelled()) return;
             command = ev.command();
         }
+        // 플러그인이 콘솔 입력을 가로챘다(Bukkit 콘솔 Conversation) — CraftServer.dispatchServerCommand 처럼 ServerCommandEvent 뒤, 명령 실행 대신
+        java.util.function.Consumer<String> capture = consoleInputHandler;
+        if (capture != null) {
+            capture.accept(command);
+            return;
+        }
         commands.performPrefixedCommand(org.domi.furnace.server.command.CommandSource.console(this), command);
     }
 
+    /** 플러그인이 가로챈 콘솔 입력 처리기(API Furnace.consoleInputHandler). 전역 스레드에서 부른다. */
+    private volatile java.util.function.Consumer<String> consoleInputHandler;
+
+    public void consoleInputHandler(java.util.function.Consumer<String> handler) { this.consoleInputHandler = handler; }
+
     public ServerPropertiesFile settings() { return settings; }
 
+    private volatile org.domi.furnace.server.net.ServerLoginContext login;
+    private volatile Boolean enforceWhitelistOverride;
+
+    /** 접속 처리가 쓰는 로그인 맥락(MOTD·최대 인원·아이콘의 살아 있는 값을 가진다). 로그인 맥락이 {@code core(...)} 로 스스로 붙인다. */
+    public void attachLogin(org.domi.furnace.server.net.ServerLoginContext login) { this.login = login; }
+
+    /** MOTD 원문 — 플러그인이 바꿨으면 그 값, 아니면 server.properties. */
+    public String motdRaw() {
+        var l = login;
+        return l != null ? l.motd() : settings().get().motd;
+    }
+
+    public void motdRaw(String raw) {
+        var l = login;
+        if (l == null) throw new IllegalStateException("the network is not up yet");
+        l.motd(raw);
+    }
+
+    /** 접속 가능 인원 — 플러그인이 바꿨으면 그 값, 아니면 server.properties. */
+    public int maxPlayers() {
+        var l = login;
+        return l != null ? l.maxPlayers() : settings().get().maxPlayers;
+    }
+
+    public void maxPlayers(int max) {
+        var l = login;
+        if (l == null) throw new IllegalStateException("the network is not up yet");
+        l.maxPlayers(max);
+    }
+
+    /** 서버 아이콘 data URI(server-icon.png, 없으면 null). */
+    public String faviconDataUri() {
+        var l = login;
+        return l == null ? null : l.favicon();
+    }
+
+    /** enforce-whitelist — 플러그인이 바꿨으면 그 값, 아니면 server.properties(바닐라 DedicatedServer.isEnforceWhitelist). */
+    public boolean enforceWhitelist() {
+        Boolean o = enforceWhitelistOverride;
+        return o != null ? o : settings().get().enforceWhitelist;
+    }
+
+    public void enforceWhitelist(boolean value) { this.enforceWhitelistOverride = value; }
+
     public PlayerLists lists() { return lists; }
+
+    private volatile java.util.List<org.domi.furnace.api.net.ServerLinks.Link> serverLinks;
+
+    /**
+     * 서버 링크 목록(바닐라 DedicatedServer.serverLinks). 처음에는 bug-report-link 가 유효한 URI 일 때만 report_bug 하나이고
+     * (파싱 실패는 경고 뒤 빈 목록), 플러그인이 {@link #serverLinks(java.util.List)} 로 바꾼다.
+     */
+    public java.util.List<org.domi.furnace.api.net.ServerLinks.Link> serverLinks() {
+        var l = serverLinks;
+        if (l != null) return l;
+        synchronized (this) {
+            if (serverLinks == null) serverLinks = initialServerLinks();
+            return serverLinks;
+        }
+    }
+
+    public void serverLinks(java.util.List<org.domi.furnace.api.net.ServerLinks.Link> links) { this.serverLinks = java.util.List.copyOf(links); }
+
+    private java.util.List<org.domi.furnace.api.net.ServerLinks.Link> initialServerLinks() {
+        String link = settings().get().bugReportLink;
+        if (link == null || link.isEmpty()) return java.util.List.of();
+        try {
+            return java.util.List.of(org.domi.furnace.api.net.ServerLinks.Link.known(
+                    org.domi.furnace.api.net.ServerLinks.KnownType.REPORT_BUG, new java.net.URI(link)));
+        } catch (Exception e) {
+            log.warn("Failed to parse bug link {}", link, e);
+            return java.util.List.of();
+        }
+    }
 
     public GameProfileCache profileCache() { return profileCache; }
 
@@ -769,12 +1024,26 @@ public final class ServerCore {
         var source = org.domi.furnace.server.command.CommandSource.block(this, w, sink).withCallback(
                 org.domi.furnace.server.command.exec.ResultCallback.sync((ok, r) -> { if (ok) success.incrementAndGet(); }));
         commands().performPrefixedCommandAsync(source, command).whenComplete((r, ex) -> {
-            if (ex != null) log.error("[CMDBLOCK] 명령 블록 명령 실행 실패: {}", command, ex);
+            if (ex != null) log.error(Lang.t("core.cmdblock-failed", command), ex);
             done.accept(success.get());
         });
     }
 
     public org.domi.furnace.server.chat.ServicesKeys servicesKeys() { return servicesKeys; }
+
+    private volatile org.domi.furnace.server.net.auth.SessionService sessionService;
+
+    /** 프로필 조회용 세션 서버 클라이언트(플러그인 API 의 fetchProfile 등) — 처음 쓸 때 만든다(HTTP 클라이언트가 스레드를 띄우므로). */
+    public org.domi.furnace.server.net.auth.SessionService sessionService() {
+        var s = sessionService;
+        if (s == null) {
+            synchronized (this) {
+                s = sessionService;
+                if (s == null) sessionService = s = new org.domi.furnace.server.net.auth.SessionService();
+            }
+        }
+        return s;
+    }
 
     public org.domi.furnace.server.world.GameRules gameRules() { return gameRules; }
 
@@ -784,7 +1053,7 @@ public final class ServerCore {
 
     /** 보더 {minX, minZ, maxX, maxZ}(블록 레벨 서비스 꼴). */
     private static double[] bounds(org.domi.furnace.server.world.WorldBorder b) {
-        synchronized (b) { return new double[] {b.getMinX(), b.getMinZ(), b.getMaxX(), b.getMaxZ()}; }
+        return b.bounds();
     }
 
     /** 그 차원의 보더(바닐라 level.getWorldBorder()). 띄우지 않은 차원이면 오버월드 것. */
@@ -821,6 +1090,9 @@ public final class ServerCore {
         tickProfile = null;
         return new long[] {System.nanoTime() - p[0], serverTickCount - p[1]};
     }
+
+    /** 서버 틱 번호(바닐라 tickCount — 틱 머리에서 오른다). 아무 스레드. */
+    public long serverTickCount() { return serverTickCount; }
 
     /** 틱 하나의 머리: 요청이 있으면 프로파일을 시작하고(틱 번호를 올리기 전) 서버 틱 번호를 올린다. */
     private void beginServerTick() {
@@ -881,6 +1153,21 @@ public final class ServerCore {
 
     public void backup(org.domi.furnace.server.maintenance.WorldBackup b) { this.backup = b; }
 
+    private volatile org.domi.furnace.server.world.Pregen pregen;
+
+    /** 미리 생성(/furnace pregen, T-175). 처음 부를 때 만든다. */
+    public org.domi.furnace.server.world.Pregen pregen() {
+        var p = pregen;
+        if (p != null) return p;
+        synchronized (this) {
+            if (pregen == null) pregen = new org.domi.furnace.server.world.Pregen();
+            return pregen;
+        }
+    }
+
+    /** 만들어 둔 미리 생성 관리자(없으면 null — 종료 때 새로 만들지 않는다). */
+    public org.domi.furnace.server.world.Pregen pregenIfStarted() { return pregen; }
+
     private volatile org.domi.furnace.server.maintenance.IdlePause idlePause;
 
     /** 빈 서버 일시정지(furnace.properties idle-pause.*). null 이면 끔(기본 — 1.21.1 바닐라에는 없다). */
@@ -925,6 +1212,7 @@ public final class ServerCore {
                 if (ts.globalStepsLeft() == 0) broadcastTickStep(0);
             } else {
                 beginServerTick();   // 바닐라는 정지 중에도 서버 틱 번호가 간다
+                for (int i = 0; i < n; i++) tickEmptyTimes();   // 레벨 tick 은 정지 중에도 /tick rate 대로 불려 emptyTime 이 는다
             }
             return;
         }
@@ -1010,26 +1298,54 @@ public final class ServerCore {
     /** 전역 틱(20TPS): 보더 보간 진행, 시간·날씨 진행과 주기적 시간 동기화. */
     public void tick() {
         beginServerTick();
+        org.domi.furnace.server.world.CommandDrainGate.newGlobalTick();   // 명령 큐 즉시 처리 예산을 되살린다
         functions.tick();   // 바닐라 tickChildren: 함수(#tick, 리로드 뒤 #load)가 레벨 틱보다 먼저
         for (World w : worlds()) w.border().tick();   // 바닐라 ServerLevel.tick: 차원마다 자기 보더(보간이 끝나면 정적 크기로)
         java.util.function.Consumer<org.domi.furnace.server.net.protocol.Packet> all = packet -> { for (Player p : players()) p.send(packet); };
-        clock.tickWeather(gameRules, all, packet -> { for (Player p : players()) if (world.dimension().equals(p.dimension())) p.send(packet); });
+        // 플레이어 날씨(Paper setPlayerWeather)를 정한 플레이어는 월드 날씨 패킷 대신 자기 날씨만 받는다
+        clock.tickWeather(gameRules,
+                packet -> { for (Player p : players()) if (p.playerWeather() == null) p.send(packet); },
+                packet -> { for (Player p : players()) if (p.playerWeather() == null && world.dimension().equals(p.dimension())) p.send(packet); });
+        for (Player p : players()) {
+            if (p.playerWeather() == null || !world.dimension().equals(p.dimension())) continue;
+            p.tickPluginWeather();
+            p.updatePluginWeather(clock.previousRainLevel(), clock.rainLevel(), clock.previousThunderLevel(), clock.thunderLevel());
+        }
         tickSleep();
+        for (World w : worlds()) w.updateSkyBrightness(clock);   // 바닐라 ServerLevel.tick: updateSkyBrightness 는 날씨 진행·밤 건너뛰기 뒤, tickTime 앞
         // 바닐라 ServerLevel.tickTime: gameTime+1 → 예약된 함수 → dayTime+1. 예약 함수는 clock 락 밖에서 돈다.
         // 한계(가정): 명령 큐가 idle 이면 함수 본문이 여기서 동기로 끝나 바닐라 순서와 같다. 앞선 컨텍스트(#tick 함수, 다른 명령)가
         // region 왕복으로 기다리는 중이면 FIFO 뒤로 밀려 dayTime 증가 뒤나 다음 틱 이후에 돈다(context-notes 의도한 차이).
         long gameTimeNow = clock.advanceGameTime();
         scheduledEvents.tick(gameTimeNow, () -> !commands.queue().isClosed(), functions::runScheduled);
-        clock.advanceDayTime(gameRules, all);
+        // Paper MinecraftServer.tickChildren: 플레이어 시간(setPlayerTime)이 월드 시간과 다르면 그 플레이어에게는 자기 시간을 보낸다
+        clock.advanceDayTime(gameRules, packet -> {
+            for (Player p : players()) {
+                long mine = p.playerTime(clock.dayTime());
+                p.send(mine == clock.dayTime() ? packet : org.domi.furnace.server.net.protocol.play.SetTime.of(clock.gameTime(), mine, gameRules.getBoolean("doDaylightCycle")));
+            }
+        });
         // 바닐라 ServerLevel.tick: 시간 진행 뒤 청크 틱의 특수 스포너 — 차원에 하나뿐인 포위·상인은 여기서 게임 틱마다 한 번
         var spawners = world.dimensionSpawners();
         if (spawners != null) {
             try {
                 spawners.tick();
             } catch (RuntimeException e) {
-                log.error("[SPAWN] 포위·상인 스포너 실패", e);
+                log.error(Lang.t("core.raid-spawner-failed"), e);
             }
         }
+        tickEmptyTimes();
+    }
+
+    /** 바닐라 ServerLevel.tick 의 emptyTime(차원마다, 정지 중에도 센다). region 틱보다 먼저 정해 둔다 — 이번 틱 엔티티·블록 엔티티를 돌릴지. */
+    private void tickEmptyTimes() {
+        String mode = org.domi.furnace.server.config.OperatorOptions.current().tickWhenEmpty();
+        boolean always = switch (mode) {
+            case org.domi.furnace.server.config.OperatorOptions.TICK_WHEN_EMPTY_ALWAYS -> true;
+            case org.domi.furnace.server.config.OperatorOptions.TICK_WHEN_EMPTY_VANILLA -> false;
+            default -> pluginHost != null && pluginHost.pluginsImpl().foreignPluginsLoaded();   // auto: Bukkit 플러그인이 있으면 Paper 처럼
+        };
+        for (World w : worlds()) w.tickEmptyTime(always);
     }
 
     /**
@@ -1121,19 +1437,70 @@ public final class ServerCore {
                 for (Player p : players()) p.send(new org.domi.furnace.server.net.protocol.play.GameEvent(
                         org.domi.furnace.server.net.protocol.play.GameEvent.IMMEDIATE_RESPAWN, value != 0 ? 1f : 0f));
             }
+            case "spawnChunkRadius" -> world.refreshSpawnTicket();   // 바닐라 규칙 콜백: overworld.setDefaultSpawnPos(지금 스폰) — 티켓을 새 반경으로
             default -> { }
         }
     }
 
-    /** 바닐라 MinecraftServer.setDifficulty: 하드코어면 HARD 고정, 바뀐 값을 모두에게 알린다. 플러그인 난이도 프로필은 내린다. */
-    public void setDifficulty(org.domi.furnace.server.world.Difficulty difficulty, boolean ignoreLock) {
-        if (!ignoreLock && levelData.difficultyLocked) return;
+    /** 그 월드의 난이도 칸(Paper ServerLevel.serverLevelData). 서버가 아직 안 붙인 월드는 오버월드 level.dat 칸. */
+    public org.domi.furnace.server.world.WorldDifficulty difficultyOf(World w) {
+        var d = w == null ? null : w.difficultyState();
+        if (d != null) return d;
+        if (w == null || w == world) return overworldDifficulty();
+        d = org.domi.furnace.server.world.WorldDifficulty.derived(levelData, w.dimension());
+        w.difficultyState(d);
+        return d;
+    }
+
+    private org.domi.furnace.server.world.WorldDifficulty overworldDifficulty() {
+        var d = world.difficultyState();
+        if (d == null) {
+            d = org.domi.furnace.server.world.WorldDifficulty.own(levelData);
+            world.difficultyState(d);
+        }
+        return d;
+    }
+
+    /** 그 차원 월드의 난이도(모르는 차원은 오버월드 것). */
+    public org.domi.furnace.server.world.Difficulty difficulty(String dimension) {
+        return difficultyOf(dimension == null ? world : world(dimension)).get();
+    }
+
+    /** Paper MinecraftServer.sendDifficultyUpdate: 플레이어가 있는 월드의 level.dat 값. */
+    public org.domi.furnace.server.net.protocol.play.ChangeDifficulty difficultyPacket(World w) {
+        var d = difficultyOf(w);
+        return new org.domi.furnace.server.net.protocol.play.ChangeDifficulty(d.get().id(), d.locked());
+    }
+
+    /**
+     * Paper MinecraftServer.setDifficulty(level, difficulty, ignoreLock): 그 월드 level.dat 만 바꾼다(하드코어면 HARD, 잠겼고 ignoreLock 이
+     * 아니면 그대로). Paper 는 접속자에게 ChangeDifficulty 를 보내지 않는다 — 다음 접속·리스폰·차원 이동 때 보인다. 플러그인 난이도 프로필은 내린다.
+     */
+    public void setDifficulty(World w, org.domi.furnace.server.world.Difficulty difficulty, boolean ignoreLock) {
+        var d = difficultyOf(w);
+        if (!ignoreLock && d.locked()) return;
         synchronized (difficultyLock) {
             clearProfileState();
-            levelData.difficulty = levelData.hardcore ? org.domi.furnace.server.world.Difficulty.HARD : difficulty;
+            d.set(d.hardcore() ? org.domi.furnace.server.world.Difficulty.HARD : difficulty);
         }
-        var packet = new org.domi.furnace.server.net.protocol.play.ChangeDifficulty(levelData.difficulty.id(), levelData.difficultyLocked);
-        for (Player p : players()) p.send(packet);
+    }
+
+    /** 모든 월드를 한 난이도로(Furnace API DifficultySettings.setDifficulty) — 하드코어 월드는 HARD, 접속자에게 자기 월드 값을 알린다. 프로필은 내린다. */
+    public void setDifficulty(org.domi.furnace.server.world.Difficulty difficulty, boolean ignoreLock) {
+        synchronized (difficultyLock) {
+            clearProfileState();
+            for (World w : worlds()) {
+                var d = difficultyOf(w);
+                if (!ignoreLock && d.locked()) continue;
+                d.set(d.hardcore() ? org.domi.furnace.server.world.Difficulty.HARD : difficulty);
+            }
+        }
+        sendDifficultyToAll();
+    }
+
+    /** 접속자마다 자기 월드의 난이도·잠금(Paper sendDifficultyUpdate). */
+    private void sendDifficultyToAll() {
+        for (Player p : players()) p.send(difficultyPacket(world(p.dimension())));
     }
 
     // ------------------------------------------------------------------ 난이도 프로필(불만 표 37번, 플러그인 전용·저장 안 함)
@@ -1151,16 +1518,15 @@ public final class ServerCore {
     public void setDifficultyProfile(String owner, org.domi.furnace.api.world.DifficultyProfile profile) {
         var base = org.domi.furnace.server.world.Difficulty.valueOf(profile.base().name());
         if (levelData.hardcore && base != org.domi.furnace.server.world.Difficulty.HARD) {
-            throw new IllegalStateException("하드코어 월드의 난이도는 HARD 뿐이다");
+            throw new IllegalStateException("a hardcore world can only use the HARD difficulty");
         }
         synchronized (difficultyLock) {
-            levelData.difficulty = base;
+            for (World w : worlds()) difficultyOf(w).set(base);   // 프로필은 서버 전체(모든 월드)
             difficultyProfile = profile;
             difficultyProfileOwner = owner;
             org.domi.furnace.server.world.DifficultyModifiers.set(profile.playerDamageMultiplier(), profile.localDifficultyMultiplier());
         }
-        var packet = new org.domi.furnace.server.net.protocol.play.ChangeDifficulty(levelData.difficulty.id(), levelData.difficultyLocked);
-        for (Player p : players()) p.send(packet);
+        sendDifficultyToAll();
     }
 
     /** 프로필을 내린다(owner 가 null 이면 누구 것이든, 아니면 그 주인 것일 때만). 난이도(base)는 그대로. 내렸으면 true. */
@@ -1178,19 +1544,21 @@ public final class ServerCore {
         org.domi.furnace.server.world.DifficultyModifiers.reset();
     }
 
-    /** 바닐라 MinecraftServer.setDifficultyLocked: 잠금 상태를 바꾸고 모두에게 알린다. */
+    /** Paper MinecraftServer.setDifficultyLocked: 주 level.dat(오버월드)의 잠금을 바꾸고, 접속자마다 자기 월드의 값을 알린다. */
     public void setDifficultyLocked(boolean locked) {
         levelData.difficultyLocked = locked;
-        var packet = new org.domi.furnace.server.net.protocol.play.ChangeDifficulty(levelData.difficulty.id(), levelData.difficultyLocked);
-        for (Player p : players()) p.send(packet);
+        sendDifficultyToAll();
     }
 
     /**
      * 바닐라 DedicatedServer.isUnderSpawnProtection(오버월드): OP 가 한 명이라도 있고, 이 플레이어가 OP 가 아니며,
      * spawn-protection > 0 이고 월드 스폰과의 체비셰프 거리가 그 이하인가.
      */
-    public boolean isUnderSpawnProtection(int x, int z, Player p) {
-        if (!"minecraft:overworld".equals(p.dimension())) return false;   // 바닐라 DedicatedServer.isUnderSpawnProtection: 오버월드만
+    public boolean isUnderSpawnProtection(int x, int z, Player p) { return isUnderSpawnProtection(p.dimension(), x, z, p); }
+
+    /** 위와 같되 칸의 차원을 따로 준다(Paper CraftEventFactory.canBuild 는 놓는 레벨의 차원을 본다). */
+    public boolean isUnderSpawnProtection(String dimension, int x, int z, Player p) {
+        if (!"minecraft:overworld".equals(dimension)) return false;   // 바닐라 DedicatedServer.isUnderSpawnProtection: 오버월드만
         if (lists.getOps().isEmpty()) return false;
         if (lists.isOp(profileOf(p))) return false;
         int radius = settings.get().spawnProtection;
@@ -1209,17 +1577,27 @@ public final class ServerCore {
     public void setWorldSpawn(int x, int y, int z, float angle) {
         var old = world.defaultSpawn();
         if (old.x() == x && old.y() == y && old.z() == z && old.yaw() == angle) return;
-        levelData.spawnX = x;
-        levelData.spawnY = y;
-        levelData.spawnZ = z;
-        levelData.spawnAngle = angle;
         var spawn = new org.domi.furnace.server.world.SpawnPoint(x, y, z, angle);
+        synchronized (levelData) {   // level.dat 옮기기·쓰기(synchronized(level))와 엇갈려 네 칸이 찢어지지 않게 — 플러그인은 아무 스레드에서 부른다
+            levelData.spawnX = x;
+            levelData.spawnY = y;
+            levelData.spawnZ = z;
+            levelData.spawnAngle = angle;
+        }
         world.defaultSpawn(spawn);
         // 네더·엔드는 공유 스폰(DerivedLevelData — 오버월드 것)이라 따라간다. 따로 level.dat 을 가진 추가 월드는 자기 스폰을 유지한다.
         for (World w : worlds()) if (w != world && !w.isExtraWorld()) w.defaultSpawn(spawn);
         var pkt = new org.domi.furnace.server.net.protocol.play.SetDefaultSpawnPosition(x, y, z, angle);
         for (Player p : players()) p.send(pkt);
     }
+
+    private volatile int port = -1;
+
+    /** 바닐라 DedicatedServer.getPort: 받는 포트(--port 가 있으면 그 값, 아니면 server-port). */
+    public int port() { int p = port; return p >= 0 ? p : settings.get().serverPort; }
+
+    /** 기동 때 정한 포트(FurnaceMain). */
+    public void port(int port) { this.port = port; }
 
     /** 바닐라 MinecraftServer.getDefaultGameType: level.dat 의 GameType. */
     public org.domi.furnace.server.world.GameMode defaultGameMode() { return levelData.gameType; }
@@ -1235,8 +1613,11 @@ public final class ServerCore {
     private final org.domi.furnace.server.entity.PlayerVitals.Env vitalsEnv = new org.domi.furnace.server.entity.PlayerVitals.Env() {
         public org.domi.furnace.server.plugin.GameEvents gameEvents() { return pluginHost.gameEvents(); }
         public org.domi.furnace.server.world.Difficulty difficulty() { return levelData.difficulty; }
+        public org.domi.furnace.server.world.Difficulty difficulty(String dimension) { return ServerCore.this.difficulty(dimension); }
         public boolean gameRule(String name) { return gameRules.getBoolean(name); }
         public boolean pvp() { return settings.get().pvp; }
+        public org.domi.furnace.server.world.WorldToggles toggles(String dimension) { return (dimension == null ? world : world(dimension)).toggles(); }
+        public boolean pvp(String dimension) { return (dimension == null ? world : world(dimension)).toggles().pvp(settings.get().pvp); }
         public void broadcastSystemMessage(Text message) { ServerCore.this.broadcastSystemMessage(message, false); }
         public void broadcastDeathMessage(Player player, Text message) {
             // 바닐라: 팀 없음·always → 전원(콘솔 포함), hideForOtherTeams → 같은 팀(자신 제외), hideForOwnTeam → 다른 팀(팀 없으면 전원), never → 없음
@@ -1298,8 +1679,9 @@ public final class ServerCore {
         public boolean gameRule(String name) { return gameRules.getBoolean(name); }
         public int gameRuleInt(String name) { return gameRules.getInt(name); }
         public org.domi.furnace.server.plugin.GameEvents gameEvents() { return pluginHost == null ? org.domi.furnace.server.plugin.GameEvents.NONE : pluginHost.gameEvents(); }
-        public int difficulty() { return levelData.difficulty.id(); }
-        public boolean pvp() { return settings.get().pvp; }
+        public int difficulty() { return overworldDifficulty().get().id(); }
+        public boolean pvp() { return world.toggles().pvp(settings.get().pvp); }
+        public org.domi.furnace.server.world.WorldToggles toggles() { return world.toggles(); }
         public org.domi.furnace.server.scores.Scoreboard scoreboard() { return scoreboard; }
         public boolean worldAdventure() { return levelData.gameType == org.domi.furnace.server.world.GameMode.ADVENTURE; }
         public boolean runSignCommand(Player player, int x, int y, int z, boolean front, String command) {
@@ -1321,8 +1703,10 @@ public final class ServerCore {
         public double[] borderBounds() { return bounds(border); }
         public double[] borderBoundsOf(String dimension) { return bounds(borderOf(dimension)); }
         public boolean isRaining() { return clock.isRaining(); }
-        public boolean isThundering() { return clock.thunderLevel() > 0.9f; }
+        public boolean isThundering() { return clock.isThundering(); }
         public float rainLevel() { return clock.rainLevel(); }
+        public float rainLevel(float delta) { return clock.rainLevel(delta); }
+        public float thunderLevel(float delta) { return clock.thunderLevel(delta); }
         public float thunderLevel() { return clock.thunderLevel(); }
         public long dayTime() { return clock.dayTime(); }
         public long gameTime() { return clock.gameTime(); }
@@ -1331,6 +1715,8 @@ public final class ServerCore {
         public boolean ultraWarm() { return false; }
         public int maxChainedNeighborUpdates() { return settings.get().maxChainedNeighborUpdates; }
         public void forEachPlayer(java.util.function.Consumer<Player> c) { world.forEachPlayerHere(c); }
+        public void forEachConnectedPlayer(java.util.function.Consumer<Player> c) { world.forEachConnectedPlayerHere(c); }
+        public org.domi.furnace.server.world.PlayerRoster.Level playerIndex() { return world.playerIndex(); }
         public boolean biomeIs(int x, int y, int z, String tag) {
             String b = lootWorld.biomeAt(x, y, z);
             var dp = dataPacks;
@@ -1366,8 +1752,8 @@ public final class ServerCore {
         public org.domi.furnace.server.map.ExplorerMaps.Backend explorerMaps() { return explorerMapBackend(); }
         public long seed() { return levelData.seed; }
         public int[] sharedSpawnPos() { return new int[] {levelData.spawnX, levelData.spawnY, levelData.spawnZ}; }
-        public boolean spawnMonsters() { return settings.get().spawnMonsters; }
-        public boolean spawnAnimals() { return settings.get().spawnAnimals; }
+        public boolean spawnMonsters() { return world.toggles().spawnMonsters(settings.get().spawnMonsters); }
+        public boolean spawnAnimals() { return world.toggles().spawnAnimals(settings.get().spawnAnimals); }
         public boolean spawnNpcs() { return settings.get().spawnNpcs; }
         public int simulationDistance() { return ServerCore.this.simulationDistance(); }
         public int playerIdleTimeoutMinutes() { return settings.get().playerIdleTimeout.get(); }
@@ -1380,6 +1766,10 @@ public final class ServerCore {
             return dp == null ? null : dp.loot();
         }
         public void unpackContainerLoot(Object container) { unpackContainerLootIn(world, container); }
+        public void unpackContainerLootForced(Object container) {
+            if (container instanceof org.domi.furnace.server.block.entity.ContainerBlockEntity c) unpackLoot(world, c, null, true);
+            else unpackContainerLootIn(world, container);
+        }
     };
 
     private volatile org.domi.furnace.server.world.Dimensions dimensions;
@@ -1395,12 +1785,32 @@ public final class ServerCore {
 
     /** 오버월드가 아닌 월드에 그 차원의 레벨 서비스와 공용 /tick 상태를 단다(시작 때 기본 차원, 실행 중 추가 월드). */
     public void attachWorld(World w) {
+        bindBorderEvents(w);
+        difficultyOf(w);   // 난이도 칸: 오버월드·추가 월드(WorldManager 가 단 것)는 자기 level.dat, 주 월드의 다른 차원은 주 level.dat 의 차원 표
         if (w == world) return;
         // 바닐라 ServerLevel 생성자 setAbsoluteMaxSize + createLevels 의 DelegateBorderChangeListener(오버월드 보더 변경을 따라간다)
         w.border().setAbsoluteMaxSize(settings.get().maxWorldSize);
         if (w.borderFollow() == null) w.borderFollow(border.attachFollower(w.border()));
         w.levelServices(new DimensionServices(w));
         w.tickState(world.tickState());   // /tick 상태는 차원 공용
+    }
+
+    /** Paper WorldBorder.world 자리: 월드의 경계가 크기·중심을 바꾸기 직전과 보간이 끝날 때 플러그인 이벤트를 부른다(월드마다 자기 경계). */
+    private void bindBorderEvents(World w) {
+        w.border().events(new org.domi.furnace.server.world.WorldBorder.Events() {
+            private org.domi.furnace.server.plugin.GameEvents ge() {
+                var h = pluginHost;   // 플러그인 호스트 없이 만든 서버(시험)는 처리기가 없다
+                return h == null ? org.domi.furnace.server.plugin.GameEvents.NONE : h.gameEvents();
+            }
+
+            @Override public double[] centerChange(double oldX, double oldZ, double newX, double newZ) { return ge().borderCenterChange(w.dimension(), oldX, oldZ, newX, newZ); }
+
+            @Override public org.domi.furnace.server.world.WorldBorder.Bounds boundsChange(boolean started, double oldSize, double newSize, long duration) {
+                return ge().borderBoundsChange(w.dimension(), started, oldSize, newSize, duration);
+            }
+
+            @Override public void boundsFinish(double from, double to, double durationMs) { ge().borderBoundsFinish(w.dimension(), from, to, durationMs); }
+        });
     }
 
     private volatile org.domi.furnace.server.world.WorldManager worldManager;
@@ -1461,10 +1871,51 @@ public final class ServerCore {
     public synchronized void setViewDistance(int vd) {   // 동시 호출이 섞이면 월드 값과 클라이언트에 보낸 값이 어긋난다 — 한 번에 하나
         int v = Math.clamp(vd, org.domi.furnace.server.config.Config.MIN_VIEW_DISTANCE, org.domi.furnace.server.config.Config.MAX_VIEW_DISTANCE);
         for (World w : worlds()) w.viewDistance(v);
-        var pkt = new org.domi.furnace.server.net.protocol.play.SetChunkCacheRadius(v);
         for (Player p : players()) {
             p.viewDistance(Math.min(v, p.clientViewDistance()));
-            p.send(pkt);
+            applyPlayerDistances(p, true);   // 잠금 안에서 상한을 다시 풀고 반경을 보낸다(플러그인 값이 없으면 서버 값 v)
+        }
+    }
+
+    /** Paper RegionizedPlayerChunkLoader 의 세 거리(플러그인 값이 없으면 -1 대신 월드 값). load 는 바닐라 시야 거리 + 1. */
+    public record PlayerDistances(int tick, int load, int send) {}
+
+    /**
+     * Paper PlayerChunkLoaderData.getTickDistance·getLoadViewDistance·getSendViewDistance 를 그대로 푼다(월드 쪽: tick = 시뮬레이션 거리,
+     * load = 시야 거리 + 1, send = 정하지 않음). send 의 클라이언트 몫은 바닐라처럼 렌더 거리 그대로다(Paper 기본 auto-config 의 +1 은 쓰지 않는다 —
+     * 원래 Furnace 가 바닐라 값을 보낸다).
+     */
+    public PlayerDistances playerDistances(Player p) {
+        int worldTick = simulationDistance(), worldLoad = viewDistance() + 1;
+        int pTick = p.apiTickDistance(), pLoad = p.apiLoadDistance(), pSend = p.apiSendDistance();
+        int tick = Math.min(pTick < 0 ? worldTick : pTick, pLoad < 0 ? worldLoad : pLoad);
+        int load = Math.max(tick + 1, pLoad < 0 ? worldLoad : pLoad);
+        int client = p.clientViewDistance();
+        int send = Math.min(load - 1, pSend < 0 ? (client < 0 ? load - 1 : client) : pSend);
+        return new PlayerDistances(tick, load, send);
+    }
+
+    /**
+     * 플러그인이 플레이어 거리를 바꾼 뒤(또는 월드 값이 바뀐 뒤) 보내는 거리 상한을 다시 잡는다. 실제 보내는 거리가 바뀌었거나 force 면
+     * set_chunk_cache_radius(Paper 처럼 보내는 거리)를 보낸다. region 은 다음 틱에 추적 범위를 다시 잡는다. 아무 스레드.
+     */
+    public void applyPlayerDistances(Player p, boolean force) {
+        synchronized (p.distanceLock) {
+            boolean none = p.apiTickDistance() < 0 && p.apiLoadDistance() < 0 && p.apiSendDistance() < 0;
+            int before = p.viewDistance();
+            int cap;
+            if (none) {
+                cap = Integer.MAX_VALUE;
+            } else {
+                var d = playerDistances(p);
+                cap = Math.min(d.load() - 1, p.apiSendDistance() < 0 ? Integer.MAX_VALUE : p.apiSendDistance());
+            }
+            boolean had = p.sendCap() != Integer.MAX_VALUE;
+            p.sendCap(cap);
+            if (force || p.viewDistance() != before || had == none) {
+                int radius = none ? viewDistance() : Math.max(org.domi.furnace.server.config.Config.MIN_VIEW_DISTANCE, Math.min(viewDistance(), cap));
+                p.send(new org.domi.furnace.server.net.protocol.play.SetChunkCacheRadius(radius));
+            }
         }
     }
 
@@ -1473,8 +1924,32 @@ public final class ServerCore {
         int v = Math.clamp(sd, org.domi.furnace.server.config.Config.MIN_VIEW_DISTANCE, org.domi.furnace.server.config.Config.MAX_VIEW_DISTANCE);
         simulationDistanceOverride = v;
         var pkt = new org.domi.furnace.server.net.protocol.play.SetSimulationDistance(v);
-        for (Player p : players()) p.send(pkt);
+        for (Player p : players()) {
+            p.send(pkt);
+            if (p.sendCap() != Integer.MAX_VALUE) applyPlayerDistances(p, false);   // 틱 거리가 load 몫을 바꿀 수 있다
+        }
     }
+
+    /** furnace.properties bungeecord — 플러그인 API 가 알려 준다(Spigot SpigotConfig.bungee). 기동 때 한 번 정한다. */
+    private volatile boolean bungeeCordForwarding;
+
+    public void bungeeCordForwarding(boolean on) { this.bungeeCordForwarding = on; }
+
+    public boolean bungeeCordForwarding() { return bungeeCordForwarding; }
+
+    /** furnace.properties velocity-secret(빈 값이면 꺼짐) — 플러그인 호환 계층의 Paper 전역 설정이 비춘다. 기동 때 한 번 정한다. */
+    private volatile String velocitySecret = "";
+    /** furnace.properties 접속 방어·길이 제한 — 위와 같다. */
+    private volatile org.domi.furnace.server.net.ConnectionLimits connectionLimits = org.domi.furnace.server.net.ConnectionLimits.DEFAULT;
+
+    public void proxyAndLimits(String velocitySecret, org.domi.furnace.server.net.ConnectionLimits limits) {
+        this.velocitySecret = java.util.Objects.requireNonNull(velocitySecret, "velocitySecret");
+        this.connectionLimits = java.util.Objects.requireNonNull(limits, "limits");
+    }
+
+    public String velocitySecret() { return velocitySecret; }
+
+    public org.domi.furnace.server.net.ConnectionLimits connectionLimits() { return connectionLimits; }
 
     public List<World> worlds() {
         var d = dimensions;
@@ -1483,7 +1958,7 @@ public final class ServerCore {
 
     /**
      * 오버월드가 아닌 차원의 블록 레벨 서비스: 차원 타입(높이·하늘빛·초고온), 그 차원의 접속자, 날씨 없음(하늘빛이 없으면 비 세기가
-     * 늘 0 — 바닐라 advanceWeatherCycle), 그 차원의 바이옴·전리품 월드. 나머지(게임룰·난이도·보더·시간·시드·스폰)는 오버월드와 같다
+     * 늘 0 — 바닐라 advanceWeatherCycle), 그 차원의 바이옴·전리품 월드. 나머지(게임룰·보더·시간·시드·스폰)는 오버월드와 같다 — 난이도는 월드마다(Paper level.dat)
      * (바닐라 DerivedLevelData).
      */
     private final class DimensionServices extends org.domi.furnace.server.block.LevelServices.Delegating {
@@ -1498,8 +1973,17 @@ public final class ServerCore {
 
         private boolean sky() { return w.dimensionType().hasSkyLight(); }
 
+        @Override public boolean pvp() { return w.toggles().pvp(settings.get().pvp); }
+        @Override public org.domi.furnace.server.world.WorldToggles toggles() { return w.toggles(); }
+        @Override public boolean spawnMonsters() { return w.toggles().spawnMonsters(settings.get().spawnMonsters); }
+        @Override public boolean spawnAnimals() { return w.toggles().spawnAnimals(settings.get().spawnAnimals); }
+
         @Override public String dimension() { return w.dimension(); }
         @Override public void unpackContainerLoot(Object container) { unpackContainerLootIn(w, container); }
+        @Override public void unpackContainerLootForced(Object container) {
+            if (container instanceof org.domi.furnace.server.block.entity.ContainerBlockEntity c) unpackLoot(w, c, null, true);
+            else unpackContainerLootIn(w, container);
+        }
         @Override public boolean runSignCommand(Player player, int x, int y, int z, boolean front, String command) {
             return signCommand(w, player, x, y, z, front, command);
         }
@@ -1515,15 +1999,21 @@ public final class ServerCore {
             ServerCore.this.runBlockCommand(w, sink, command, done);
         }
         @Override public boolean ultraWarm() { return w.dimensionType().ultraWarm(); }
+        @Override public int difficulty() { return difficultyOf(w).get().id(); }   // Paper: 월드마다 level.dat 난이도
         @Override public boolean withinBorder(int x, int z) { return w.border().isWithinBounds(x, z); }   // 이 차원의 보더(네더는 중심 1/8)
         @Override public double[] borderBounds() { return bounds(w.border()); }
         @Override public boolean hasSkyLight() { return sky(); }
+        @Override public int skyDarken() { return w.skyDarkenCached(); }
         @Override public org.domi.furnace.server.world.DimensionType dimensionType() { return w.dimensionType(); }
         @Override public boolean isRaining() { return sky() && super.isRaining(); }
-        @Override public boolean isThundering() { return sky() && super.isThundering(); }
+        @Override public boolean isThundering() { return sky() && !w.dimensionType().hasCeiling() && super.isThundering(); }
         @Override public float rainLevel() { return sky() ? super.rainLevel() : 0f; }
+        @Override public float rainLevel(float delta) { return sky() ? super.rainLevel(delta) : 0f; }
+        @Override public float thunderLevel(float delta) { return sky() ? super.thunderLevel(delta) : 0f; }
         @Override public float thunderLevel() { return sky() ? super.thunderLevel() : 0f; }
         @Override public void forEachPlayer(java.util.function.Consumer<Player> c) { w.forEachPlayerHere(c); }
+        @Override public void forEachConnectedPlayer(java.util.function.Consumer<Player> c) { w.forEachConnectedPlayerHere(c); }
+        @Override public org.domi.furnace.server.world.PlayerRoster.Level playerIndex() { return w.playerIndex(); }
         @Override public org.domi.furnace.server.block.LevelServices.DimensionTravel dimensionTravel() { return w.travelService(); }
         @Override public String biomeAt(int x, int y, int z) { return lw.biomeAt(x, y, z); }
         @Override public boolean biomeIs(int x, int y, int z, String tag) {
@@ -1601,7 +2091,7 @@ public final class ServerCore {
             }
             fs.add(f.exceptionally(e -> {
                 Throwable c = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;
-                if (!(c instanceof org.domi.furnace.server.command.brigadier.CommandSyntaxException)) log.warn("표지판 글 풀기 실패({},{},{})", x, y, z, c);
+                if (!(c instanceof org.domi.furnace.server.command.brigadier.CommandSyntaxException)) log.warn(Lang.t("core.sign-text-failed", x, y, z), c);
                 return line;
             }));
         }
@@ -1821,14 +2311,57 @@ public final class ServerCore {
         return p.enforceSecureProfile && p.onlineMode && servicesKeys.canValidateProfileKeys();
     }
 
-    public void onHalt(Runnable r) { this.halt = r; }
+    /** /stop 이 단계를 마친 뒤 JVM 을 끝낼 함수. */
+    public void onHalt(java.util.function.IntConsumer exit) { this.haltExit = exit; }
 
-    public void onSaveAll(Runnable r) { this.saveAll = r; }
+    /** /stop 이 JVM 을 끝내기 전에 돌 종료 단계(JVM 종료 훅과 같은 객체 — 한 번만 돈다). */
+    public void shutdownSequence(ShutdownSequence seq) { this.shutdownSequence = seq; }
 
-    /** /stop — 종료 훅을 돈다. */
-    public void halt() { halt.run(); }
+    public void onSaveAll(SaveAll s) { this.saveAll = s; }
 
-    public void saveAll() { saveAll.run(); }
+    public void onSaveWorld(SaveWorld s) { this.saveWorld = s; }
+
+    private volatile java.util.function.BooleanSupplier savingState = () -> false;
+    /** 저장 진행 상태 공급자(FurnaceMain 이 저장 스레드의 상태를 건다). */
+    public void onSavingState(java.util.function.BooleanSupplier s) { this.savingState = s; }
+    /** 바닐라 MinecraftServer.isSaving: 저장(save-all·자동 저장·월드 저장)이 돌거나 줄에서 기다리는 동안 참. 아무 스레드. */
+    public boolean isSaving() { return savingState.getAsBoolean(); }
+
+    /** 다음 자동 저장(level.dat)이 돌 서버 틱 번호. 전역 스레드가 쓴다. */
+    private volatile long nextAutosaveTick = Long.MAX_VALUE;
+    public void nextAutosaveTick(long t) { this.nextAutosaveTick = t; }
+    /** 바닐라 MinecraftServer.ticksUntilAutosave: 다음 자동 저장까지 남은 서버 틱(이미 때가 지났으면 0, 예약이 없으면 자동 저장 주기). 아무 스레드. */
+    public int ticksUntilAutosave() {
+        long next = nextAutosaveTick;
+        if (next == Long.MAX_VALUE) return world.autosaveTicks();
+        return (int) Math.max(0L, Math.min(Integer.MAX_VALUE, next - serverTickCount));
+    }
+
+    /** Paper World#save: 그 월드만 저장을 시작한다(플레이어는 저장하지 않는다). 기다림은 저장 스레드에서. */
+    public java.util.concurrent.CompletableFuture<Void> saveWorldAsync(World world) { return saveWorld.save(world); }
+
+    /** 서버가 멈출 때: 머리 스킨 확인 서비스(전역)를 뗀다 — 멈춘 서버의 조회기가 남아 다음 서버·시험에서 쓰이지 않게. */
+    public void closeProfileFill() { org.domi.furnace.server.item.ProfileFill.uninstall(profileFill); }
+
+    /**
+     * /stop — 새 "Server Shutdown Thread" 에서 종료 단계(플러그인 끄기·저장)를 다 돈 뒤 JVM 을 끝낸다. Paper 처럼 onDisable 이 JVM 종료 훅보다
+     * 먼저 돌아야 플러그인이 자기 훅을 뗄 수 있다(H2 OnExitDatabaseCloser — 예전엔 exit 먼저라 LuckPerms 종료 때 NoClassDefFoundError).
+     * 부른 스레드(전역·명령)에서 exit 하면 훅과 교착이라 따로 띄운다.
+     */
+    public void halt() {
+        java.util.function.IntConsumer exit = haltExit;
+        if (exit == null) return;
+        ShutdownSequence.stopThread(() -> shutdownSequence, exit).start();
+    }
+
+    /**
+     * 바닐라 saveEverything(suppressLogs, flush, forced=true) 을 시작한다. 플레이어 저장 요청·level.dat 값은 부른 스레드에서 바로 뜨고,
+     * 기다림은 저장 스레드에서 한다 — /save-all 이 전역 스레드를 막지 않게(P-O14-10). flush 면 디스크 동기화까지 끝난 뒤 완료된다.
+     */
+    public java.util.concurrent.CompletableFuture<Void> saveAllAsync(boolean flush) { return saveAll.save(flush); }
+
+    /** 끝날 때까지 기다리는 판(flush 없음). 유지보수 스레드 전용 — 전역·region 스레드에서 부르지 않는다. */
+    public void saveAll() { saveAllAsync(false).join(); }
 
     public boolean autosaveEnabled() { return world.autosaveEnabled(); }
 
@@ -1841,9 +2374,14 @@ public final class ServerCore {
         return out;
     }
 
-    /** 바닐라 PlayerList.getPlayerByName: 대소문자 무시. */
+    /**
+     * 바닐라 PlayerList.getPlayerByName: 대소문자 무시. **접속 때의 이름**으로 찾는다(Paper/Spigot {@code playersByName} 은 접속 때 이름을 넣어 두고
+     * 프로필 이름을 바꿔도 따라가지 않는다 — D2). 그래서 {@code getPlayerExact}·이름 선택자·{@code /ban 진짜이름} 이 닉네임·스킨 플러그인 뒤에도 그대로 된다.
+     * Paper 의 퇴장 뒤 옛 이름 항목 누수는 따르지 않는다(접속자를 훑으므로 퇴장하면 사라진다).
+     * 현재(프로필) 이름 앞부분 일치는 호환의 {@code Bukkit.getPlayer(이름)} 이 {@code Player.name()} 으로 따로 훑는다.
+     */
     public Player playerByName(String name) {
-        for (Player p : players()) if (p.name().equalsIgnoreCase(name)) return p;
+        for (Player p : players()) if (p.joinName().equalsIgnoreCase(name)) return p;
         return null;
     }
 
@@ -1852,7 +2390,8 @@ public final class ServerCore {
         return null;
     }
 
-    public static GameProfile profileOf(Player p) { return new GameProfile(p.uuid(), p.name(), p.profileProperties()); }
+    /** 플레이어의 지금 게임 프로필(Paper getGameProfile) — op·화이트리스트·밴·권한은 엔티티 UUID 가 아니라 이것으로 본다. */
+    public static GameProfile profileOf(Player p) { return p.profile(); }
 
     private final java.util.List<java.util.function.Consumer<Text>> consoleListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -1922,13 +2461,25 @@ public final class ServerCore {
 
     public void broadcastRenderedChat(Player sender, Text senderName, Text content, org.domi.furnace.api.event.player.ChatRenderer renderer,
                                       java.util.Set<UUID> recipients) {
+        broadcastRenderedChat(sender, null, senderName, content, renderer, recipients);
+    }
+
+    /**
+     * Paper ChatProcessor(렌더러가 바뀐 채팅): 받는 사람마다 렌더러 줄을 서명 안 된 내용으로 실은 서명 채팅, 채팅 타입 paper:raw(내용만).
+     * message 가 null 이거나 paper:raw 가 레지스트리에 없거나 chat.unsigned-as-system 이면 서명 없는 시스템 메시지로 보낸다.
+     */
+    public void broadcastRenderedChat(Player sender, org.domi.furnace.server.chat.PlayerChatMessage message, Text senderName, Text content,
+                                      org.domi.furnace.api.event.player.ChatRenderer renderer, java.util.Set<UUID> recipients) {
+        var raw = org.domi.furnace.server.chat.ChatType.PAPER_RAW;
+        boolean signed = message != null && raw.registered() && !org.domi.furnace.server.config.OperatorOptions.current().unsignedChatAsSystem();
+        var bound = signed ? raw.bind(senderName) : null;
         var host = plugins();
         var source = host.player(sender);
         Text consoleLine;
         try {
             consoleLine = renderer.render(source, senderName, content, host.console());
         } catch (RuntimeException e) {
-            log.warn("채팅 렌더러 오류(콘솔)", e);
+            log.warn(Lang.t("core.chat-renderer-console"), e);
             consoleLine = org.domi.furnace.api.event.player.ChatRenderer.vanilla().render(source, senderName, content, host.console());
         }
         log.info("{}", consoleLine.getString());
@@ -1940,10 +2491,11 @@ public final class ServerCore {
             try {
                 line = renderer.render(source, senderName, content, host.player(p));
             } catch (RuntimeException e) {
-                log.warn("채팅 렌더러 오류({})", p.name(), e);
+                log.warn(Lang.t("core.chat-renderer-player", p.name()), e);
                 line = org.domi.furnace.api.event.player.ChatRenderer.vanilla().render(source, senderName, content, host.player(p));
             }
-            p.sendSystemMessage(line, false);
+            if (signed) sendChatMessage(p, message.withUnsignedContent(line), false, bound);
+            else p.sendSystemMessage(line, false);
         }
     }
 
@@ -1960,8 +2512,36 @@ public final class ServerCore {
             receiver.send(new org.domi.furnace.server.net.protocol.play.PlayerChatPacket(message, cache, bound));
             return null;
         });
-        if (!ok) receiver.kick(new org.domi.furnace.server.net.protocol.play.Disconnect(
-                Text.translatable("multiplayer.disconnect.too_many_pending_chats")));
+        if (!ok) kickOnGlobal(receiver, Text.translatable("multiplayer.disconnect.too_many_pending_chats"), org.domi.furnace.api.event.player.PlayerKickEvent.Cause.TOO_MANY_PENDING_CHATS);
+    }
+
+    /**
+     * Paper disconnectAsync: PlayerKickEvent 는 주(전역) 스레드에서 낸다. 전역이면 곧바로 킥하고, 아니면(채팅 스레드 등) 그 연결의 읽기를
+     * 멈춘 채 전역에 넘긴다 — 그사이 들어온 패킷이 킥 이벤트를 또 부르지 않게. 플러그인이 취소하면 다시 읽는다.
+     */
+    public void kickOnGlobal(Player p, Text reason, org.domi.furnace.api.event.player.PlayerKickEvent.Cause cause) {
+        kickOnGlobal(p, reason, cause, null);
+    }
+
+    /** {@link #kickOnGlobal(Player, Text, org.domi.furnace.api.event.player.PlayerKickEvent.Cause)} + 플러그인이 취소했을 때 부를 처리(null 가능). */
+    public void kickOnGlobal(Player p, Text reason, org.domi.furnace.api.event.player.PlayerKickEvent.Cause cause, Runnable onCancelled) {
+        var global = scheduler().global();
+        if (global instanceof org.domi.furnace.api.concurrent.ThreadOwner o && o.isOwnerThread()) {
+            if (!p.kick(new org.domi.furnace.server.net.protocol.play.Disconnect(reason), cause) && onCancelled != null) onCancelled.run();
+            return;
+        }
+        io.netty.channel.Channel ch = p.channel();
+        if (ch != null) ch.config().setAutoRead(false);
+        try {
+            global.execute(() -> {
+                if (!p.kick(new org.domi.furnace.server.net.protocol.play.Disconnect(reason), cause) && ch != null && !p.isDisconnected()) {
+                    ch.config().setAutoRead(true);   // 취소됐다 — Paper 처럼 다시 읽는다
+                }
+                if (onCancelled != null && !p.isDisconnected() && p.kickReason() == null) onCancelled.run();
+            });
+        } catch (java.util.concurrent.RejectedExecutionException closing) {   // 서버가 닫히는 중 — 이벤트 없이 끊는다
+            p.kickForced(new org.domi.furnace.server.net.protocol.play.Disconnect(reason));
+        }
     }
 
     public int operatorUserPermissionLevel() { return settings.get().opPermissionLevel; }

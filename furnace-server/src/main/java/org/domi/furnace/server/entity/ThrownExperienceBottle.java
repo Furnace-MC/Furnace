@@ -3,6 +3,7 @@ package org.domi.furnace.server.entity;
 
 import org.domi.furnace.server.block.ChunkLevel;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.ThrownExperienceBottle")
 public class ThrownExperienceBottle extends ThrowableProjectile {
     public ThrownExperienceBottle(ChunkLevel level, int id) { super(EntityType.EXPERIENCE_BOTTLE, level, id); }
 
@@ -15,7 +16,7 @@ public class ThrownExperienceBottle extends ThrowableProjectile {
         super.onHit(hit);
         level.levelEvent(null, 2002, blockPosition(), 0x385DC6);
         int amount = 3 + level.random().nextInt(5) + level.random().nextInt(5);
-        ExperienceOrb.award(level, x(), y(), z(), amount);
-        discard();
+        ExperienceOrb.award(level, x(), y(), z(), amount, ExperienceOrb.EXP_BOTTLE, ExperienceOrb.uuidOf(getOwner()), uuid());
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
     }
 }

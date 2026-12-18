@@ -3,10 +3,14 @@ package org.domi.furnace.server.entity.ai;
 
 import java.util.EnumSet;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.goal.Goal")
 public abstract class Goal {
     public enum Flag { MOVE, LOOK, JUMP, TARGET }
 
     private final EnumSet<Flag> flags = EnumSet.noneOf(Flag.class);
+
+    /** 호환 계층의 NMS 모양 객체(몹 목표 설계 M1 — 서버 목표 하나에 하나). 주인 스레드에서만 읽고 쓴다. */
+    public Object compatView;
 
     public abstract boolean canUse();
 

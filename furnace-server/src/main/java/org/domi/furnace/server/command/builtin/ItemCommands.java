@@ -10,11 +10,8 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
-import org.domi.furnace.api.text.HoverEvent;
 import org.domi.furnace.api.text.NamedTextColor;
 import org.domi.furnace.api.text.Text;
-import org.domi.furnace.api.text.TextColor;
-import org.domi.furnace.api.text.TextDecoration;
 import org.domi.furnace.server.command.CommandSource;
 import org.domi.furnace.server.command.EntityOps;
 import org.domi.furnace.server.command.arguments.EntityArgument;
@@ -37,7 +34,9 @@ import org.domi.furnace.server.item.FlatText;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.loot.Enchantment;
 import org.domi.furnace.server.loot.LootRegistries;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort({"net.minecraft.server.commands.GiveCommand", "net.minecraft.server.commands.ClearInventoryCommands", "net.minecraft.server.commands.EnchantCommand"})
 public final class ItemCommands {
     private ItemCommands() { }
 
@@ -126,7 +125,7 @@ public final class ItemCommands {
         ItemStack proto = item.createItemStack(1, false);
         int max = ItemArgument.maxStackSize(proto);
         boolean creative = p.vitals().isCreative();
-        synchronized (p.menuLock()) {
+        try (var menuHeld = p.menuLock().hold()) {
             int left = count;
             while (left > 0) {
                 int n = Math.min(max, left);
@@ -187,7 +186,7 @@ public final class ItemCommands {
     public static int clearOrCount(Player p, Predicate<ItemStack> pred, int maxCount) {
         boolean dry = maxCount == 0;
         int n = 0;
-        synchronized (p.menuLock()) {
+        try (var menuHeld = p.menuLock().hold()) {
             PlayerInventory inv = p.inventory();
             for (int i = 0; i < 41; i++) n += clearSlot(inv, PlayerInventory.windowSlot(i), pred, maxCount - n, dry);
             for (int i = 0; i < 4; i++) n += clearSlot(inv, 1 + i, pred, maxCount - n, dry);
@@ -261,7 +260,7 @@ public final class ItemCommands {
         if (level > e.maxLevel()) throw ERROR_LEVEL_TOO_HIGH.create(level, e.maxLevel());
         int n = 0;
         for (Player p : targets) {
-            synchronized (p.menuLock()) {
+            try (var menuHeld = p.menuLock().hold()) {
                 PlayerInventory inv = p.inventory();
                 int ws = inv.heldWindowSlot();
                 ItemStack s = inv.get(ws);
@@ -297,7 +296,17 @@ public final class ItemCommands {
     /** Enchantment.getFullname: 설명(저주는 빨강, 아니면 회색) + 레벨(최대 레벨이 1 인 레벨 1 은 생략). */
     public static Text fullName(Enchantment e, int level) {
         String[] ns = e.id().split(":", 2);
-        Text t = Text.translatable("enchantment." + ns[0] + "." + ns[1]);   // 가정: 데이터 팩 description 이 바닐라 기본 번역 키
+        Text t = null;
+        var dyn = org.domi.furnace.server.data.DynamicRegistries.current();
+        var def = dyn == null ? null : dyn.definition("minecraft:enchantment", e.id());
+        if (def != null && def.has("description")) {   // 바닐라 1.21: 데이터 팩 인챈트의 description 텍스트
+            try {
+                t = org.domi.furnace.api.text.serializer.JsonTextSerializer.json().deserialize(def.get("description").toString());
+            } catch (RuntimeException ex) {
+                t = null;
+            }
+        }
+        if (t == null) t = Text.translatable("enchantment." + ns[0] + "." + ns[1]);   // 정의가 없으면 바닐라 기본 번역 키
         t = t.colorIfAbsent(EnchantTools.isCurse(e.id()) ? NamedTextColor.RED : NamedTextColor.GRAY);
         if (level != 1 || e.maxLevel() != 1) t = t.append(Text.space()).append(Text.translatable("enchantment.level." + level));
         return t;
@@ -305,45 +314,11 @@ public final class ItemCommands {
 
     // ------------------------------------------------------------------ 아이템 이름
 
-    /** ItemStack.getHoverName: custom_name, 없으면 item_name(아이템 기본값). */
-    public static Text hoverName(ItemStack s) {
-        Object custom = ItemArgument.componentValue(s, "minecraft:custom_name");
-        if (custom instanceof String str) return FlatText.parse(str);
-        Object name = ItemArgument.componentValue(s, "minecraft:item_name");
-        if (name instanceof String str) return FlatText.parse(str);
-        // Item.getDescriptionId: 블록 아이템은 block.<ns>.<path>(바닐라 [Structure Block]), 그 밖은 item.<ns>.<path>
-        return Text.translatable(org.domi.furnace.server.recipe.RecipeManager.descriptionId(org.domi.furnace.server.data.ResourceId.parse(ItemTools.itemName(s))));
-    }
+    /** ItemStack.getHoverName({@link org.domi.furnace.server.item.ItemNames#hoverName}). */
+    public static Text hoverName(ItemStack s) { return org.domi.furnace.server.item.ItemNames.hoverName(s); }
 
-    /** ItemStack.getDisplayName: [이름] — 이름이 붙었으면 기울임, 희귀도 색, show_item 호버. */
-    public static Text displayName(ItemStack s) {
-        Text inner = Text.empty().append(hoverName(s));
-        if (ItemArgument.componentValue(s, "minecraft:custom_name") != null) inner = inner.decorate(TextDecoration.ITALIC);
-        Text out = Text.translatable("chat.square_brackets", inner);
-        if (!s.isEmpty()) {
-            String comps = s.patch().isEmpty() ? null : org.domi.furnace.server.item.Snbt.write(s.patch().toNbt());
-            out = out.color(rarityColor(s)).hoverEvent(new HoverEvent.ShowItem(ItemTools.itemName(s), s.count(), comps));
-        }
-        return out;
-    }
-
-    /** ItemStack.getRarity: 인챈트가 있으면 common·uncommon → rare, rare → epic. */
-    static TextColor rarityColor(ItemStack s) {
-        String r = ItemArgument.componentValue(s, "minecraft:rarity") instanceof String str ? str : "common";
-        if (!EnchantTools.levels(s, EnchantTools.ENCHANTMENTS).isEmpty()) {
-            r = switch (r) {
-                case "common", "uncommon" -> "rare";
-                case "rare" -> "epic";
-                default -> r;
-            };
-        }
-        return switch (r) {
-            case "uncommon" -> NamedTextColor.YELLOW;
-            case "rare" -> NamedTextColor.AQUA;
-            case "epic" -> NamedTextColor.LIGHT_PURPLE;
-            default -> NamedTextColor.WHITE;
-        };
-    }
+    /** ItemStack.getDisplayName({@link org.domi.furnace.server.item.ItemNames#displayName}). */
+    public static Text displayName(ItemStack s) { return org.domi.furnace.server.item.ItemNames.displayName(s); }
 
     /** Component.getString 근사: 번역 키는 서버 언어 표(en_us)로, 리터럴은 그대로. */
     private static String plain(Text t) {

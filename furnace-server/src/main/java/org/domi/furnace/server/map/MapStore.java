@@ -3,6 +3,7 @@
 // 번호는 0 부터(idcounts 에 map 이 없으면 -1 에서 시작해 +1). 파일이 없는 번호는 null(바닐라 MapItem.getSavedData 도 같다).
 package org.domi.furnace.server.map;
 
+import org.domi.furnace.api.GameVersion;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -15,13 +16,16 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.io.nbt.NbtIo;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.level.storage.DimensionDataStorage")
 public final class MapStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(MapStore.class);
-    private static final int DATA_VERSION = 3955;
+    private static final int DATA_VERSION = GameVersion.DATA_VERSION;
 
     private static volatile Path dataDir;
     private static final Map<Integer, MapData> CACHE = new ConcurrentHashMap<>();
@@ -30,7 +34,17 @@ public final class MapStore {
     private static int lastId = -1;
     private static boolean idsLoaded, idsDirty;
 
+    /** 지도 데이터가 처음 올라올 때(처음 읽음·새로 둠) 불리는 곳 — 서버가 MapInitializeEvent 로 이어 준다. */
+    private static volatile java.util.function.IntConsumer initializeListener;
+
     private MapStore() { }
+
+    public static void initializeListener(java.util.function.IntConsumer listener) { initializeListener = listener; }
+
+    private static void initialized(int id) {
+        var l = initializeListener;
+        if (l != null) l.accept(id);
+    }
 
     /** 월드를 열 때 world/data 를 건다. */
     public static void install(Path worldDir) {
@@ -40,6 +54,7 @@ public final class MapStore {
 
     public static void uninstall() {
         dataDir = null;
+        initializeListener = null;
         reset();
     }
 
@@ -70,10 +85,12 @@ public final class MapStore {
                 NbtCompound data = root.contains("data") ? root.getCompound("data") : root;
                 MapData loaded = MapData.load(data);
                 MapData prev = CACHE.putIfAbsent(id, loaded);
-                return prev != null ? prev : loaded;
+                if (prev != null) return prev;
+                initialized(id);   // 바닐라 getMapData: 디스크에서 처음 읽었을 때만 MapInitializeEvent
+                return loaded;
             }
         } catch (IOException | RuntimeException e) {
-            LOG.warn("지도 데이터 읽기 실패 map_{}", id, e);
+            LOG.warn(Lang.t("map.read-failed", id), e);
             MISSING.add(id);   // 매 틱 다시 읽으며 로그를 쏟지 않게
             return null;
         }
@@ -90,6 +107,7 @@ public final class MapStore {
         MISSING.remove(id);
         CACHE.put(id, data);
         data.setDirty();
+        initialized(id);   // 바닐라 setMapData 도 MapInitializeEvent 를 부른다
     }
 
     /** Level.getFreeMapId: idcounts 의 map 을 하나 올려 새 번호(첫 번호 0)를 준다. */
@@ -116,7 +134,7 @@ public final class MapStore {
                 if (data.containsNumber("map")) lastId = data.getIntOr0("map");
             }
         } catch (IOException | RuntimeException e) {
-            LOG.warn("idcounts.dat 읽기 실패", e);
+            LOG.warn(Lang.t("map.idcounts-read-failed"), e);
         }
     }
 
@@ -127,7 +145,7 @@ public final class MapStore {
         try {
             Files.createDirectories(dir);
         } catch (IOException e) {
-            LOG.warn("data 폴더를 만들지 못함", e);
+            LOG.warn(Lang.t("map.data-folder-failed"), e);
             return;
         }
         boolean writeIds;
@@ -162,7 +180,7 @@ public final class MapStore {
             }
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            LOG.error("지도 데이터 저장 실패 {}", file, e);
+            LOG.error(Lang.t("map.save-failed", file), e);
         }
     }
 }

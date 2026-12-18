@@ -2,6 +2,7 @@
 // 저장은 <월드>/data/scoreboard.dat(gzip {data:{Objectives, PlayerScores, Teams, DisplaySlots}, DataVersion}).
 package org.domi.furnace.server.scores;
 
+import org.domi.furnace.api.GameVersion;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -24,18 +25,23 @@ import org.domi.furnace.server.net.protocol.play.SetDisplayObjective;
 import org.domi.furnace.server.net.protocol.play.SetObjective;
 import org.domi.furnace.server.net.protocol.play.SetPlayerTeam;
 import org.domi.furnace.server.net.protocol.play.SetScore;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.server.ServerScoreboard")
 public final class ServerScoreboard extends Scoreboard {
 
     private static final Logger LOG = LoggerFactory.getLogger("Scoreboard");
-    private static final int DATA_VERSION = 3955;
+    private static final int DATA_VERSION = GameVersion.DATA_VERSION;
 
     private final Set<Objective> trackedObjectives = new HashSet<>();
     private final Supplier<Collection<Player>> players;
     private final Path file;
     private volatile boolean dirty;
+    /** 통계·기준 점수를 올릴 점수판들(Paper forAllObjectives — 주 점수판과 플러그인 점수판 전부). */
+    private volatile Supplier<? extends Collection<ServerScoreboard>> boards = () -> List.of(this);
 
     /**
      * @param players 지금 접속한 플레이어들(패킷 대상)
@@ -55,7 +61,7 @@ public final class ServerScoreboard extends Scoreboard {
                 NbtCompound root = NbtIo.readGzip(in);
                 b.load(root.tags().get("data") instanceof NbtCompound d ? d : root);
             } catch (IOException | RuntimeException e) {
-                LOG.warn("scoreboard.dat 읽기 실패 — 빈 점수판으로 시작", e);
+                LOG.warn(Lang.t("scoreboard.read-failed"), e);
             }
         }
         b.dirty = false;
@@ -121,6 +127,23 @@ public final class ServerScoreboard extends Scoreboard {
     public synchronized void removePlayerFromTeam(String player, PlayerTeam team) {
         super.removePlayerFromTeam(player, team);
         broadcast(SetPlayerTeam.player(team, player, false));
+        setDirty();
+    }
+
+    /** Paper addPlayersToTeam: 하나라도 새로 들어갔으면 넘긴 이름 전부를 한 패킷(참가)으로 보낸다. */
+    public synchronized boolean addPlayersToTeam(Collection<String> players, PlayerTeam team) {
+        boolean any = false;
+        for (String n : players) if (super.addPlayerToTeam(n, team)) any = true;
+        if (!any) return false;
+        broadcast(new SetPlayerTeam(team.name(), SetPlayerTeam.METHOD_JOIN, null, List.copyOf(players)));
+        setDirty();
+        return true;
+    }
+
+    /** Paper removePlayersFromTeam: 다 뺀 뒤 한 패킷(떠남). 팀에 없는 이름은 바닐라처럼 IllegalStateException. */
+    public synchronized void removePlayersFromTeam(Collection<String> players, PlayerTeam team) {
+        for (String n : players) super.removePlayerFromTeam(n, team);
+        broadcast(new SetPlayerTeam(team.name(), SetPlayerTeam.METHOD_LEAVE, null, List.copyOf(players)));
         setDirty();
     }
 
@@ -229,30 +252,49 @@ public final class ServerScoreboard extends Scoreboard {
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             dirty = true;
-            LOG.error("scoreboard.dat 저장 실패", e);
+            LOG.error(Lang.t("scoreboard.save-failed"), e);
         }
+    }
+
+    /** 플러그인 다리 손잡이(점수판과 함께 사라진다). */
+    private volatile Object apiHandle;
+
+    public Object apiHandle() { return apiHandle; }
+
+    public void apiHandle(Object handle) { this.apiHandle = handle; }
+
+    void boards(Supplier<? extends Collection<ServerScoreboard>> boards) { this.boards = boards; }
+
+    private void forAllBoards(ObjectiveCriteria c, ScoreHolder holder, Consumer<ScoreAccess> action) {
+        for (ServerScoreboard b : boards.get()) b.forAllObjectives(c, holder, action);
     }
 
     /** 통계가 올라갈 때(바닐라 ServerPlayer.awardStat 의 forAllObjectives(stat, …, add)). */
     public void onStat(Player p, String stat, int amount) {
         ObjectiveCriteria c = ObjectiveCriteria.forStat(stat);
-        if (c != null) forAllObjectives(c, ScoreHolder.of(p), s -> s.add(amount));
+        if (c != null) forAllBoards(c, ScoreHolder.of(p), s -> s.add(amount));
+    }
+
+    /** Paper CraftStatistic.setStatistic 의 forAllObjectives(stat, …, score.set(value)). */
+    public void onStatSet(Player p, String stat, int value) {
+        ObjectiveCriteria c = ObjectiveCriteria.forStat(stat);
+        if (c != null) forAllBoards(c, ScoreHolder.of(p), s -> s.set(value));
     }
 
     /** 바닐라 ServerPlayer.resetStat 의 forAllObjectives(stat, …, ScoreAccess::reset). */
     public void onStatReset(Player p, String stat) {
         ObjectiveCriteria c = ObjectiveCriteria.forStat(stat);
-        if (c != null) forAllObjectives(c, ScoreHolder.of(p), ScoreAccess::reset);
+        if (c != null) forAllBoards(c, ScoreHolder.of(p), ScoreAccess::reset);
     }
 
     /** 바닐라 updateScoreForCriteria: 기준의 모든 목표에서 값을 정한다. */
     public void updateForCriteria(Player p, ObjectiveCriteria c, int value) {
-        forAllObjectives(c, ScoreHolder.of(p), s -> s.set(value));
+        forAllBoards(c, ScoreHolder.of(p), s -> s.set(value));
     }
 
     /** 바닐라 forAllObjectives(c, holder, ScoreAccess::increment). */
     public void incrementCriteria(Player p, ObjectiveCriteria c) {
-        forAllObjectives(c, ScoreHolder.of(p), ScoreAccess::increment);
+        forAllBoards(c, ScoreHolder.of(p), ScoreAccess::increment);
     }
 
     /** 바닐라 handleTeamKill: killedName 의 팀 색에 맞는 기준(teamkill.색/killedByTeam.색)을 holder 에게 1 올린다. */
@@ -260,7 +302,7 @@ public final class ServerScoreboard extends Scoreboard {
         PlayerTeam t = getPlayersTeam(teamOfName);
         if (t == null) return;
         int id = t.color().id();
-        if (id >= 0 && id < byColor.length) forAllObjectives(byColor[id], holder, ScoreAccess::increment);
+        if (id >= 0 && id < byColor.length) forAllBoards(byColor[id], holder, ScoreAccess::increment);
     }
 
     Consumer<Packet> broadcaster() { return this::broadcast; }

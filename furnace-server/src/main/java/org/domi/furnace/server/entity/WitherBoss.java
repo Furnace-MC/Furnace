@@ -6,7 +6,6 @@ package org.domi.furnace.server.entity;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.UUID;
 import org.domi.furnace.api.text.Text;
 import org.domi.furnace.server.attribute.Attribute;
 import org.domi.furnace.server.attribute.AttributeMap;
@@ -22,11 +21,11 @@ import org.domi.furnace.server.entity.ai.navigation.FlyingPathNavigation;
 import org.domi.furnace.server.entity.ai.navigation.PathNavigation;
 import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
-import org.domi.furnace.server.net.protocol.play.BossEvent;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.boss.wither.WitherBoss")
 public class WitherBoss extends Monster implements RangedAttackMob {
-    public static final int DATA_TARGET_A = 16, DATA_TARGET_B = 17, DATA_TARGET_C = 18, DATA_ID_INV = 19;
+    public static final int DATA_TARGET_A = EntityDataIds.WitherBoss_DATA_TARGET_A, DATA_TARGET_B = EntityDataIds.WitherBoss_DATA_TARGET_B, DATA_TARGET_C = EntityDataIds.WitherBoss_DATA_TARGET_C, DATA_ID_INV = EntityDataIds.WitherBoss_DATA_ID_INV;
     private static final int[] TARGET_IDS = {DATA_TARGET_A, DATA_TARGET_B, DATA_TARGET_C};
     private static final int INVULNERABLE_TICKS = 220;
     private static final java.util.function.Predicate<Targetable> LIVING_SELECTOR =
@@ -36,11 +35,13 @@ public class WitherBoss extends Monster implements RangedAttackMob {
     private final int[] nextHeadUpdate = new int[2];
     private final int[] idleHeadUpdates = new int[2];
     private int destroyBlocksTick;
-    private final UUID bossId = UUID.randomUUID();
-    private final List<Player> bossViewers = new ArrayList<>();
+    /** bossEvent: 보라·통짜 막대, 화면 어둡게(이름은 만들 때의 getDisplayName). */
+    private final org.domi.furnace.server.bossbar.ServerBossEvent bossEvent;
 
     public WitherBoss(ChunkLevel level, int id) {
         super(EntityType.WITHER, level, id);
+        bossEvent = new org.domi.furnace.server.bossbar.ServerBossEvent(displayName(), 5, 0);   // PURPLE, PROGRESS
+        bossEvent.setFlags(org.domi.furnace.server.bossbar.ServerBossEvent.FLAG_DARKEN_SCREEN);
         moveControl = new FlyingMoveControl(this, 10, false);
         setHealth(maxHealth());
         xpReward = 50;
@@ -98,6 +99,13 @@ public class WitherBoss extends Monster implements RangedAttackMob {
 
     @Override protected String getDeathSound() { return "entity.wither.death"; }
 
+    /** Paper WitherBoss.canPortal(기본 거짓): API setCanTravelThroughPortals. */
+    private boolean canPortal;
+
+    public void setCanTravelThroughPortals(boolean v) { canPortal = v; }
+
+    @Override public boolean canUsePortal(boolean allowPassengers) { return canPortal; }
+
     public int getInvulnerableTicks() { return (Integer) entityData.get(DATA_ID_INV); }
 
     public void setInvulnerableTicks(int t) { entityData.set(DATA_ID_INV, t); }
@@ -118,34 +126,19 @@ public class WitherBoss extends Monster implements RangedAttackMob {
 
     // ------------------------------------------------------------------ 보스 바
 
-    /** bossEvent 이름 = getDisplayName(커스텀 이름 반영). */
-    private Text bossName() { return displayName(); }
+    public org.domi.furnace.server.bossbar.ServerBossEvent bossEvent() { return bossEvent; }
 
-    /** WitherBoss.setCustomName: 보스 바 이름도 바꾼다. */
+    /** WitherBoss.setCustomName·readAdditionalSaveData: 보스 바 이름도 바꾼다. */
     @Override
-    protected void onCustomNameChanged() {
-        for (Player p : bossViewers) if (!p.isDisconnected()) p.send(BossEvent.name(bossId, bossName()));
-    }
+    protected void onCustomNameChanged() { bossEvent.setName(displayName()); }
 
     @Override
-    public void onStartSeenBy(Player p) {
-        bossViewers.add(p);
-        p.send(BossEvent.add(bossId, bossName(), health() / maxHealth(), 5, 0, 1));   // 보라, 화면 어둡게
-    }
+    public void onStartSeenBy(Player p) { bossEvent.addPlayer(p); }
 
     @Override
-    public void onStopSeenBy(Player p) {
-        bossViewers.remove(p);
-        p.send(BossEvent.remove(bossId));
-    }
+    public void onStopSeenBy(Player p) { bossEvent.removePlayer(p); }
 
-    private float lastBossProgress = -1.0F;
-
-    private void broadcastBossProgress(float progress) {
-        if (progress == lastBossProgress) return;
-        lastBossProgress = progress;
-        for (Player p : bossViewers) if (!p.isDisconnected()) p.send(BossEvent.progress(bossId, progress));
-    }
+    private void broadcastBossProgress(float progress) { bossEvent.setProgress(progress); }
 
     // ------------------------------------------------------------------ 움직임·AI
 
@@ -211,11 +204,12 @@ public class WitherBoss extends Monster implements RangedAttackMob {
             int i = getInvulnerableTicks() - 1;
             broadcastBossProgress(1.0F - i / 220.0F);
             if (i <= 0) {
-                level.explode(this, x(), y() + bbHeight() * 0.85F, z(), 7.0F, false, level.destroyType("MOB"));
+                var prime = level.gameEvents().explosionPrime(this, 7.0F, false);   // Paper: 취소해도 소리·탄생은 그대로
+                if (prime != null) level.explode(this, x(), y() + bbHeight() * 0.85F, z(), prime.radius(), prime.fire(), level.destroyType("MOB"));
                 if (!isSilent()) level.globalLevelEvent(1023, blockPosition(), 0);
             }
             setInvulnerableTicks(i);
-            if (tickCount % 10 == 0) heal(10.0F);
+            if (tickCount % 10 == 0) heal(10.0F, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.WITHER_SPAWN);
         } else {
             super.customServerAiStep();
             for (int i = 1; i < 3; i++) {
@@ -261,14 +255,17 @@ public class WitherBoss extends Monster implements RangedAttackMob {
                             for (int pz = bz - j; pz <= bz + j; pz++) {
                                 Pos pos = new Pos(px, py, pz);
                                 int s = level.getBlockState(pos);
-                                if (canDestroy(s)) any = level.destroyBlock(pos, true) || any;
+                                // CraftBukkit(+Paper 새 상태): EntityChangeBlockEvent 를 막은 칸은 건너뛴다
+                                if (canDestroy(s) && org.domi.furnace.server.block.B.entityChange(level, this, pos, org.domi.furnace.server.block.B.fluidLeftover(s))) {
+                                    any = level.destroyBlock(pos, true) || any;
+                                }
                             }
                         }
                     }
                     if (any) level.levelEvent(null, 1022, blockPosition(), 0);
                 }
             }
-            if (tickCount % 20 == 0) heal(1.0F);
+            if (tickCount % 20 == 0) heal(1.0F, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.REGEN);
             broadcastBossProgress(health() / maxHealth());
         }
     }
@@ -335,7 +332,7 @@ public class WitherBoss extends Monster implements RangedAttackMob {
     /** WitherBoss.checkDespawn: 평화로움이면 사라지고, 아니면 무행동 시간만 0 으로(거리로 사라지지 않는다). */
     @Override
     public void checkDespawn() {
-        if (level.difficulty() == 0 && shouldDespawnInPeaceful()) discard();
+        if (level.difficulty() == 0 && shouldDespawnInPeaceful()) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         else noActionTime = 0;
     }
 

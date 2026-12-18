@@ -6,11 +6,14 @@ import org.domi.furnace.server.block.Dir;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.item.PrimedTnt")
 public class PrimedTnt extends Entity {
-    public static final int DATA_FUSE_ID = 8, DATA_BLOCK_STATE_ID = 9;
+    public static final int DATA_FUSE_ID = EntityDataIds.PrimedTnt_DATA_FUSE_ID, DATA_BLOCK_STATE_ID = EntityDataIds.PrimedTnt_DATA_BLOCK_STATE_ID;
     private Targetable owner;
     private java.util.UUID ownerUuid;
-    private float explosionPower = 4.0F;
+    /** Paper PrimedTnt.yield·isIncendiary(Bukkit Explosive): 폭발 세기·불. 저장하지 않는다(1.21.1 바닐라에는 explosion_power 가 없다). */
+    public float yield = 4.0F;
+    public boolean isIncendiary;
 
     public PrimedTnt(ChunkLevel level, int id) {
         super(EntityType.TNT, level, id);
@@ -39,6 +42,16 @@ public class PrimedTnt extends Entity {
     public int getFuse() { return (Integer) entityData.get(DATA_FUSE_ID); }
 
     public void setFuse(int fuse) { entityData.set(DATA_FUSE_ID, fuse); }
+
+    /** Paper CraftTNTPrimed.setSource: 불붙인 쪽을 바꾼다(null 이면 없앤다). */
+    public void setOwner(Targetable o) {
+        owner = o;
+        ownerUuid = o == null ? null : NeutralMob.uuidOf(o);
+    }
+
+    public int getBlockState() { return (Integer) entityData.get(DATA_BLOCK_STATE_ID); }
+
+    public void setBlockState(int state) { entityData.set(DATA_BLOCK_STATE_ID, state); }
 
     public Targetable getOwner() {
         if (owner != null && owner.isAlive()) return owner;
@@ -70,28 +83,29 @@ public class PrimedTnt extends Entity {
         int i = getFuse() - 1;
         setFuse(i);
         if (i <= 0) {
-            discard();
-            explode();
+            explode();   // Paper: 터진 뒤 지운다(바닐라는 반대 — 폭발 이벤트 동안 TNT 가 살아 있다)
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.EXPLODE);
         } else {
             updateInWaterStateAndDoFluidPushing();
         }
     }
 
+    /** PrimedTnt.explode(Paper): ExplosionPrimeEvent(세기 yield, 불 isIncendiary)를 취소하면 터지지 않는다. */
     private void explode() {
-        level.explode(this, x(), y() + bbHeight() / 16.0F, z(), explosionPower, false, level.destroyType("TNT"));
+        var prime = level.gameEvents().explosionPrime(this, yield, isIncendiary);
+        if (prime == null) return;
+        level.explode(this, x(), y() + bbHeight() / 16.0F, z(), prime.radius(), prime.fire(), level.destroyType("TNT"));
     }
 
     @Override
     protected void addAdditionalSaveData(NbtCompound tag) {
         tag.putShort("fuse", (short) getFuse());
-        if (explosionPower != 4.0F) tag.putFloat("explosion_power", explosionPower);
         if (ownerUuid != null) tag.putIntArray("owner", uuidToInts(ownerUuid));
     }
 
     @Override
     protected void readAdditionalSaveData(NbtCompound tag) {
         setFuse(tag.getIntOr0("fuse") == 0 && !tag.contains("fuse") ? 80 : tag.getIntOr0("fuse"));
-        if (tag.tags().get("explosion_power") instanceof Number n && n.floatValue() >= 0.0F && n.floatValue() <= 128.0F) explosionPower = n.floatValue();
         if (tag.tags().get("owner") instanceof int[] u && u.length == 4) ownerUuid = new java.util.UUID((long) u[0] << 32 | u[1] & 0xFFFFFFFFL, (long) u[2] << 32 | u[3] & 0xFFFFFFFFL);
     }
 }

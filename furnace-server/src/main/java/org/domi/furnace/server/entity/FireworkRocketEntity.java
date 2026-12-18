@@ -10,8 +10,9 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.FireworkRocketEntity")
 public class FireworkRocketEntity extends Projectile {
-    public static final int DATA_ID_FIREWORKS_ITEM = 8, DATA_ATTACHED_TO_TARGET = 9, DATA_SHOT_AT_ANGLE = 10;
+    public static final int DATA_ID_FIREWORKS_ITEM = EntityDataIds.FireworkRocketEntity_DATA_ID_FIREWORKS_ITEM, DATA_ATTACHED_TO_TARGET = EntityDataIds.FireworkRocketEntity_DATA_ATTACHED_TO_TARGET, DATA_SHOT_AT_ANGLE = EntityDataIds.FireworkRocketEntity_DATA_SHOT_AT_ANGLE;
     private int life, lifetime;
     /** 붙은 플레이어(바닐라 attachedToEntity — 저장하지 않는다). */
     private Player attached;
@@ -141,7 +142,7 @@ public class FireworkRocketEntity extends Projectile {
         broadcastEntityEvent((byte) 17);
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.EXPLODE, getOwner());   // cnk:135
         dealExplosionDamage();
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.EXPLODE);
     }
 
     @Override
@@ -180,7 +181,7 @@ public class FireworkRocketEntity extends Projectile {
         }
     }
 
-    private boolean canSee(double tx, double ty, double tz) { return org.domi.furnace.server.block.Clip.clipCollider(level, x(), y(), z(), tx, ty, tz).miss(); }
+    private boolean canSee(double tx, double ty, double tz) { return org.domi.furnace.server.block.Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(this), x(), y(), z(), tx, ty, tz).miss(); }
 
     @Override
     protected void addAdditionalSaveData(NbtCompound tag) {

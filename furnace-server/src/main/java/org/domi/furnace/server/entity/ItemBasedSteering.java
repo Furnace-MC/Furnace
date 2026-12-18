@@ -5,6 +5,7 @@ import org.domi.furnace.server.block.RandomSource;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ItemBasedSteering")
 public final class ItemBasedSteering {
     private final SynchedData data;
     private final int boostTimeId, saddleId;
@@ -37,6 +38,25 @@ public final class ItemBasedSteering {
     }
 
     public boolean isBoosting() { return boosting; }
+
+    /** Paper getBoostTicks: 가속 중이면 총 시간, 아니면 0. */
+    public int apiBoostTicks() { return boosting ? boostTimeTotal() : 0; }
+
+    /** Paper getCurrentBoostTicks: 가속 중이면 경과, 아니면 0. */
+    public int apiCurrentBoostTicks() { return boosting ? boostTime : 0; }
+
+    /** NMS ItemBasedSteering.setBoostTicks: 가속을 켜고 경과를 0 으로, 총 시간을 정한다. */
+    public void setBoostTicks(int ticks) {
+        boosting = true;
+        boostTime = 0;
+        data.set(boostTimeId, ticks);
+    }
+
+    /** Paper setCurrentBoostTicks 의 마지막 쓰기(검사는 부르는 쪽). */
+    public void setBoostTime(int v) { boostTime = v; }
+
+    /** 총 시간(검사용). */
+    public int totalBoostTicks() { return boostTimeTotal(); }
 
     private int boostTimeTotal() { return (Integer) data.get(boostTimeId); }
 

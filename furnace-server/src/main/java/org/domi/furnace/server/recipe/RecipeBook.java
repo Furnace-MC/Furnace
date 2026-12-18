@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.data.ResourceId;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.io.nbt.NbtIo;
@@ -15,6 +16,7 @@ import org.domi.furnace.server.net.protocol.play.RecipeBookUpdate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+@VanillaPort("net.minecraft.stats.ServerRecipeBook")
 public final class RecipeBook {
 
     private static final Logger log = LoggerFactory.getLogger(RecipeBook.class);
@@ -34,6 +36,9 @@ public final class RecipeBook {
 
     public synchronized boolean contains(ResourceId id) { return known.contains(id); }
 
+    /** 레시피 북에 있는 레시피 전부(바닐라 RecipeBook.known). */
+    public synchronized List<ResourceId> knownRecipes() { return List.copyOf(known); }
+
     public synchronized boolean willHighlight(ResourceId id) { return highlight.contains(id); }
 
     public synchronized boolean isOpen(int type) { return open[type]; }
@@ -46,6 +51,12 @@ public final class RecipeBook {
         open[type] = isOpen;
         filtering[type] = isFiltering;
     }
+
+    /** 강조 목록 사본. */
+    public synchronized List<ResourceId> highlighted() { return List.copyOf(highlight); }
+
+    /** 바닐라 RecipeBook.addHighlight. */
+    public synchronized void addHighlight(ResourceId id) { highlight.add(id); }
 
     /** 바닐라 removeHighlight(recipe_book_seen_recipe). */
     public synchronized void removeHighlight(ResourceId id) { highlight.remove(id); }
@@ -119,12 +130,17 @@ public final class RecipeBook {
      * recipes 가 null(데이터 팩 없이 뜬 서버)이면 검사 없이 그대로 둔다(저장 때 잃지 않게).
      */
     public synchronized void load(NbtCompound tag, RecipeManager recipes) {
+        known.clear();
+        highlight.clear();
+        merge(tag, recipes);
+    }
+
+    /** 바닐라 ServerRecipeBook.fromNbt 그대로 — 아는 레시피를 지우지 않고 더한다(Paper loadData 로 살아 있는 플레이어에 다시 읽을 때). */
+    public synchronized void merge(NbtCompound tag, RecipeManager recipes) {
         for (int t = 0; t < TYPES; t++) {
             open[t] = tag.getBoolean(KEYS[t][0]);
             filtering[t] = tag.getBoolean(KEYS[t][1]);
         }
-        known.clear();
-        highlight.clear();
         read(tag, "recipes", known, recipes);
         read(tag, "toBeDisplayed", highlight, recipes);
     }

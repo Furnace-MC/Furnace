@@ -5,8 +5,9 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Skeleton")
 public class Skeleton extends AbstractSkeleton {
-    public static final int DATA_STRAY_CONVERSION = 16;
+    public static final int DATA_STRAY_CONVERSION = EntityDataIds.Skeleton_DATA_STRAY_CONVERSION_ID;
     private int inPowderSnowTime;
     private int conversionTime;
 
@@ -39,6 +40,20 @@ public class Skeleton extends AbstractSkeleton {
             }
         }
         super.tick();
+    }
+
+    public int inPowderSnowTime() { return inPowderSnowTime; }
+
+    public int conversionTime() { return conversionTime; }
+
+    /** Paper CraftSkeleton.setConversionTime: 음수면 끝내기(-1·변환 표지 끄기), 아니면 변환 시작. */
+    public void setConversionTime(int ticks) {
+        if (ticks < 0) {
+            conversionTime = -1;
+            setFreezeConverting(false);
+        } else {
+            startFreezeConversion(ticks);
+        }
     }
 
     private void startFreezeConversion(int ticks) {

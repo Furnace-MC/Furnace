@@ -1,5 +1,6 @@
 package org.domi.furnace.compat.nms;
 
+import org.domi.furnace.api.GameVersion;
 import java.lang.invoke.MethodHandles;
 
 /**
@@ -17,7 +18,7 @@ import java.lang.invoke.MethodHandles;
 public final class CraftNames {
 
     /** CraftBukkit 1.21·1.21.1 의 패키지 접미사. */
-    public static final String VERSION = "v1_21_R1";
+    public static final String VERSION = GameVersion.CRAFT_PACKAGE_SUFFIX;
 
     static final String PLAIN = "org.bukkit.craftbukkit.";
     static final String VERSIONED = PLAIN + VERSION + ".";
@@ -83,6 +84,8 @@ public final class CraftNames {
             NmsReflect.classMissing(plugin, name);
             if (n == name) throw e;
             throw new ClassNotFoundException(name, e);
+        } catch (LinkageError e) {
+            throw initTrapAsMissing(e, n, name, plugin);
         }
     }
 
@@ -99,7 +102,19 @@ public final class CraftNames {
             NmsReflect.classMissing(plugin, name);
             if (n == name) throw e;
             throw new ClassNotFoundException(name, e);
+        } catch (LinkageError e) {
+            throw initTrapAsMissing(e, n, name, plugin);
         }
+    }
+
+    /**
+     * 전체 껍데기(T-260)의 클래스 초기화 덫이면 "클래스 없음"(ClassNotFoundException)으로 바꾼다 — 그 클래스는 PR 전에는 없었고, 흔한 감지 관용구
+     * {@code try { Class.forName(…) } catch (ClassNotFoundException e) { 대체 길 }} 이 그대로 대체 길로 가야 한다. 다른 연결 오류는 그대로 다시 던진다.
+     */
+    private static ClassNotFoundException initTrapAsMissing(LinkageError e, String resolved, String name, String plugin) throws LinkageError {
+        if (!NmsShell.isInitTrap(e, resolved)) throw e;
+        NmsReflect.classMissing(plugin, name);
+        return new ClassNotFoundException(name, e);
     }
 
     /** {@code loader.loadClass(name)} 대신(loader 가 null 이면 원래처럼 NullPointerException). */

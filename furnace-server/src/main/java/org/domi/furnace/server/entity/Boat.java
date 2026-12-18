@@ -14,11 +14,12 @@ import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
-public class Boat extends Entity implements Leashable {
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.vehicle.Boat")
+public class Boat extends Entity implements Leashable, HardCollider {
 
     /** VehicleEntity: 8 맞은 시간, 9 맞은 방향, 10 피해. Boat: 11 종류, 12·13 왼쪽·오른쪽 노, 14 거품 시간. */
-    public static final int DATA_ID_HURT = 8, DATA_ID_HURTDIR = 9, DATA_ID_DAMAGE = 10, DATA_ID_TYPE = 11, DATA_ID_PADDLE_LEFT = 12,
-            DATA_ID_PADDLE_RIGHT = 13, DATA_ID_BUBBLE_TIME = 14;
+    public static final int DATA_ID_HURT = EntityDataIds.VehicleEntity_DATA_ID_HURT, DATA_ID_HURTDIR = EntityDataIds.VehicleEntity_DATA_ID_HURTDIR, DATA_ID_DAMAGE = EntityDataIds.VehicleEntity_DATA_ID_DAMAGE, DATA_ID_TYPE = EntityDataIds.Boat_DATA_ID_TYPE, DATA_ID_PADDLE_LEFT = EntityDataIds.Boat_DATA_ID_PADDLE_LEFT,
+            DATA_ID_PADDLE_RIGHT = EntityDataIds.Boat_DATA_ID_PADDLE_RIGHT, DATA_ID_BUBBLE_TIME = EntityDataIds.Boat_DATA_ID_BUBBLE_TIME;
 
     /** Boat.Type: 순번이 데이터 값. 판자·아이템 이름. */
     public enum Type {
@@ -50,6 +51,9 @@ public class Boat extends Entity implements Leashable {
     private double waterLevel;
     private float landFriction;
     private Status status, oldStatus;
+    /** Paper 필드(바닐라 물리에는 쓰이지 않고 플러그인이 읽고 쓴다): 최고 속도·감속·육지 보트. */
+    public double maxSpeed = 0.4, occupiedDeceleration = 0.2, unoccupiedDeceleration = -1;
+    public boolean landBoats;
     private double lastYd;
     private boolean isAboveBubbleColumn, bubbleColumnDirectionIsDown;
 
@@ -105,6 +109,9 @@ public class Boat extends Entity implements Leashable {
 
     public Status status() { return status; }
 
+    /** 아직 틱 전이라도 지금 상태를 계산해 돌려준다(Paper CraftBoat.getStatus). */
+    public Status currentStatus() { return getStatus(); }
+
     // ------------------------------------------------------------------ 성질
 
     @Override public boolean canBeCollidedWith() { return true; }
@@ -114,7 +121,12 @@ public class Boat extends Entity implements Leashable {
     @Override public boolean isPickable() { return !isRemoved(); }
 
     /** canVehicleCollide(this, e). */
-    public boolean canCollideWith(Entity e) { return (e.canBeCollidedWith() || e.isPushable()) && !isPassengerOfSameVehicle(e); }
+    @Override public boolean canCollideWith(Entity e) { return (e.canBeCollidedWith() || e.isPushable()) && !isPassengerOfSameVehicle(e); }
+
+    /** canVehicleCollide(this, 플레이어): 플레이어는 단단하지 않으니 밀 수 있으면(LivingEntity.isPushable) 부딪힌다. */
+    @Override public boolean canCollideWithPlayer(Player p) { return p.isPushableByEntities() && !isPassengerOfSameVehicle(p); }
+
+    @Override public boolean collidesOnlyWithHardColliders() { return false; }
 
     @Override protected double defaultGravity() { return 0.04; }
 
@@ -161,7 +173,7 @@ public class Boat extends Entity implements Leashable {
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, attacker);   // VehicleEntity.hurt: source.getEntity()
         boolean creative = attacker instanceof Player p && p.vitals().isCreative();
         if ((creative || !(getDamage() > 40.0F))) {
-            if (creative) discard();
+            if (creative) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         } else {
             destroy(attacker);
         }
@@ -402,7 +414,7 @@ public class Boat extends Entity implements Leashable {
         if (oldStatus == Status.IN_AIR && status != Status.IN_AIR && status != Status.ON_LAND) {
             waterLevel = y() + bbHeight() * 1.0;
             double ny = getWaterLevelAbove() - bbHeight() + 0.101;
-            if (level.noCollision(boundingBox().move(0.0, ny - y(), 0.0))) {
+            if (level.noCollision(this, boundingBox().move(0.0, ny - y(), 0.0))) {
                 setPos(x(), ny, z());
                 setDeltaMovement(vx(), 0.0, vz());
                 lastYd = 0.0;
@@ -499,7 +511,7 @@ public class Boat extends Entity implements Leashable {
             for (float[] dim : poses) {
                 for (Vec3 s : spots) {
                     double hw = dim[0] / 2.0F;
-                    if (DismountHelper.canDismountTo(level, new AABB(s.x() - hw, s.y(), s.z() - hw, s.x() + hw, s.y() + dim[1], s.z() + hw))) return s;
+                    if (DismountHelper.canDismountTo(level, r, new AABB(s.x() - hw, s.y(), s.z() - hw, s.x() + hw, s.y() + dim[1], s.z() + hw))) return s;
                 }
             }
         }
@@ -618,9 +630,9 @@ public class Boat extends Entity implements Leashable {
 
     /** Boat.remove(cov.a): 파괴되는 제거면 끈을 푼다(끈 아이템 포함). */
     @Override
-    public void remove(RemovalReason reason) {
+    public void remove(RemovalReason reason, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause cause) {
         if (reason.shouldDestroy() && isLeashed()) dropLeash(true, true);
-        super.remove(reason);
+        super.remove(reason, cause);
     }
 
     @Override protected void removeAfterChangingDimensions() { dropLeash(true, false); }

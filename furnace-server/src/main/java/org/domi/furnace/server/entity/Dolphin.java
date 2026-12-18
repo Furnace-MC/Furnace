@@ -20,13 +20,14 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Dolphin")
 public class Dolphin extends WaterAnimal {
     /** canBeLeashed(디컴파일 y): 돌고래(cfm)는 맬 수 있다. */
     @Override
     public boolean canBeLeashed() { return true; }
 
 
-    public static final int DATA_TREASURE_POS = 16, DATA_GOT_FISH = 17, DATA_MOISTNESS = 18;
+    public static final int DATA_TREASURE_POS = EntityDataIds.Dolphin_TREASURE_POS, DATA_GOT_FISH = EntityDataIds.Dolphin_GOT_FISH, DATA_MOISTNESS = EntityDataIds.Dolphin_MOISTNESS_LEVEL;
     public static final int TOTAL_AIR_SUPPLY = 4800;
     private static final int TOTAL_MOISTNESS_LEVEL = 2400;
 
@@ -130,7 +131,7 @@ public class Dolphin extends WaterAnimal {
                 setItemSlot(EquipmentSlot.MAINHAND, stack);
                 setDropChance(EquipmentSlot.MAINHAND, 2.0F);
                 ie.broadcastTake(this, stack.count());
-                ie.discard();
+                ie.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
             }
         }
     }
@@ -320,7 +321,7 @@ public class Dolphin extends WaterAnimal {
 
         @Override
         public void start() {
-            { var pl = player; pl.runOnOwner(() -> pl.vitals().addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.DOLPHINS_GRACE, 100))); }
+            { var pl = player; pl.runOnOwner(() -> pl.vitals().addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.DOLPHINS_GRACE, 100), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.DOLPHIN)); }
         }
 
         @Override
@@ -336,7 +337,7 @@ public class Dolphin extends WaterAnimal {
             if (dx * dx + dy * dy + dz * dz < 6.25) dolphin.getNavigation().stop();
             else dolphin.getNavigation().moveTo(player, speedModifier);
             if (player.swimming && dolphin.level().random().nextInt(6) == 0) {
-                { var pl = player; pl.runOnOwner(() -> pl.vitals().addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.DOLPHINS_GRACE, 100))); }
+                { var pl = player; pl.runOnOwner(() -> pl.vitals().addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.DOLPHINS_GRACE, 100), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.DOLPHIN)); }
             }
         }
     }

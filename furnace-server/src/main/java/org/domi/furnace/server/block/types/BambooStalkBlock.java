@@ -1,6 +1,7 @@
 // 바닐라 BambooStalkBlock: 대나무 줄기. 위로 자라며 꼭대기 쪽 잎(none/small/large)을 옮기고, 높이 16 에서 멈춘다.
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockBehavior;
 import org.domi.furnace.server.block.BlockLevel;
@@ -11,6 +12,7 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.block.Prop;
 import org.domi.furnace.server.block.RandomSource;
 
+@VanillaPort("net.minecraft.world.level.block.BambooStalkBlock")
 public class BambooStalkBlock extends BlockBehavior implements BonemealableBlock {
 
     static final Prop AGE = B.prop("age"), LEAVES = B.prop("leaves"), STAGE = B.prop("stage");
@@ -43,7 +45,7 @@ public class BambooStalkBlock extends BlockBehavior implements BonemealableBlock
     @Override
     public void randomTick(int state, BlockLevel level, Pos pos, RandomSource random) {
         if (STAGE.intValue(state) != 0) return;
-        if (random.nextInt(3) == 0 && level.isEmptyBlock(pos.above()) && level.getRawBrightness(pos.above(), 0) >= 9) {
+        if (random.nextFloat() < (100 / (100.0f * 3)) && level.isEmptyBlock(pos.above()) && level.getRawBrightness(pos.above(), 0) >= 9) {
             int height = heightBelow(level, pos) + 1;
             if (height < 16) growBamboo(state, level, pos, random, height);
         }
@@ -131,5 +133,11 @@ public class BambooStalkBlock extends BlockBehavior implements BonemealableBlock
         int i = 0;
         while (i < 16 && B.is(level.getBlockState(pos.below(i + 1)), BAMBOO)) i++;
         return i;
+    }
+
+    /** 바닐라: 충돌 모양을 칸마다 정해진 가로 어긋남(OffsetType.XZ, 최대 0.25)만큼 옮긴다. */
+    @Override
+    public org.domi.furnace.server.block.Shape getCollisionShape(int state, BlockLevel level, Pos pos, org.domi.furnace.server.block.CollisionContext ctx) {
+        return INFO.collisionShape(state).move(offsetXZ(pos, 0.25F, false), 0, offsetXZ(pos, 0.25F, true));
     }
 }

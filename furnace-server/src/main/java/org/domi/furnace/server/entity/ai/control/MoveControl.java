@@ -6,6 +6,7 @@ import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.entity.Mob;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.control.MoveControl")
 public class MoveControl {
     public static final float MIN_SPEED = 5.0E-4F, MIN_SPEED_SQR = 2.5000003E-7F;
     protected static final int MAX_TURN = 90;
@@ -72,7 +73,7 @@ public class MoveControl {
                 mob.setZza(0.0F);
                 return;
             }
-            float target = (float) (Mth.atan2(dz, dx) * 180.0F / (float) Math.PI) - 90.0F;
+            float target = (float) (Mth.atan2(dz, dx) * 57.2957763671875) - 90.0F;
             mob.setYRot(rotlerp(mob.yRot(), target, 90.0F));
             mob.setSpeed((float) (speedModifier * mob.attributeValue(Attribute.MOVEMENT_SPEED)));
             Pos pos = mob.blockPosition();

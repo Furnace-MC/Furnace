@@ -4,6 +4,7 @@ package org.domi.furnace.server.entity;
 import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.block.Explosion;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.windcharge.WindCharge")
 public class WindCharge extends AbstractWindCharge {
     private static final Explosion.Calculator CALC = new Explosion.WindCalculator(1.22F);
     private int noDeflectTicks = 5;
@@ -17,11 +18,6 @@ public class WindCharge extends AbstractWindCharge {
     public void tick() {
         if (noDeflectTicks > 0) noDeflectTicks--;
         super.tick();
-    }
-
-    @Override
-    protected boolean canHitTarget(Targetable t) {
-        return (noDeflectTicks <= 0 || t != getOwner()) && super.canHitTarget(t);
     }
 
     /** WindCharge.deflect: 던진 직후 5틱은 튕겨 내지 못한다. */

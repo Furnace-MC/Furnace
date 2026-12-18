@@ -48,6 +48,8 @@ class CancelContractTest {
         TABLE.put("BlockIgniteEvent", new Entry(Kind.CLIENT_PREDICTED, E2E + "blockIgniteCancelKeepsFireOutAndResendsBlock"));
         TABLE.put("BlockBurnEvent", new Entry(Kind.SERVER_DRIVEN, BLOCKS + "burnEventReachesSubscriberAndCancelKeepsPlanks"));
         TABLE.put("BlockExplodeEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "blockExplodeNamesTheBedAndKeepEntityExplodeQuiet"));
+        TABLE.put("BlockDestroyEvent", new Entry(Kind.SERVER_DRIVEN, "plugin.PluginApiBlockDestroyTest#cancelKeepsBlockAndDropsNothing",
+                "block.DestroyBlockEventOrderTest#cancelLeavesBlockAndDoesNothing"));
         TABLE.put("BlockFromToEvent", new Entry(Kind.SERVER_DRIVEN, BLOCKS + "fromToCancelStopsWater"));
         TABLE.put("BlockGrowEvent", new Entry(Kind.SERVER_DRIVEN, BLOCKS + "growCancelKeepsCropAge"));
         TABLE.put("BlockPhysicsEvent", new Entry(Kind.SERVER_DRIVEN, BLOCKS + "physicsCancelKeepsTorchWithoutSupport"));
@@ -58,14 +60,26 @@ class CancelContractTest {
                 E2E + "entitySpawnCancelKeepsArmorStandItemAndResendsHand", E2E + "entitySpawnCancelClearsFishingHook",
                 STAGE3 + "projectileAndItemSpawnAreSubEventsOfEntitySpawn"));
         TABLE.put("EntityBreedEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "breedCancelKeepsParentsInLoveAndNoChild"));
+        TABLE.put("EntityChangeBlockEvent", new Entry(Kind.SERVER_DRIVEN, "plugin.PluginApiEntityChangeBlockTest#fallingBlockStartCancelKeepsBlockAndAddsNoEntity",
+                "plugin.PluginApiEntityChangeBlockTest#fallingBlockLandingCancelDiscardsWithoutPlacing", "plugin.PluginApiEntityChangeBlockTest#breakDoorReachesChangeBlockSubscriberAndCancels"));
         TABLE.put("EntityDamageEvent", new Entry(Kind.SERVER_DRIVEN, WORLD + "spawnDamageDeathEventsAndCancellation"));
         TABLE.put("EntityDeathEvent", new Entry(Kind.SERVER_DRIVEN, WORLD + "entityDeathEventCarriesDropsAndCancelKeepsMobAliveWithGear"));
         TABLE.put("EntityExplodeEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "entityExplodeCanEditListAndCancel"));
         TABLE.put("EntityTameEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "tameCancelKeepsWolfWild"));
+        TABLE.put("EntityPotionEffectEvent", new Entry(Kind.SERVER_DRIVEN, "plugin.PotionEffectEventTest#mobAddChangeCancelAndOverride",
+                "plugin.PotionEffectEventTest#mobRemoveClearAndCancelledClearKeepsEffect", "plugin.PotionEffectEventTest#playerAddCancelClearAndExpiration"));
+        TABLE.put("EntityToggleSitEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "toggleSitCancelKeepsPoseAndLoadDoesNotFire"));
         TABLE.put("EntityTargetEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "targetEventFiresOnChangeOnlyAndCancelKeepsOldTarget"));
+        TABLE.put("EntityRegainHealthEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "regainHealthCancelKeepsHealthAndAmountIsUsed"));
+        TABLE.put("ExplosionPrimeEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "explosionPrimeCancelKeepsCreeperAndTntIsStillRemoved"));
+        TABLE.put("CreeperPowerEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "creeperPowerAndIgniteCancelKeepState"));
+        TABLE.put("CreeperIgniteEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "creeperPowerAndIgniteCancelKeepState"));
+        TABLE.put("PigZombieAngerEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "pigZombieAngerCancelClearsTargetAndSetsTime"));
         TABLE.put("ProjectileHitEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "projectileHitCancelLetsSnowballFlyOn"));
         // --- 인벤토리
         TABLE.put("InventoryClickEvent", new Entry(Kind.CLIENT_PREDICTED, E2E + "inventoryClickCancelResendsWholeMenu"));
+        TABLE.put("TradeSelectEvent", new Entry(Kind.CLIENT_PREDICTED, E2E + "tradeSelectCancelKeepsSelectionAndResendsWindow"));
+        TABLE.put("AnvilDamagedEvent", new Entry(Kind.SERVER_DRIVEN, "plugin.PluginBlockMenuE2ETest#anvilDamageCancelKeepsBlockAndPluginCanChooseTheShape"));
         TABLE.put("InventoryOpenEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "inventoryOpenCancelOpensNothing"));
         TABLE.put("InventoryMoveItemEvent", new Entry(Kind.SERVER_DRIVEN, BLOCKS + "hopperMoveCanChangeItemAndCancel"));
         TABLE.put("FurnaceBurnEvent", new Entry(Kind.SERVER_DRIVEN, "block.FurnaceBlockEntityTest#furnaceBurnCancelKeepsFuelAndFireOut"));
@@ -80,6 +94,9 @@ class CancelContractTest {
         TABLE.put("PlayerItemHeldEvent", new Entry(Kind.CLIENT_PREDICTED, E2E + "itemHeldCancelResendsSelectedSlot"));
         TABLE.put("PlayerItemConsumeEvent", new Entry(Kind.CLIENT_PREDICTED, E2E + "consumeCancelKeepsFoodAndResendsHand"));
         TABLE.put("PlayerToggleFlightEvent", new Entry(Kind.CLIENT_PREDICTED, E2E + "toggleFlightCancelResendsAbilities"));
+        TABLE.put("PlayerJumpEvent", new Entry(Kind.CLIENT_PREDICTED, "entity.PlayerMotionTest#playerJumpEventCarriesFromAndToAndCancelRevertsWithoutJumping", "entity.PlayerMotionTest#cancelledJumpRevertsToTheHandlersFromAndResetsTheMoveEventBase"));
+        TABLE.put("PlayerVelocityEvent", new Entry(Kind.SERVER_DRIVEN, "entity.PlayerKnockbackShadowTest#velocityEventCancelKeepsTheMarkAndSendsNothingThenRetries",
+                "entity.PlayerKnockbackShadowTest#cancelledVelocityEventOnMeleeNeitherSendsNorRevertsNorClearsTheMark"));
         TABLE.put("PlayerMoveEvent", new Entry(Kind.CLIENT_PREDICTED, E2E + "moveCancelTeleportsBackAndKeepsPosition", WORLD + "cancelledMoveOnCheckedPathCorrectsOnceBypassingTeleportEvent"));
         TABLE.put("PlayerToggleSneakEvent", new Entry(Kind.CLIENT_INPUT, E2E + "toggleSneakAndSprintCancelKeepServerState"));
         TABLE.put("PlayerToggleSprintEvent", new Entry(Kind.CLIENT_INPUT, E2E + "toggleSneakAndSprintCancelKeepServerState"));
@@ -87,9 +104,15 @@ class CancelContractTest {
         TABLE.put("PlayerPickupItemEvent", new Entry(Kind.SERVER_DRIVEN, WORLD + "playerMoveDropAndPickupEventsCanCancel"));
         TABLE.put("PlayerTeleportEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "teleportCancelKeepsPositionAndSendsNothing"));
         TABLE.put("PlayerGameModeChangeEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "gameModeChangeCancelKeepsMode"));
+        TABLE.put("PlayerSetSpawnEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "spawnChangeCancelKeepsRespawnPoint"));
+        TABLE.put("PlayerSpawnChangeEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "spawnChangeEventCancelKeepsRespawnPoint"));
         TABLE.put("PlayerBedEnterEvent", new Entry(Kind.SERVER_DRIVEN, "entity.PlayerSleepingTest#bedEnterCancelLeavesPlayerAwakeAndBedFree"));
+        TABLE.put("PlayerItemMendEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "mendEventAdjustsOrCancelsRepair"));
+        TABLE.put("PlayerStartSpectatingEntityEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "spectateEventsCancelKeepCamera"));
+        TABLE.put("PlayerStopSpectatingEntityEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "spectateEventsCancelKeepCamera"));
         TABLE.put("PlayerKickEvent", new Entry(Kind.SERVER_DRIVEN, STAGE3 + "kickEventChangesReasonOrCancels"));
         TABLE.put("AsyncChatEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "chatCancelBroadcastsNothing"));
+        TABLE.put("AsyncPlayerSendSuggestionsEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "sendSuggestionsCancelSendsNoResponse"));
         TABLE.put("PlayerCommandPreprocessEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "commandPreprocessCancelRunsNothing"));
         // --- 3단계 셋째 묶음(블록 형성·탈것·양조·마법 부여·포털·책·낚시) — 모두 서버가 시작하거나 서버 답을 기다리는 변화
         TABLE.put("BlockFadeEvent", new Entry(Kind.SERVER_DRIVEN, FORM + "coralBlockFadeCancelKeepsLiveCoral"));
@@ -103,17 +126,34 @@ class CancelContractTest {
         TABLE.put("VehicleEnterEvent", new Entry(Kind.SERVER_DRIVEN, FORM + "vehicleAndMountEventsFireInOrderAndCancelStopsRiding"));
         TABLE.put("VehicleExitEvent", new Entry(Kind.SERVER_DRIVEN, FORM + "vehicleAndMountEventsFireInOrderAndCancelStopsRiding"));
         TABLE.put("EntityPortalEvent", new Entry(Kind.SERVER_DRIVEN, "entity.PortalCancelTest#entityPortalCancelStopsTheTravel"));
+        TABLE.put("EntityTeleportEvent", new Entry(Kind.SERVER_DRIVEN, "plugin.EntityTeleportApiTest#cancelKeepsEntityWhereItIs",
+                "entity.EntityPortalChangeDimensionEventsTest#cancelKeepsThePigInThePortal"));
+        TABLE.put("EntityPortalExitEvent", new Entry(Kind.SERVER_DRIVEN, "plugin.EntityTeleportApiTest#cancelledPortalExitKeepsTheDestinationAndStillMoves"));
         TABLE.put("PlayerPortalEvent", new Entry(Kind.SERVER_DRIVEN, "net.DimensionChangeTest#playerPortalCancelKeepsPlayerInOverworld"));
+        TABLE.put("WeatherChangeEvent", new Entry(Kind.SERVER_DRIVEN, "world.WorldClockEventsTest#naturalRainChangeAsksFirstAndCancelKeepsTheValue"));
+        TABLE.put("ThunderChangeEvent", new Entry(Kind.SERVER_DRIVEN, "world.WorldClockEventsTest#pluginApiUsesPluginCauseAndCancelKeepsOnlyThatValue"));
+        TABLE.put("TimeSkipEvent", new Entry(Kind.SERVER_DRIVEN, "world.WorldClockEventsTest#nightSkipAsksTimeSkipBeforeMovingAndCancelAlsoKeepsSleepersInBed"));
+        TABLE.put("LightningStrikeEvent", new Entry(Kind.SERVER_DRIVEN, "entity.LightningStrikeEventTest#strikeAsksWithTheCauseAndCancelKeepsTheBoltOut"));
         TABLE.put("PortalCreateEvent", new Entry(Kind.SERVER_DRIVEN, "entity.PortalCancelTest#portalCreateCancelLeavesTheFrameEmpty"));
         TABLE.put("WorldUnloadEvent", new Entry(Kind.SERVER_DRIVEN, "world.MultiWorldTest#unloadEventCancelKeepsWorldLoaded"));
         TABLE.put("PlayerEditBookEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "editBookCancelLeavesBookAlone"));
         TABLE.put("PlayerFishEvent", new Entry(Kind.SERVER_DRIVEN, E2E + "fishCastCancelThrowsNoHookAndLeavesRodAlone"));
         // --- 접속 단계(핸드셰이크): 취소하면 로그인 끊기 패킷만 나가고 서버 상태는 만들어지지 않는다
         TABLE.put("PlayerHandshakeEvent", new Entry(Kind.SERVER_DRIVEN, "net.LoginPhaseEventsTest#cancelledHandshakeDisconnectsBeforeLogin"));
+        // --- 전리품: 쪼개기·섞기 뒤에 불리고 취소하면 컨테이너를 건드리지 않는다(호환 계층 LootGenerateEventTest 가 Bukkit 쪽을 증명)
+        TABLE.put("LootGenerateEvent", new Entry(Kind.SERVER_DRIVEN, "loot.LootGenerateReviewTest#cancelLeavesTheContainerUntouched"));
+        // 다시 채우기: 털 수 없으면 취소된 채로 시작, 취소하면 채우지 않고 표·기록 그대로(호환 계층 EventBridgeTest 가 Bukkit 쪽)
+        TABLE.put("LootableReplenishEvent", new Entry(Kind.SERVER_DRIVEN, "loot.LootableReplenishTest#cancelledReplenishLeavesContainerUntouched"));
+        // --- 월드 경계(서버 설정자에서 불린다): 취소하면 크기·중심이 그대로, 처리기가 고친 값이 쓰인다
+        TABLE.put("WorldBorderCenterChangeEvent", new Entry(Kind.SERVER_DRIVEN, "world.WorldBorderEventsTest#centerChangeCanBeCancelledAndChanged"));
+        TABLE.put("WorldBorderBoundsChangeEvent", new Entry(Kind.SERVER_DRIVEN, "world.WorldBorderEventsTest#boundsChangeCanBeCancelledAndChanged"));
         // --- 서버
         TABLE.put("FunctionExecuteEvent", new Entry(Kind.SERVER_DRIVEN, "command.exec.FunctionHookTest#cancellingExecuteSkipsWholeFunctionBodyOnly"));
+        TABLE.put("GameRuleChangeEvent", new Entry(Kind.SERVER_DRIVEN, "command.builtin.GameRuleEventTest#cancelledGameruleKeepsValueAndStillSucceeds"));
         TABLE.put("FunctionCommandEvent", new Entry(Kind.SERVER_DRIVEN, "command.exec.FunctionHookTest#commandEventSeesEachLineAndCanCancelOne"));
         TABLE.put("ServerCommandEvent", new Entry(Kind.SERVER_DRIVEN, "plugin.PluginSystemTest#eventBusOrdersByPriorityAndHonorsCancellation"));
+        TABLE.put("AsyncTabCompleteEvent", new Entry(Kind.SERVER_DRIVEN, "net.TabCompleteEventTest#handledCancelledAndFallbackFollowPaper"));
+        TABLE.put("AsyncPlayerSendSuggestionsEvent", new Entry(Kind.SERVER_DRIVEN, "net.TabCompleteEventTest#sendSuggestionsCancelStopsTheResponse"));
         TABLE.put("RemoteServerCommandEvent", new Entry(Kind.SERVER_DRIVEN, "remote.RconCoreTest#remoteServerCommandEventCanRewriteOrCancel"));
     }
 

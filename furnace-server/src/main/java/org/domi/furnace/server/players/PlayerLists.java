@@ -8,7 +8,9 @@ import java.nio.file.Path;
 import org.domi.furnace.server.config.ServerPropertiesFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.server.dedicated.DedicatedPlayerList")
 public final class PlayerLists {
 
     private static final Logger log = LoggerFactory.getLogger(PlayerLists.class);
@@ -19,9 +21,14 @@ public final class PlayerLists {
     private final UserWhiteList whitelist;
     private final ServerPropertiesFile settings;
     private volatile boolean doWhiteList;
+    private final Path directory;
+
+    /** 서버 작업 디렉터리(목록 파일이 있는 곳). */
+    public Path directory() { return directory; }
 
     /** dir: 서버 작업 디렉터리(바닐라는 현재 디렉터리 기준 상대 경로). */
     public PlayerLists(Path dir, ServerPropertiesFile settings) {
+        this.directory = dir;
         this.settings = settings;
         this.bans = new UserBanList(dir.resolve("banned-players.json"));
         this.ipBans = new IpBanList(dir.resolve("banned-ips.json"));

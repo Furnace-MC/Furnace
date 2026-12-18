@@ -18,11 +18,12 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.horse.AbstractHorse")
 public abstract class AbstractHorse extends Animal {
 
     /** AbstractHorse.isPushable: 누가 타고 있으면 밀리지 않는다. */
     @Override public boolean isPushable() { return !isVehicle() && super.isPushable(); }
-    public static final int DATA_ID_FLAGS = 17;
+    public static final int DATA_ID_FLAGS = EntityDataIds.AbstractHorse_DATA_ID_FLAGS;
     public static final int FLAG_TAME = 2, FLAG_SADDLE = 4, FLAG_BRED = 8, FLAG_EATING = 16, FLAG_STANDING = 32, FLAG_OPEN_MOUTH = 64;
     private static final TargetingConditions MOMMY_TARGETING = TargetingConditions.forNonCombat().range(16.0).ignoreLineOfSight().selector(t -> t instanceof AbstractHorse h && h.isBred());
     /** 한 줄에 놓이는 칸(저장·인벤토리 크기 계산에 쓰는 열 수)와 인벤토리: 0번 칸이 안장. */
@@ -107,6 +108,9 @@ public abstract class AbstractHorse extends Animal {
 
     public boolean isStanding() { return getFlag(FLAG_STANDING); }
 
+    /** Paper setForceStanding(javap): 눕기 플래그(32)만 바꾼다 — setStanding 과 달리 풀 뜯기를 멈추지 않는다. */
+    public void setForceStanding(boolean v) { setFlag(FLAG_STANDING, v); }
+
     public void setStanding(boolean v) {
         if (v) setEating(false);
         setFlag(FLAG_STANDING, v);
@@ -124,7 +128,19 @@ public abstract class AbstractHorse extends Animal {
         return t;
     }
 
-    public int getMaxTemper() { return 100; }
+    private int maxDomestication = defaultMaxDomestication();
+
+    /** Paper 생성자가 maxDomestication 에 넣는 기본값(말 100, 라마 30). */
+    protected int defaultMaxDomestication() { return 100; }
+
+    /** Paper maxDomestication 필드(기본 100): getMaxTemper 가 이 값을 돌려준다. */
+    public int getMaxTemper() { return maxDomestication; }
+
+    public void setMaxTemper(int v) { maxDomestication = v; }
+
+    public boolean isMouthOpen() { return getFlag(FLAG_OPEN_MOUTH); }
+
+    public void setMouthOpen(boolean v) { setFlag(FLAG_OPEN_MOUTH, v); }
 
     public UUID getOwnerUUID() { return ownerUUID; }
 
@@ -273,6 +289,29 @@ public abstract class AbstractHorse extends Animal {
 
     /** 지금 인벤토리(0 안장, 1.. 상자 칸)를 메뉴용 Container 로 — 이 배열에 매인다(createInventory 로 바뀌면 hasInventoryChanged). */
     public org.domi.furnace.server.menu.Container inventoryContainer() { return new HorseContainer(this, inventory); }
+
+    /**
+     * 플러그인 API 칸 번호(0 안장, 1 몸통 갑옷, 2.. 상자 칸 — HorseInventoryMenu 와 같은 차례)로 읽는다.
+     * 인벤토리 배열이 바뀐 뒤(createInventory)에도 지금 배열을 읽는다.
+     */
+    public ItemStack containerSlot(int slot) {
+        if (slot == 1) return getItemBySlot(EquipmentSlot.BODY);
+        int i = slot == 0 ? 0 : slot - 1;
+        return i >= 0 && i < inventory.length ? inventory[i] : ItemStack.EMPTY;
+    }
+
+    /** {@link #containerSlot} 의 쓰기: 몸통 갑옷은 setBodyArmorItem(장착 소리 포함), 나머지는 SimpleContainer.setItem 처럼 칸을 바꾸고 containerChanged. */
+    public void setContainerSlot(int slot, ItemStack s) {
+        ItemStack v = s == null ? ItemStack.EMPTY : s;
+        if (slot == 1) {
+            setBodyArmorItem(v);
+            return;
+        }
+        int i = slot == 0 ? 0 : slot - 1;
+        if (i < 0 || i >= inventory.length) throw new IndexOutOfBoundsException("slot " + slot);
+        inventory[i] = v;
+        containerChanged();
+    }
 
     /** hasInventoryChanged(container): 창이 쥔 인벤토리가 지금 것이 아니다. */
     public boolean hasInventoryChanged(org.domi.furnace.server.menu.Container c) { return !(c instanceof HorseContainer h && h.items == inventory); }
@@ -440,7 +479,7 @@ public abstract class AbstractHorse extends Animal {
         if (random.nextInt(200) == 0) moveTail();
         super.aiStep();
         if (isAlive()) {
-            if (random.nextInt(900) == 0 && deathTime == 0) heal(1.0F);
+            if (random.nextInt(900) == 0 && deathTime == 0) heal(1.0F, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.REGEN);
             if (canEatGrass()) {
                 if (!isEating() && random.nextInt(300) == 0 && B.is(level.getBlockState(blockPosition().below()), "minecraft:grass_block")) setEating(true);
                 if (isEating() && ++eatingCounter > 50) {
@@ -547,20 +586,20 @@ public abstract class AbstractHorse extends Animal {
                 heal = 4.0F; age = 60; temperDelta = 5;
                 if (isTamed() && getAge() == 0 && canFallInLove()) {
                     used = true;
-                    setInLove(p);
+                    setInLove(p, s);
                 }
             }
             case "minecraft:golden_apple", "minecraft:enchanted_golden_apple" -> {
                 heal = 10.0F; age = 240; temperDelta = 10;
                 if (isTamed() && getAge() == 0 && canFallInLove()) {
                     used = true;
-                    setInLove(p);
+                    setInLove(p, s);
                 }
             }
             default -> { }
         }
         if (health() < maxHealth() && heal > 0.0F) {
-            heal(heal);
+            heal(heal, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.EATING);
             used = true;
         }
         if (isBaby() && age > 0) {
@@ -608,6 +647,7 @@ public abstract class AbstractHorse extends Animal {
         tag.putBoolean("Bred", isBred());
         tag.putInt("Temper", getTemper());
         tag.putBoolean("Tame", isTamed());
+        if (maxDomestication != defaultMaxDomestication()) tag.putInt("Bukkit.MaxDomestication", maxDomestication);   // Paper 는 늘 쓰지만 기본값일 때는 생략한다(NBT Paper 키 정책)
         if (ownerUUID != null) tag.putIntArray("Owner", uuidToInts(ownerUUID));
         if (!inventory[0].isEmpty()) tag.putCompound("SaddleItem", ItemStackNbt.write(inventory[0]));
     }
@@ -619,6 +659,7 @@ public abstract class AbstractHorse extends Animal {
         setBred(tag.getBoolean("Bred"));
         setTemper(tag.getIntOr0("Temper"));
         setTamed(tag.getBoolean("Tame"));
+        if (tag.tags().get("Bukkit.MaxDomestication") instanceof Number n) maxDomestication = n.intValue();
         if (tag.tags().get("Owner") instanceof int[] u && u.length == 4) {
             ownerUUID = new UUID((long) u[0] << 32 | u[1] & 0xFFFFFFFFL, (long) u[2] << 32 | u[3] & 0xFFFFFFFFL);
         }

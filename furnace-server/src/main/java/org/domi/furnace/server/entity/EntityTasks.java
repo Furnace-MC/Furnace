@@ -3,6 +3,7 @@
 // 넣기·취소·retire 는 아무 스레드에서(이 객체의 모니터로 보호), 작업 실행은 tick() 을 부른 소유 스레드에서 모니터 밖에서 한다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.server.i18n.Lang;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -89,7 +90,7 @@ public final class EntityTasks {
             try {
                 e.task.run();
             } catch (Throwable t) {
-                org.slf4j.LoggerFactory.getLogger(EntityTasks.class).error("[PLUGIN] 엔티티 작업 실패", t);
+                org.slf4j.LoggerFactory.getLogger(EntityTasks.class).error(Lang.t("plugin.entity-task-failed"), t);
             }
             if (e.period > 0 && !e.cancelled) {
                 boolean again;
@@ -112,6 +113,14 @@ public final class EntityTasks {
         }
     }
 
+    /**
+     * 차원(또는 같은 레벨 관문)을 건너 새로 만든 엔티티가 이 대기열을 이어 받는다(Paper restoreFrom 의 CraftEntity#setHandle — 플러그인이 쥔 객체와
+     * EntityScheduler 가 새 엔티티를 따라간다). 이미 retire 됐으면 아무것도 안 한다. 새 엔티티의 레벨 스레드에서, 레벨에 넣기 전에 부른다.
+     */
+    public synchronized void rebind(Object newOwner) {
+        if (!retired) owner = newOwner;
+    }
+
     /** 엔티티가 사라졌다 — 더 받지 않고, 돌지 않은(취소되지 않은) 작업마다 retired 를 한 번 부른다. 부른 스레드에서. 두 번째부터는 아무것도 안 한다. */
     public void retire() {
         List<Entry> left;
@@ -131,7 +140,7 @@ public final class EntityTasks {
         try {
             e.retired.run();
         } catch (Throwable t) {
-            org.slf4j.LoggerFactory.getLogger(EntityTasks.class).error("[PLUGIN] 엔티티 작업 retired 콜백 실패", t);
+            org.slf4j.LoggerFactory.getLogger(EntityTasks.class).error(Lang.t("plugin.entity-task-retired-failed"), t);
         }
     }
 }

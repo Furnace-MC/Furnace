@@ -10,7 +10,9 @@ import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.item.FuelRegistry;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.world.BlockEntityContainer;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.AbstractFurnaceMenu")
 public class FurnaceMenu extends ContainerBackedMenu {
 
     public static final int INGREDIENT_SLOT = 0, FUEL_SLOT = 1, RESULT_SLOT = 2, SLOT_COUNT = 3, INV_SLOT_START = 3, INV_SLOT_END = 30,
@@ -74,7 +76,7 @@ public class FurnaceMenu extends ContainerBackedMenu {
 
     private static boolean isBucket(ItemStack s) { return "minecraft:bucket".equals(ItemTools.itemName(s)); }
 
-    private boolean canSmelt(ItemStack stack) {
+    public boolean canSmelt(ItemStack stack) {
         var rm = owner.recipes();
         return rm != null && rm.findCooking(be.recipeType(), stack) != null;
     }
@@ -116,5 +118,22 @@ public class FurnaceMenu extends ContainerBackedMenu {
         if (stack.count() == result.count()) return ItemStack.EMPTY;
         slot.onTake(player, stack);
         return result;
+    }
+
+    /** 바닐라 {@code AbstractFurnaceMenu#isLit}: 태우는 시간(데이터 0)이 남았다. */
+    public boolean isLit() { return dataValue(0) > 0; }
+
+    /** 바닐라 {@code AbstractFurnaceMenu#getBurnProgress}: 굽는 진행(데이터 2) / 굽는 시간(데이터 3), 0..1. */
+    public float getBurnProgress() {
+        int progress = dataValue(2);
+        int total = dataValue(3);
+        return total != 0 && progress != 0 ? Math.max(0.0F, Math.min(1.0F, (float) progress / (float) total)) : 0.0F;
+    }
+
+    /** 바닐라 {@code AbstractFurnaceMenu#getLitProgress}: 태우는 시간(데이터 0) / 연료 총 틱(데이터 1, 0 이면 200), 0..1. */
+    public float getLitProgress() {
+        int duration = dataValue(1);
+        if (duration == 0) duration = 200;
+        return Math.max(0.0F, Math.min(1.0F, (float) dataValue(0) / (float) duration));
     }
 }

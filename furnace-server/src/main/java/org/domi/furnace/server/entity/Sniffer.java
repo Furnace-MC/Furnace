@@ -23,8 +23,9 @@ import org.domi.furnace.server.item.ItemContext;
 import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.sniffer.Sniffer")
 public class Sniffer extends Animal {
-    public static final int DATA_STATE = 17, DATA_DROP_SEED_AT_TICK = 18;
+    public static final int DATA_STATE = EntityDataIds.Sniffer_DATA_STATE, DATA_DROP_SEED_AT_TICK = EntityDataIds.Sniffer_DATA_DROP_SEED_AT_TICK;
     public static final int EGG_DROP_COOLDOWN_TICKS = 48000;
 
     public enum State {
@@ -107,9 +108,15 @@ public class Sniffer extends Animal {
     public State getState() { return State.byId((Integer) entityData.get(DATA_STATE)); }
 
     private Sniffer setState(State state) {
-        entityData.set(DATA_STATE, state.id());
-        refreshBabyDimensions();   // onSyncedDataUpdated(DATA_STATE) → refreshDimensions
+        entityData.set(DATA_STATE, state.id());   // 훅이 크기를 다시 잰다
         return this;
+    }
+
+    /** Sniffer.onSyncedDataUpdated: 상태 칸이 바뀌면 refreshDimensions(애니메이션 상태는 클라이언트 쪽이라 두지 않음). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_STATE) refreshDimensions();
+        super.onSyncedDataUpdated(index);
     }
 
     /** Sniffer.getDefaultDimensions: 파는 중이면 scalable(1.9, 1.75 - 0.4).withEyeHeight(0.81) × 나이 배율. */
@@ -171,7 +178,7 @@ public class Sniffer extends Animal {
         if (success) storeExploredPosition(getOnPos());
     }
 
-    Optional<Pos> calculateDigPosition() {
+    public Optional<Pos> calculateDigPosition() {
         for (int i = 0; i < 5; i++) {
             double[] v = LandRandomPos.getPos(this, 10 + 2 * i, 3);
             if (v == null) continue;
@@ -183,7 +190,7 @@ public class Sniffer extends Animal {
         return Optional.empty();
     }
 
-    boolean canDig() {
+    public boolean canDig() {
         return !isPanicking() && !isTempted() && !isBaby() && !isInWater() && onGround() && canDig(getHeadBlock().below());
     }
 
@@ -206,14 +213,14 @@ public class Sniffer extends Animal {
         }
     }
 
-    private Sniffer storeExploredPosition(Pos pos) {
+    public Sniffer storeExploredPosition(Pos pos) {
         List<GlobalPos> list = getExploredPositions().limit(20L).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         list.add(0, new GlobalPos(level.dimension(), pos));
         getBrain().setMemory(MemoryModuleType.SNIFFER_EXPLORED_POSITIONS, list);
         return this;
     }
 
-    private java.util.stream.Stream<GlobalPos> getExploredPositions() {
+    public java.util.stream.Stream<GlobalPos> getExploredPositions() {
         return getBrain().getMemory(MemoryModuleType.SNIFFER_EXPLORED_POSITIONS).stream().flatMap(java.util.Collection::stream);
     }
 
@@ -285,4 +292,11 @@ public class Sniffer extends Animal {
     /** Sniffer.playStepSound: sniffer.step 크기 0.15(블록 소리를 쓰지 않는다). */
     @Override
     protected void playStepSound(org.domi.furnace.server.block.Pos pos, int state) { playSound("minecraft:entity.sniffer.step", 0.15F, 1.0F); }
+
+    /** Paper removeExploredLocation: 그 차원의 그 칸을 기억에서 뺀다. */
+    public void removeExploredPosition(Pos pos) {
+        GlobalPos g = new GlobalPos(level.dimension(), pos);
+        List<GlobalPos> kept = getExploredPositions().filter(p -> !p.equals(g)).collect(java.util.stream.Collectors.toList());
+        getBrain().setMemory(MemoryModuleType.SNIFFER_EXPLORED_POSITIONS, kept);
+    }
 }

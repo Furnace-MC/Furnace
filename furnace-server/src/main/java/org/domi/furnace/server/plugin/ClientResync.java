@@ -41,7 +41,7 @@ public final class ClientResync {
 
     /** 열린 창(없으면 인벤토리 창)의 모든 칸과 커서를 다시 보낸다 — Bukkit updateInventory. */
     public static void inventory(Player p) {
-        synchronized (p.menuLock()) {
+        try (var menuHeld = p.menuLock().hold()) {
             var menu = p.containerMenu() != null ? p.containerMenu() : p.inventoryMenu();
             if (menu != null) menu.sendAllDataToRemote();   // 연결이 없는 시험용 플레이어는 창이 없다
         }
@@ -61,7 +61,7 @@ public final class ClientResync {
     public static void block(Player p, BlockLevel level, Pos pos) {
         p.send(new BlockUpdate(pos.x(), pos.y(), pos.z(), level.getBlockState(pos)));
         if (level.getBlockEntity(pos) instanceof BlockEntity be && be.hasUpdatePacket()) {
-            p.send(new BlockEntityDataPacket(pos.x(), pos.y(), pos.z(), be.typeId(), be.updateTag()));
+            p.send(new BlockEntityDataPacket(pos.x(), pos.y(), pos.z(), be.typeId(), be.sentUpdateTag()));
         }
     }
 
@@ -71,7 +71,7 @@ public final class ClientResync {
      */
     public static ItemStack returnToSlot(Player p, int windowSlot, ItemStack stack) {
         PlayerInventory inv = p.inventory();
-        synchronized (inv) {
+        try (var slotsHeld = inv.holdSlots()) {
             ItemStack cur = inv.get(windowSlot);
             if (cur.isEmpty()) {
                 inv.set(windowSlot, stack);

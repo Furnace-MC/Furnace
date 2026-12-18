@@ -2,6 +2,7 @@
 // 패킷마다 독립된 zlib 스트림이라 결과 바이트는 연결별 CompressionEncoder 출력과 똑같다.
 package org.domi.furnace.server.net.io;
 
+import org.domi.furnace.server.i18n.Lang;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -24,18 +25,11 @@ public final class SharedChunkFrames {
 
     /**
      * 채널 이벤트 루프에서 부른다. 보낼 메시지(ByteBuf 또는 Precompressed)를 만든다.
-     * 플러그인 패킷 리스너가 붙은 연결이면 먼저 거친다 — 취소되면 null(보내지 않는다).
+     * 플러그인 패킷 리스너가 붙은 연결이면 먼저 거친다({@link org.domi.furnace.server.net.PacketTaps#outbound}) — 취소되면 null(보내지 않는다).
      */
     public static Object encode(Channel ch, Packet packet) {
-        org.domi.furnace.server.net.PacketTap tap = ch.attr(org.domi.furnace.server.net.PacketTap.KEY).get();
-        if (tap != null) {
-            Packet out = tap.outbound(packet);
-            if (out == null) {
-                packet.discard();
-                return null;
-            }
-            packet = out;
-        }
+        packet = org.domi.furnace.server.net.PacketTaps.outbound(ch, packet);
+        if (packet == null) return null;
         if (packet instanceof LevelChunkWithLight l && l.shared() != null
                 && ch.pipeline().get("compress") instanceof CompressionEncoder enc) {
             byte[] frame = frame(enc, l.shared());
@@ -102,7 +96,7 @@ public final class SharedChunkFrames {
             compressAndCache(pe.enc, body);
         } catch (RuntimeException e) {
             // 미리 압축은 최적화일 뿐이다 — 실패해도 본문 직렬화는 성공해야 하고, 보낼 때 이벤트 루프가 예전처럼 압축한다.
-            org.slf4j.LoggerFactory.getLogger(SharedChunkFrames.class).warn("[NET] 청크 미리 압축 실패 — 보낼 때 압축한다", e);
+            org.slf4j.LoggerFactory.getLogger(SharedChunkFrames.class).warn(Lang.t("net.chunk-precompress-failed"), e);
         }
     }
 }

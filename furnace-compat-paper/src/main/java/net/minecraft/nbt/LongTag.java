@@ -3,6 +3,13 @@ package net.minecraft.nbt;
 /** long 태그. */
 public final class LongTag extends NumericTag {
 
+    /** 바닐라 {@code LongTag.TYPE}: 이 클래스 안의 익명 종류(이름·표시 이름·isValue 는 바닐라 1.21.1 jar 와 대조). */
+    public static final TagType<LongTag> TYPE = new TagType<>() {
+        @Override public String getName() { return "LONG"; }
+        @Override public String getPrettyName() { return "TAG_Long"; }
+        @Override public boolean isValue() { return true; }
+    };
+
     private final long data;
 
     LongTag(long data) { this.data = data; }
@@ -18,6 +25,12 @@ public final class LongTag extends NumericTag {
 
     @Override
     public byte getId() { return TAG_LONG; }
+
+    /** 바닐라: 메모리 크기 어림(NbtAccounter 가 쓰는 값과 같은 셈). */
+    @Override
+    public int sizeInBytes() {
+        return 16;
+    }
 
     @Override
     public LongTag copy() { return this; }

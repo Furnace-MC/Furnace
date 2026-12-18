@@ -1,5 +1,5 @@
-// 서버가 플레이어를 같은 차원 안에서 옮기기 직전 — 텔레포트를 요청한 스레드에서 불린다(region 소유 스레드가 아닐 수 있다). 취소하면 옮기지 않는다.
-// 차원 이동·원인 구분은 다음 단계.
+// 서버가 플레이어를 옮기기 직전에 텔레포트를 요청한 스레드에서 불린다. region 소유 스레드가 아닐 수 있다. 취소하면 옮기지 않는다.
+// 같은 차원 안 이동과 플러그인의 다른 월드 텔레포트(to 의 월드가 다르다)에 불린다. 포털·명령 차원 이동과 원인 구분은 다음 단계에서 다룬다.
 package org.domi.furnace.api.event.player;
 
 import org.domi.furnace.api.entity.Player;
@@ -10,6 +10,7 @@ public final class PlayerTeleportEvent extends PlayerEvent implements Cancellabl
 
     private final Location from;
     private final Location to;
+    private final String cause;
     private boolean cancelled;
 
     @Override
@@ -19,10 +20,19 @@ public final class PlayerTeleportEvent extends PlayerEvent implements Cancellabl
     public void setCancelled(boolean cancelled) { this.cancelled = cancelled; }
 
     public PlayerTeleportEvent(Player player, Location from, Location to) {
+        this(player, from, to, "UNKNOWN");
+    }
+
+    /** cause: Bukkit TeleportCause 이름(예: SPECTATE). 아직 원인을 아는 곳은 관전 시점 이동(SPECTATE)뿐이고 나머지는 UNKNOWN 이다. */
+    public PlayerTeleportEvent(Player player, Location from, Location to, String cause) {
         super(player);
         this.from = from;
         this.to = to;
+        this.cause = cause;
     }
+
+    /** 원인 이름(Bukkit TeleportCause 와 같은 글자). 모르면 "UNKNOWN". */
+    public String cause() { return cause; }
 
     public Location from() { return from; }
 

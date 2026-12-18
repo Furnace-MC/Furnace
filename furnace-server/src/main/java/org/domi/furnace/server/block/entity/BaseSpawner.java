@@ -8,6 +8,7 @@ package org.domi.furnace.server.block.entity;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.BlockLevel;
 import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.block.Pos;
@@ -19,6 +20,7 @@ import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.io.nbt.NbtIo;
 import org.domi.furnace.server.net.io.nbt.NbtList;
 
+@VanillaPort("net.minecraft.world.level.BaseSpawner")
 public abstract class BaseSpawner {
 
     /** SpawnData: 엔티티 태그 + (선택) 빛 조건 + (선택) 장비 원본. */
@@ -113,8 +115,8 @@ public abstract class BaseSpawner {
     }
 
     /** isNearPlayer: 칸 가운데에서 requiredPlayerRange 안에 살아 있는 관전자 아닌 플레이어. */
-    private boolean isNearPlayer(ChunkLevel level, Pos pos) {
-        return level.hasNearbyAlivePlayer(pos.x() + 0.5, pos.y() + 0.5, pos.z() + 0.5, requiredPlayerRange);
+    public boolean isNearPlayer(ChunkLevel level, Pos pos) {
+        return level.hasNearbyAlivePlayerThatAffectsSpawning(pos.x() + 0.5, pos.y() + 0.5, pos.z() + 0.5, requiredPlayerRange);
     }
 
     public void serverTick(ChunkLevel level, Pos pos) {
@@ -228,6 +230,48 @@ public abstract class BaseSpawner {
         broadcastEvent(level, pos, 1);
     }
 
+    /** Paper Spawner#resetTimer(PaperSharedSpawnerLogic): 바닐라 delay 그대로(레벨 난수·이벤트 1). */
+    public void resetTimer(BlockLevel level, Pos pos) { delay(level, pos); }
+
+    /** Paper Spawner#setSpawnedItem: 다음 데이터를 그 엔티티 태그로(빛 조건 없음, 장비는 이전 것 유지). */
+    public void setNextEntity(BlockLevel level, Pos pos, NbtCompound entity) {
+        setNextSpawnData(level, pos, new SpawnData(entity, null, null, nextSpawnData == null ? null : nextSpawnData.equipment()));
+    }
+
+    /** Paper CraftMinecartMobSpawner#setSpawnedType(null): 후보를 비우고 빈 다음 데이터. */
+    public void clearSpawnedType() {
+        spawnPotentials = new ArrayList<>();
+        nextSpawnData = new SpawnData();
+    }
+
+    /** Paper Spawner 의 정수 값 읽기 — 이름은 저장 키(Delay·MinSpawnDelay·MaxSpawnDelay·SpawnCount·MaxNearbyEntities·RequiredPlayerRange·SpawnRange). */
+    public int intValue(String key) {
+        return switch (key) {
+            case "Delay" -> spawnDelay;
+            case "MinSpawnDelay" -> minSpawnDelay;
+            case "MaxSpawnDelay" -> maxSpawnDelay;
+            case "SpawnCount" -> spawnCount;
+            case "MaxNearbyEntities" -> maxNearbyEntities;
+            case "RequiredPlayerRange" -> requiredPlayerRange;
+            case "SpawnRange" -> spawnRange;
+            default -> throw new IllegalArgumentException(key);
+        };
+    }
+
+    /** Paper Spawner 의 정수 값 쓰기(필드에 그대로 — 검사는 부르는 쪽 몫, Paper CraftMinecartMobSpawner 와 같다). */
+    public void setIntValue(String key, int v) {
+        switch (key) {
+            case "Delay" -> spawnDelay = v;
+            case "MinSpawnDelay" -> minSpawnDelay = v;
+            case "MaxSpawnDelay" -> maxSpawnDelay = v;
+            case "SpawnCount" -> spawnCount = v;
+            case "MaxNearbyEntities" -> maxNearbyEntities = v;
+            case "RequiredPlayerRange" -> requiredPlayerRange = v;
+            case "SpawnRange" -> spawnRange = v;
+            default -> throw new IllegalArgumentException(key);
+        }
+    }
+
     /** WeightedRandomList.getRandom: 합이 0 이면 없음, 아니면 nextInt(합) 으로 고른다. */
     private SpawnData pickPotential(RandomSource r) {
         int total = 0;
@@ -256,7 +300,8 @@ public abstract class BaseSpawner {
     public boolean onEventTriggered(int type) { return type == 1; }
 
     public void load(NbtCompound tag) {
-        spawnDelay = tag.getShort("Delay");
+        // Paper(Mob-Spawner-API-Enhancements): short 를 넘는 지연은 Paper.* int 키에 — 바닐라 저장물에는 없는 키라 바닐라 동작은 그대로
+        spawnDelay = tag.contains("Paper.Delay") ? tag.getInt("Paper.Delay") : tag.getShort("Delay");
         if (tag.tags().get("SpawnData") instanceof NbtCompound c) {
             SpawnData d = SpawnData.parse(c);
             nextSpawnData = d != null ? d : new SpawnData();
@@ -275,7 +320,11 @@ public abstract class BaseSpawner {
         } else {
             spawnPotentials = new ArrayList<>(List.of(new Weighted(nextSpawnData != null ? nextSpawnData : new SpawnData(), 1)));
         }
-        if (tag.containsNumber("MinSpawnDelay")) {
+        if (tag.containsNumber("Paper.MinSpawnDelay")) {
+            minSpawnDelay = tag.getInt("Paper.MinSpawnDelay");
+            maxSpawnDelay = tag.getInt("Paper.MaxSpawnDelay");
+            spawnCount = tag.getShort("SpawnCount");
+        } else if (tag.containsNumber("MinSpawnDelay")) {
             minSpawnDelay = tag.getShort("MinSpawnDelay");
             maxSpawnDelay = tag.getShort("MaxSpawnDelay");
             spawnCount = tag.getShort("SpawnCount");
@@ -288,9 +337,15 @@ public abstract class BaseSpawner {
     }
 
     public NbtCompound save(NbtCompound tag) {
-        tag.putShort("Delay", (short) spawnDelay);
-        tag.putShort("MinSpawnDelay", (short) minSpawnDelay);
-        tag.putShort("MaxSpawnDelay", (short) maxSpawnDelay);
+        // Paper: short 를 넘으면 Paper.* int 키도 적고 바닐라 키는 Short.MAX 로 자른다(범위 안이면 바닐라와 바이트까지 같다)
+        if (spawnDelay > Short.MAX_VALUE) tag.putInt("Paper.Delay", spawnDelay);
+        tag.putShort("Delay", (short) Math.min(Short.MAX_VALUE, spawnDelay));
+        if (minSpawnDelay > Short.MAX_VALUE || maxSpawnDelay > Short.MAX_VALUE) {
+            tag.putInt("Paper.MinSpawnDelay", minSpawnDelay);
+            tag.putInt("Paper.MaxSpawnDelay", maxSpawnDelay);
+        }
+        tag.putShort("MinSpawnDelay", (short) Math.min(Short.MAX_VALUE, minSpawnDelay));
+        tag.putShort("MaxSpawnDelay", (short) Math.min(Short.MAX_VALUE, maxSpawnDelay));
         tag.putShort("SpawnCount", (short) spawnCount);
         tag.putShort("MaxNearbyEntities", (short) maxNearbyEntities);
         tag.putShort("RequiredPlayerRange", (short) requiredPlayerRange);

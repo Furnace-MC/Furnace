@@ -1,6 +1,7 @@
 // 아이템 인자(item_stack·item_predicate·item_slot(s)) 파싱·오류 키, /give 나눠 넣기·가득 참 떨굼, /clear 세기·지우기, 메시지 분기.
 package org.domi.furnace.server.command.builtin;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -27,8 +28,8 @@ class ItemCommandsTest {
     @BeforeEach
     void install() {
         ItemContext.install(new org.domi.furnace.server.data.TagRegistries(
-                org.domi.furnace.server.net.registry.RegistrySet.load("registries/1.21.1.txt")));
-        ItemContext.installTags(org.domi.furnace.server.net.registry.TagSet.load("registries/tags-1.21.1.txt"));
+                org.domi.furnace.server.net.registry.RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
+        ItemContext.installTags(org.domi.furnace.server.net.registry.TagSet.load("registries/tags-" + GameVersion.RESOURCE_TAG + ".txt"));
     }
 
     private static int id(String item) { return ItemContext.id("minecraft:item", item); }
@@ -189,5 +190,8 @@ class ItemCommandsTest {
         assertEquals("block.minecraft.structure_block", ItemCommands.hoverName(item("structure_block").createItemStack(1, false)).translationKey());
         assertEquals("block.minecraft.stone", ItemCommands.hoverName(item("stone").createItemStack(1, false)).translationKey());
         assertEquals("item.minecraft.stick", ItemCommands.hoverName(item("stick").createItemStack(1, false)).translationKey());
+        // 밀 블록·네더 사마귀 블록이 있어도 그 아이템은 아이템 키(밀 = 그냥 Item, 네더 사마귀 = ItemNameBlockItem) — [Wheat Crops] 로 보이던 것
+        assertEquals("item.minecraft.wheat", ItemCommands.hoverName(item("wheat").createItemStack(1, false)).translationKey());
+        assertEquals("item.minecraft.nether_wart", ItemCommands.hoverName(item("nether_wart").createItemStack(1, false)).translationKey());
     }
 }

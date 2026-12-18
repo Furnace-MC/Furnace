@@ -9,6 +9,7 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.block.types.DiodeBlock;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.decoration.HangingEntity")
 public abstract class HangingEntity extends Entity {
 
     /** BlockAttachedEntity.thunderHit: 번개에 맞아도 아무 일 없다. */
@@ -16,6 +17,9 @@ public abstract class HangingEntity extends Entity {
     public void thunderHit(org.domi.furnace.server.block.ChunkLevel level, LightningBolt bolt) {}
 
     protected Pos blockPos;
+
+    /** 바닐라 BlockAttachedEntity.pos(걸린 블록 칸). */
+    public Pos attachedPos() { return blockPos; }
     protected int direction = Dir.SOUTH;
     private int checkInterval;
 
@@ -55,6 +59,18 @@ public abstract class HangingEntity extends Entity {
 
     public int direction() { return direction; }
 
+    /** Paper CraftHanging.setFacingDirection: 방향을 바꾸고, force 가 아닌데 못 붙으면 되돌려 false. 바뀐 모습은 보는 사람에게 다시 보낸다(update). */
+    public final boolean setDirectionByApi(int dir, boolean force) {
+        int old = direction;
+        setDirection(dir);
+        if (!force && !survives()) {
+            setDirection(old);
+            return false;
+        }
+        level.refreshViews(this, null, true);
+        return true;
+    }
+
     /** 방향을 정하고 회전·상자를 맞춘다(수평만 있는 종류는 호출 쪽이 검사). */
     protected void setDirection(int dir) {
         direction = dir;
@@ -70,6 +86,54 @@ public abstract class HangingEntity extends Entity {
         recalculate();
     }
 
+    /**
+     * 바닐라 HangingEntity#rotate(Rotation): 걸린 방향이 수평이면 방향만 돌린다(각도·상자는 그대로 — 바닐라도 필드만 바꾼다).
+     * 돌려줌은 wrapDegrees(yRot) 에 돌림을 더한 값. {@code rotation} 은 Rotation 서수(0 없음·1 시계 90·2 180·3 반시계 90).
+     */
+    public float rotate(int rotation) {
+        direction = rotatedDirection(direction, rotation);
+        return org.domi.furnace.server.entity.ai.control.Mth.wrapDegrees(yRot()) + rotateDegrees(rotation);
+    }
+
+    /** rotate 가 바꾸는 방향: 수평이면 180 → 반대, 시계 90 → 시계, 반시계 90 → 반시계(위·아래는 그대로). */
+    public static int rotatedDirection(int dir, int rotation) {
+        if (!Dir.horizontal(dir)) return dir;
+        return switch (rotation) {
+            case 2 -> Dir.opposite(dir);
+            case 3 -> Dir.counterClockWise(dir);
+            case 1 -> Dir.clockWise(dir);
+            default -> dir;
+        };
+    }
+
+    /** rotate 가 wrapDegrees(yRot) 에 더하는 값(Entity#rotate 와 90·270 이 바뀌어 있다 — 바닐라 그대로). */
+    public static float rotateDegrees(int rotation) {
+        return switch (rotation) {
+            case 2 -> 180.0F;
+            case 3 -> 90.0F;
+            case 1 -> 270.0F;
+            default -> 0.0F;
+        };
+    }
+
+    /** 바닐라 Mirror#getRotation(direction) — HangingEntity#mirror 가 rotate 에 넘기는 돌림. mirror 는 BlockStateTable 값(1 LEFT_RIGHT·2 FRONT_BACK). */
+    public static int mirrorRotation(int mirror, int dir) {
+        int axis = Dir.axis(dir);
+        return mirror == 1 && axis == Dir.AXIS_Z || mirror == 2 && axis == Dir.AXIS_X ? 2 : 0;
+    }
+
+    /**
+     * 살아 있는 월드에 템플릿으로 놓은 걸이 엔티티(바닐라 placeEntities 는 레벨에 바로 넣는다): 불러오기의 setDirection 이 덮은 yRot 을
+     * 저장 각도(바닐라 moveTo 의 각도)로 되돌린다. 다시 불러오면 setDirection 이 정한다 — 바닐라도 같다.
+     */
+    public void keepPlacedYaw(NbtCompound nbt) {
+        var r = nbt.getList("Rotation");
+        if (r.size() > 0 && r.get(0) instanceof Float y) {
+            setYRot(y);
+            yRotO = y;
+        }
+    }
+
     @Override public int spawnData() { return direction; }
 
     @Override public boolean isPickable() { return true; }
@@ -79,7 +143,7 @@ public abstract class HangingEntity extends Entity {
         if (checkInterval++ == 100) {
             checkInterval = 0;
             if (!isRemoved() && !survives()) {
-                discard();
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DROP);
                 dropItem(null);
             }
         }
@@ -87,7 +151,7 @@ public abstract class HangingEntity extends Entity {
 
     /** 붙은 면이 단단하고 겹치는 다른 걸이 엔티티가 없는가. */
     public boolean survives() {
-        if (!level.noCollision(boundingBox())) return false;
+        if (!level.noCollision(this, boundingBox())) return false;
         AABB behind = boundingBox().move(-0.5 * Dir.DX[direction], -0.5 * Dir.DY[direction], -0.5 * Dir.DZ[direction]).deflate(1.0E-7);
         for (int x = (int) Math.floor(behind.minX()); x <= (int) Math.floor(behind.maxX()); x++) {
             for (int y = (int) Math.floor(behind.minY()); y <= (int) Math.floor(behind.maxY()); y++) {
