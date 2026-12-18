@@ -17,8 +17,9 @@ import org.domi.furnace.server.item.ComponentPatch;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.goat.Goat")
 public class Goat extends Animal {
-    public static final int DATA_IS_SCREAMING_GOAT = 17, DATA_HAS_LEFT_HORN = 18, DATA_HAS_RIGHT_HORN = 19;
+    public static final int DATA_IS_SCREAMING_GOAT = EntityDataIds.Goat_DATA_IS_SCREAMING_GOAT, DATA_HAS_LEFT_HORN = EntityDataIds.Goat_DATA_HAS_LEFT_HORN, DATA_HAS_RIGHT_HORN = EntityDataIds.Goat_DATA_HAS_RIGHT_HORN;
     public static final int ADULT_ATTACK_DAMAGE = 2;
     public static final int BABY_ATTACK_DAMAGE = 1;
 
@@ -152,6 +153,10 @@ public class Goat extends Animal {
         entityData.set(DATA_HAS_RIGHT_HORN, tag.getBoolean("HasRightHorn"));
     }
 
+    public void setLeftHorn(boolean v) { entityData.set(DATA_HAS_LEFT_HORN, v); }
+
+    public void setRightHorn(boolean v) { entityData.set(DATA_HAS_RIGHT_HORN, v); }
+
     public boolean hasLeftHorn() { return (Boolean) entityData.get(DATA_HAS_LEFT_HORN); }
 
     public boolean hasRightHorn() { return (Boolean) entityData.get(DATA_HAS_RIGHT_HORN); }
@@ -198,4 +203,14 @@ public class Goat extends Animal {
     /** Goat.playStepSound: goat.step 크기 0.15(블록 소리를 쓰지 않는다). */
     @Override
     protected void playStepSound(org.domi.furnace.server.block.Pos pos, int state) { playSound("minecraft:entity.goat.step", 0.15F, 1.0F); }
+
+    /** Paper Goat.ram(target): 돌진 목표를 대상 위치로 정하고 쿨다운·번식·유혹 기억을 지운 뒤 RAM 활동으로 바꾼다. */
+    public void ram(double x, double y, double z) {
+        var brain = getBrain();
+        brain.setMemory(MemoryModuleType.RAM_TARGET, new double[] {x, y, z});
+        brain.eraseMemory(MemoryModuleType.RAM_COOLDOWN_TICKS);
+        brain.eraseMemory(MemoryModuleType.BREED_TARGET);
+        brain.eraseMemory(MemoryModuleType.TEMPTING_PLAYER);
+        brain.setActiveActivityIfPossible(org.domi.furnace.server.entity.ai.brain.Activity.RAM);
+    }
 }

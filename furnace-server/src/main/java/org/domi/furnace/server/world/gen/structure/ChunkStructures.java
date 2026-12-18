@@ -55,7 +55,9 @@ public final class ChunkStructures {
     private final Ref[] ownRefs;                     // 이 청크 시작점의 기하(다른 청크가 참조를 풀 때)
     private final Map<String, long[]> references;    // 구조물 id → 시작 청크(ChunkPos.asLong), 넣은 순서
     private final NbtCompound raw;                   // 불러온 원본(있으면 그대로 다시 쓴다)
+    private final Map<String, NbtCompound> bukkitValues = new LinkedHashMap<>();   // 구조물 id → 시작점의 BukkitValues(CraftGeneratedStructure PDC). 소유 스레드만
     private volatile Ref[] resolved;                 // 참조 시작점 기하(이 청크에 걸치는 조각만). null = 아직 못 풀었다
+    private volatile StructureReferences store;      // 시작점 references 값(탐험 지도) — 저장할 때 쓴다
 
     private ChunkStructures(List<StructureStart> liveStarts, Ref[] ownRefs, Map<String, long[]> references, NbtCompound raw, Ref[] resolved) {
         this.liveStarts = liveStarts;
@@ -115,8 +117,44 @@ public final class ChunkStructures {
         return out;
     }
 
+    /**
+     * 차원의 references 저장소에 잇는다(생성 직후·불러온 직후). 불러온 청크면 그 NBT 의 시작점 값을 저장소에 들인다.
+     * 이 청크가 시작점인 것이 없으면 아무것도 하지 않는다(EMPTY 공유 객체도 그대로).
+     */
+    public ChunkStructures attach(StructureReferences refs) {
+        if (refs == null || ownRefs.length == 0) return this;
+        this.store = refs;
+        if (raw != null && raw.tags().get("starts") instanceof NbtCompound starts) {
+            for (var e : starts.tags().entrySet()) {
+                if (e.getValue() instanceof NbtCompound st && !"INVALID".equals(st.tags().get("id"))
+                        && st.tags().get("references") instanceof Number n && n.intValue() > 0) {
+                    refs.seed(e.getKey(), st.getIntOr0("ChunkX"), st.getIntOr0("ChunkZ"), n.intValue());
+                }
+            }
+        }
+        return this;
+    }
+
     /** 이 청크가 시작점인 구조물들의 기하. */
     public Ref[] ownStarts() { return ownRefs; }
+
+    /** 이 청크가 시작점인 그 구조물의 BukkitValues(없으면 만든다). 그 시작점이 없으면 null. 고친 뒤에는 청크를 바뀜으로 표시해야 저장된다. */
+    public NbtCompound bukkitValuesOf(String id) {
+        for (Ref r : ownRefs) if (r.id().equals(id)) return bukkitValues.computeIfAbsent(id, k -> new NbtCompound());
+        return null;
+    }
+
+    /**
+     * 이 청크가 시작점인 그 시작점의 바닐라 StructureStart.getReferences(): 저장할 때 쓰는 값과 같다(불러온 값과 탐험 지도가 올린 값 중 큰 것).
+     */
+    public int referencesOf(Ref start) {
+        StructureReferences known = store;
+        int k = known == null ? 0 : Math.max(0, known.knownOrMinus(start.id(), start.chunkX(), start.chunkZ()));
+        if (raw != null && raw.tags().get("starts") instanceof NbtCompound ss && ss.tags().get(start.id()) instanceof NbtCompound st) {
+            k = Math.max(k, st.getIntOr0("references"));
+        }
+        return k;
+    }
 
     /** 구조물 id → 참조 시작 청크(ChunkPos.asLong). */
     public Map<String, long[]> references() { return references; }
@@ -148,24 +186,47 @@ public final class ChunkStructures {
 
     /** 바닐라 SerializableChunkData 의 `structures` 컴파운드: {starts: {id: start}, References: {id: long[]}}. */
     public NbtCompound toNbt() {
-        if (raw != null) return raw.copy();
+        StructureReferences known = store;
+        if (raw != null) {
+            NbtCompound out = raw.copy();
+            if (out.tags().get("starts") instanceof NbtCompound ss) {
+                for (var e : ss.tags().entrySet()) {
+                    if (!(e.getValue() instanceof NbtCompound st) || "INVALID".equals(st.tags().get("id"))) continue;
+                    NbtCompound v = bukkitValues.get(e.getKey());
+                    if (v != null && !v.tags().isEmpty()) st.putCompound("BukkitValues", v.copy());
+                    else st.tags().remove("BukkitValues");
+                }
+            }
+            // 불러온 뒤 탐험 지도가 올린 references 를 시작점 NBT 에 반영한다
+            if (known != null && out.tags().get("starts") instanceof NbtCompound starts) {
+                for (var e : starts.tags().entrySet()) {
+                    if (!(e.getValue() instanceof NbtCompound st) || "INVALID".equals(st.tags().get("id"))) continue;
+                    int k = known.knownOrMinus(e.getKey(), st.getIntOr0("ChunkX"), st.getIntOr0("ChunkZ"));
+                    if (k > st.getIntOr0("references")) st.putInt("references", k);
+                }
+            }
+            return out;
+        }
         NbtCompound root = new NbtCompound();
         NbtCompound starts = new NbtCompound();
         for (StructureStart s : liveStarts) {
+            // 바닐라 StructureStart.createTag: 조각이 없으면(isValid 거짓) id 만 INVALID
             NbtCompound st = new NbtCompound();
+            if (s.pieces().isEmpty()) {
+                st.putString("id", "INVALID");
+                starts.putCompound(s.structureId(), st);
+                continue;
+            }
             st.putString("id", s.structureId());
             st.putInt("ChunkX", s.chunkX());
             st.putInt("ChunkZ", s.chunkZ());
-            st.putInt("references", 0);
+            st.putInt("references", known == null ? 0 : Math.max(0, known.knownOrMinus(s.structureId(), s.chunkX(), s.chunkZ())));
+            // 바닐라 PiecesContainer.save: 조각마다 StructurePiece.createTag(id·BB·O·GD·조각별 필드)
             NbtList children = new NbtList(NbtIo.TAG_COMPOUND);
-            for (StructurePiece p : s.pieces()) {
-                BoundingBox b = p.boundingBox();
-                NbtCompound c = new NbtCompound();
-                c.putString("id", "furnace:piece");   // 조각 상세는 아직 직렬화하지 않는다(상자만)
-                c.putIntArray("BB", new int[]{b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ()});
-                children.add(c);
-            }
+            for (StructurePiece p : s.pieces()) children.add(p.save());
             st.putList("Children", children);
+            NbtCompound bv = bukkitValues.get(s.structureId());
+            if (bv != null && !bv.tags().isEmpty()) st.putCompound("BukkitValues", bv.copy());
             starts.putCompound(s.structureId(), st);
         }
         root.putCompound("starts", starts);
@@ -192,7 +253,13 @@ public final class ChunkStructures {
                 if (e.getValue() instanceof long[] a && a.length > 0) refs.put(e.getKey(), a.clone());
             }
         }
-        return new ChunkStructures(List.of(), own.toArray(new Ref[0]), refs, structures.copy(), refs.isEmpty() ? new Ref[0] : null);
+        ChunkStructures cs = new ChunkStructures(List.of(), own.toArray(new Ref[0]), refs, structures.copy(), refs.isEmpty() ? new Ref[0] : null);
+        if (structures.tags().get("starts") instanceof NbtCompound starts) {
+            for (Ref r : cs.ownRefs) {
+                if (starts.tags().get(r.id()) instanceof NbtCompound st && st.tags().get("BukkitValues") instanceof NbtCompound bv) cs.bukkitValues.put(r.id(), bv.copy());
+            }
+        }
+        return cs;
     }
 
     /** StructureStart.loadStaticStart 의 기하 부분: INVALID 이거나 조각이 없으면 null(isValid=false). */

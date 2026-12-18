@@ -1,6 +1,7 @@
 // M20: region 틱 배선 — 불 블록 안에 서면 불 틱이 오르고(checkInsideBlocks), 용암 속이면 15초 불(baseTick), 이동 끝에서 불·용암이 없으면 면역 틱.
 package org.domi.furnace.server.world;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.UUID;
@@ -23,8 +24,8 @@ class RegionPlayerFireTest {
     @Test
     void fireBlockLavaAndLeavingFireWireThroughRegionTick() throws Exception {
         FurnaceSchedulerImpl sched = new FurnaceSchedulerImpl(50_000_000L, 1);
-        BlockRegistry reg = BlockRegistry.load("blocks/1.21.1.txt");
-        ItemRegistry items = ItemRegistry.load("items/1.21.1.txt");
+        BlockRegistry reg = BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt");
+        ItemRegistry items = ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt");
         var io = Executors.newSingleThreadExecutor();
         World w = new World(new SuperflatWorldSource(reg, 0), new ChunkWorkerPool(1), sched, sched.regionThreadCount(), 16, 5, 5, reg.directBits(), 7, io);
         w.setRegistries(reg, items);
@@ -41,14 +42,14 @@ class RegionPlayerFireTest {
         }).get();
         sched.region(rp).execute(() -> w.regionAt(rp).tick()).get();
         sched.region(rp).execute(() -> w.regionAt(rp).tick()).get();   // 첫 틱은 발행된 위치가 틱 끝에서 적용된다
-        assertEquals(-Player.FIRE_IMMUNE_TICKS + 1, p.remainingFireTicks(), "움직이지 않아도 서버 쪽 move 가 돌아 불 블록 entityInside: 불 틱 +1");
+        assertEquals(-Player.FIRE_IMMUNE_TICKS + 2, p.remainingFireTicks(), "움직이지 않아도 서버 쪽 move 가 돌아 불 블록 entityInside: 틱마다 불 틱 +1 (두 틱 — 서버 move 는 발행 위치가 적용된 뒤 그림자 자리에서 돈다)");
 
         p.pushCheckedMove(at(8.6, 8.5), true);   // 이동 패킷 → 서버 move 한 번 + 패킷 move 한 번
         sched.region(rp).execute(() -> w.regionAt(rp).tick()).get();
-        assertEquals(-Player.FIRE_IMMUNE_TICKS + 3, p.remainingFireTicks(), "틱당 +2");
+        assertEquals(-Player.FIRE_IMMUNE_TICKS + 4, p.remainingFireTicks(), "틱당 +2");
         assertFalse(p.isOnFire());
         for (int i = 0; i < 8; i++) sched.region(rp).execute(() -> w.regionAt(rp).tick()).get();
-        assertEquals(-Player.FIRE_IMMUNE_TICKS + 11, p.remainingFireTicks(), "가만히 서 있으면 틱당 +1");
+        assertEquals(-Player.FIRE_IMMUNE_TICKS + 12, p.remainingFireTicks(), "가만히 서 있으면 틱당 +1");
         for (int i = 0; i < 9; i++) sched.region(rp).execute(() -> w.regionAt(rp).tick()).get();
         assertTrue(p.isOnFire(), "불 블록 안에 20틱 서 있으면 붙는다");
 

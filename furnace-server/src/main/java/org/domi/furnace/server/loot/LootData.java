@@ -10,11 +10,15 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Function;
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.data.ResourceId;
 import org.domi.furnace.server.data.ResourceManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+@VanillaPort({
+        "net.minecraft.server.ReloadableServerRegistries",
+        "net.minecraft.world.level.storage.loot.LootDataType"})
 public final class LootData {
 
     private static final Logger log = LoggerFactory.getLogger(LootData.class);
@@ -108,6 +112,9 @@ public final class LootData {
 
     /** 명령 인자의 인라인 수정자(JSON 꼴, 배열이면 순서대로). */
     public LootFunction parseModifier(JsonElement e) { return LootFunction.parse(e, registries); }
+
+    /** 이 키의 표가 데이터 팩에 실제로 있는가(table 은 없으면 빈 표를 준다). */
+    public boolean has(String id) { return tables.containsKey(LootJson.id(id)); }
 
     /** 표(없으면 빈 표 — 바닐라와 같다). */
     public LootTable table(String id) { return tables.getOrDefault(LootJson.id(id), LootTable.EMPTY); }

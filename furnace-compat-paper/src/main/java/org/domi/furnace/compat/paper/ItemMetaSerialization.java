@@ -1,10 +1,12 @@
 // ItemMeta ↔ 설정 맵(Paper 1.21.1 의 {@code ==: ItemMeta} 모양). 키 이름·값 모양은 Paper 를 따른다:
 // meta-type, display-name·item-name·lore(JSON 문자열), custom-model-data, enchants, repair-cost, ItemFlags, hide-tool-tip, Unbreakable,
 // enchantment-glint-override, fire-resistant, max-stack-size, rarity, Damage, max-damage, unhandled·removed·custom(base64 압축 NBT·목록), PublicBukkitValues(SNBT).
-// 호환 ItemMeta 가 다루지 못하는 컴포넌트(포션·머리·가죽 색 …)는 Paper 처럼 "unhandled" 에 컴포넌트 패치(NBT)째 담아 잃지 않는다.
-// 다른 점(meta-type 은 항상 UNSPECIFIC, 종류별 키 없음 등)은 docs/feature-parity/compat-item-serialization-2026-11-08.md.
+// 종류별 하위 메타(MetaKind: SKULL·BANNER·ARMOR·LEATHER_ARMOR·COLORABLE_ARMOR)는 meta-type 과 종류별 키(color·trim …)를 Paper 와 같이 쓰고 읽는다.
+// 호환 ItemMeta 가 다루지 못하는 컴포넌트(포션·책 …)는 Paper 처럼 "unhandled" 에 컴포넌트 패치(NBT)째 담아 잃지 않는다.
+// 다른 점(아직 없는 종류는 meta-type 이 UNSPECIFIC, 그 종류별 키는 무시 등)은 docs/feature-parity/compat-item-serialization-2026-11-08.md.
 package org.domi.furnace.compat.paper;
 
+import org.domi.furnace.api.GameVersion;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -20,6 +22,7 @@ import java.util.logging.Logger;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.Repairable;
 import org.domi.furnace.api.item.ItemComponents;
 import org.domi.furnace.api.item.ItemEnchantments;
 import org.domi.furnace.api.item.ItemStack;
@@ -33,9 +36,9 @@ import org.domi.furnace.api.text.serializer.JsonTextSerializer;
 public final class ItemMetaSerialization {
 
     /** Paper 1.21.1 의 데이터 버전 — ItemStack 맵의 {@code v}. */
-    public static final int DATA_VERSION = 3955;
+    public static final int DATA_VERSION = GameVersion.DATA_VERSION;
     public static final String TYPE_FIELD = "meta-type";
-    /** 호환 ItemMeta 는 종류별 하위 메타가 없어 항상 이 값이다(Paper 는 아이템에 따라 ARMOR·POTION·SKULL 등). */
+    /** 종류별 데이터가 없는 메타의 meta-type(아직 없는 종류 — POTION 등 — 도 이 값으로 적는다). */
     static final String UNSPECIFIC = "UNSPECIFIC";
 
     /** Paper 1.21.1 SerializableMeta 가 알아보는 meta-type — 읽을 때 모두 받아들이고(종류별 키는 무시, "unhandled" 로 컴포넌트는 산다), 모르는 값은 거절한다. */
@@ -63,7 +66,7 @@ public final class ItemMetaSerialization {
 
     /** 전용 키로 직렬화하는 컴포넌트 — 나머지는 "unhandled". */
     private static final Set<String> HANDLED = Set.of(CUSTOM_NAME, ITEM_NAME, LORE, CUSTOM_MODEL_DATA, ENCHANTMENTS, REPAIR_COST, HIDE_TOOLTIP,
-            HIDE_ADDITIONAL_TOOLTIP, UNBREAKABLE, GLINT, FIRE_RESISTANT, MAX_STACK_SIZE, RARITY, DAMAGE, MAX_DAMAGE, CUSTOM_DATA);
+            HIDE_ADDITIONAL_TOOLTIP, UNBREAKABLE, GLINT, FIRE_RESISTANT, MAX_STACK_SIZE, RARITY, DAMAGE, MAX_DAMAGE, CUSTOM_DATA, "minecraft:food", "minecraft:tool");
 
     /** 읽는 동안 컴포넌트를 쌓아 두는 임시 종류 — 나중에 stack.applyTo 가 실제 종류에 옮긴다. 정수 컴포넌트는 날 SNBT 로 넣어 아이템 기본값과 같다고 지워지지 않게 한다. */
     private static final String SCRATCH_TYPE = "minecraft:stone";
@@ -72,11 +75,14 @@ public final class ItemMetaSerialization {
 
     // ------------------------------------------------------------------ 쓰기
 
-    static Map<String, Object> serialize(CompatItemMeta meta) {
-        ItemStack w = meta.work();
+    /**
+     * 메타(CraftMetaItem)의 공통 키를 쓴다 — 종류별 키는 메타가 이어서 쓴다. w 는 메타의 컴포넌트 사본, effective 는 바뀐 영속 데이터까지 반영한 값,
+     * flags 는 메타의 표시 항목.
+     */
+    public static Map<String, Object> serialize(ItemMeta meta, MetaKind kind, ItemStack w, ItemStack effective, Set<ItemFlag> metaFlags) {
         Map<String, String> comps = w.components();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put(TYPE_FIELD, UNSPECIFIC);
+        out.put(TYPE_FIELD, kind.serialName());
 
         if (comps.containsKey(CUSTOM_NAME)) {
             Text t = w.get(ItemComponents.CUSTOM_NAME);
@@ -97,10 +103,11 @@ public final class ItemMetaSerialization {
         ItemEnchantments ench = w.get(ItemComponents.ENCHANTMENTS);
         if (ench != null && !ench.isEmpty()) out.put("enchants", new LinkedHashMap<String, Integer>(ench.levels()));
 
-        if (meta.getRepairCost() > 0) out.put("repair-cost", meta.getRepairCost());
+        int repairCost = ((Repairable) meta).getRepairCost();
+        if (repairCost > 0) out.put("repair-cost", repairCost);
 
         List<String> flags = new ArrayList<>();
-        for (ItemFlag f : meta.flagSet()) flags.add(f.name());
+        for (ItemFlag f : metaFlags) flags.add(f.name());
         if (!flags.isEmpty()) out.put("ItemFlags", flags);
 
         if (comps.containsKey(HIDE_TOOLTIP)) out.put("hide-tool-tip", true);
@@ -109,19 +116,21 @@ public final class ItemMetaSerialization {
         if (comps.containsKey(FIRE_RESISTANT)) out.put("fire-resistant", true);
         if (comps.containsKey(MAX_STACK_SIZE)) out.put("max-stack-size", w.get(ItemComponents.MAX_STACK_SIZE));
         if (comps.containsKey(RARITY)) out.put("rarity", w.get(ItemComponents.RARITY).name());
+        if (comps.containsKey("minecraft:food")) out.put("food", ComponentCodecs.foodFrom(comps.get("minecraft:food")));
+        if (comps.containsKey("minecraft:tool")) out.put("tool", ComponentCodecs.toolFrom(comps.get("minecraft:tool")));
         if (comps.containsKey(DAMAGE)) out.put("Damage", w.get(ItemComponents.DAMAGE));
         if (comps.containsKey(MAX_DAMAGE)) out.put("max-damage", w.get(ItemComponents.MAX_DAMAGE));
 
         NbtCompound unhandled = new NbtCompound();
         for (var e : comps.entrySet()) {
-            if (!HANDLED.contains(e.getKey())) unhandled.put(e.getKey(), Snbt.parse(e.getValue()));
+            if (!HANDLED.contains(e.getKey()) && !kind.handledComponents().contains(e.getKey())) unhandled.put(e.getKey(), Snbt.parse(e.getValue()));
         }
         if (!unhandled.isEmpty()) out.put("unhandled", Base64.getEncoder().encodeToString(NbtBinary.writeCompressed(unhandled)));
 
         if (!w.removedComponents().isEmpty()) out.put("removed", new ArrayList<>(w.removedComponents()));
 
         // 영속 데이터는 바뀐 것까지 반영한 값, custom_data 의 나머지는 "custom"
-        String cd = meta.effective().components().get(CUSTOM_DATA);
+        String cd = effective.components().get(CUSTOM_DATA);
         if (cd != null && Snbt.parse(cd) instanceof NbtCompound custom) {
             Object pbv = custom.remove(PBV);
             if (pbv instanceof NbtCompound values && !values.isEmpty()) out.put(PBV, Snbt.write(values));
@@ -132,8 +141,11 @@ public final class ItemMetaSerialization {
 
     // ------------------------------------------------------------------ 읽기
 
-    /** 설정 맵 → ItemMeta. 아이템 종류는 모르므로 임시 종류 위에 만들고, ItemStack#setItemMeta 가 실제 종류에 옮긴다. */
-    public static ItemMeta deserialize(Map<String, Object> map) {
+    /** 공통 키를 읽은 결과: 종류, 임시 종류 위의 컴포넌트 사본, 표시 항목(지금 없는 옛 이름은 뺐다). 메타는 SerializableMeta 가 만든다. */
+    public record Read(MetaKind kind, ItemStack work, List<ItemFlag> flags) {}
+
+    /** 설정 맵의 공통 키를 읽는다. 아이템 종류는 모르므로 임시 종류 위에 쌓고, ItemStack#setItemMeta 가 실제 종류에 옮긴다. */
+    public static Read read(Map<String, Object> map) {
         String type = get(map, TYPE_FIELD, String.class);
         if (type == null) throw new NoSuchElementException(map + " does not contain " + TYPE_FIELD);
         if (!META_TYPES.contains(type)) throw new IllegalArgumentException(type + " is not a valid " + TYPE_FIELD);
@@ -194,6 +206,10 @@ public final class ItemMetaSerialization {
         if (maxStack != null) w = w.withComponent(MAX_STACK_SIZE, Snbt.write(maxStack));
         String rarity = get(map, "rarity", String.class);
         if (rarity != null) w = w.withComponent(RARITY, Snbt.write(Rarity.valueOf(rarity).id()));
+        org.bukkit.inventory.meta.components.FoodComponent food = get(map, "food", org.bukkit.craftbukkit.inventory.components.CraftFoodComponent.class);
+        if (food != null) w = w.withComponent("minecraft:food", ComponentCodecs.foodTo(food));
+        org.bukkit.inventory.meta.components.ToolComponent tool = get(map, "tool", org.bukkit.craftbukkit.inventory.components.CraftToolComponent.class);
+        if (tool != null) w = w.withComponent("minecraft:tool", ComponentCodecs.toolTo(tool));
         Integer damage = get(map, "Damage", Integer.class);
         if (damage != null) w = w.withComponent(DAMAGE, Snbt.write(damage));
         Integer maxDamage = get(map, "max-damage", Integer.class);
@@ -216,21 +232,21 @@ public final class ItemMetaSerialization {
         }
         if (!customData.isEmpty()) w = w.withComponent(CUSTOM_DATA, Snbt.write(customData));
 
-        CompatItemMeta meta = CompatItemMeta.of(w);
+        // 아직 없는 종류(BOOK 등)는 일반 메타로 읽는다 — 그 종류의 컴포넌트는 위 "unhandled" 로 산다
+        MetaKind kind = MetaKind.bySerialName(type);
+        if (kind == null) kind = MetaKind.UNSPECIFIC;
+        List<ItemFlag> itemFlags = new ArrayList<>();
         Iterable<?> flags = get(map, "ItemFlags", Iterable.class);
         if (flags != null) {
             for (Object f : flags) {
                 try {
-                    meta.flagSet().add(ItemFlag.valueOf((String) f));
+                    itemFlags.add(ItemFlag.valueOf((String) f));
                 } catch (IllegalArgumentException ex) {
                     // 지금은 없는 옛 이름은 무시한다(Paper 와 같다)
                 }
             }
         }
-        // 표시 항목을 컴포넌트(showInTooltip)에 반영한 모양으로 맞춘다 — 스택에서 꺼낸 메타와 같은 꼴이어야 equals 가 같다
-        CompatItemMeta normalized = CompatItemMeta.of(meta.applyTo(w));
-        normalized.flagSet().addAll(meta.flagSet());
-        return normalized;
+        return new Read(kind, w, itemFlags);
     }
 
     /** JSON 으로 보이면 JSON, 아니면(또는 JSON 이 깨졌으면) § 서식 문자열로 읽는다(Paper 의 fromJSONOrString). */

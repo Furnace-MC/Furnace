@@ -15,6 +15,11 @@ import org.bukkit.plugin.Plugin;
  */
 public abstract class CraftHumanEntity extends CraftLivingEntity implements HumanEntity {
 
+    /** Paper CraftHumanEntity: 장비는 인벤토리. */
+    @Override
+    public org.bukkit.inventory.EntityEquipment getEquipment() { return (org.bukkit.inventory.EntityEquipment) getInventory(); }
+
+
     protected final PermissibleBase perm;
 
     protected CraftHumanEntity(org.domi.furnace.api.entity.LivingEntity handle) {
@@ -24,6 +29,111 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
 
     /** 호환 모듈 전용 — 지금 끼워진 권한 계산 객체(권한 플러그인이 바꿨을 수 있다). */
     public PermissibleBase permissible() { return perm; }
+
+    /** Paper CraftHumanEntity#getPotentialBedLocation: 리스폰 지점 칸 그대로(블록은 보지 않는다), 그 차원이 없으면 null. */
+    @Override
+    public org.bukkit.Location getPotentialBedLocation() {
+        if (!(furnaceHandle() instanceof org.domi.furnace.api.entity.Player fp)) return null;
+        var rp = fp.respawnPoint();
+        if (rp == null) return null;
+        org.bukkit.World w = org.domi.furnace.compat.paper.Compat.world(rp.dimension());
+        return w == null ? null : new org.bukkit.Location(w, rp.x(), rp.y(), rp.z());
+    }
+
+    // ---- Paper CraftHumanEntity: 바닐라 Player 필드 그대로(허기·회복 주기·씨앗·잠·공격 충전·손·재사용 대기·죽은 곳)
+
+    private org.domi.furnace.api.entity.Player human() { return (org.domi.furnace.api.entity.Player) furnaceHandle(); }
+
+    @Override
+    public float getSaturation() { return human().saturation(); }
+
+    @Override
+    public void setSaturation(float value) { human().setSaturation(value); }
+
+    @Override
+    public float getExhaustion() { return human().exhaustion(); }
+
+    @Override
+    public void setExhaustion(float value) { human().setExhaustion(value); }
+
+    @Override
+    public int getSaturatedRegenRate() { return human().saturatedRegenRate(); }
+
+    @Override
+    public void setSaturatedRegenRate(int ticks) { human().setSaturatedRegenRate(ticks); }
+
+    @Override
+    public int getUnsaturatedRegenRate() { return human().unsaturatedRegenRate(); }
+
+    @Override
+    public void setUnsaturatedRegenRate(int ticks) { human().setUnsaturatedRegenRate(ticks); }
+
+    @Override
+    public int getStarvationRate() { return human().starvationRate(); }
+
+    @Override
+    public void setStarvationRate(int ticks) { human().setStarvationRate(ticks); }
+
+    @Override
+    public int getEnchantmentSeed() { return human().enchantmentSeed(); }
+
+    @Override
+    public void setEnchantmentSeed(int seed) { human().setEnchantmentSeed(seed); }
+
+    @Override
+    public int getSleepTicks() { return human().sleepTicks(); }
+
+    /** 바닐라 isSleepingLongEnough: 자고 있고 100 틱 이상. */
+    @Override
+    public boolean isDeeplySleeping() { return human().sleepingPos().isPresent() && human().sleepTicks() >= 100; }
+
+    @Override
+    public org.bukkit.Location getBedLocation() {
+        var bed = human().sleepingPos();
+        if (bed.isEmpty()) throw new IllegalStateException("Not sleeping");
+        return new org.bukkit.Location(getWorld(), bed.get().x(), bed.get().y(), bed.get().z());
+    }
+
+    @Override
+    public float getAttackCooldown() { return human().attackStrengthScale(0.5F); }
+
+    @Override
+    public org.bukkit.inventory.MainHand getMainHand() {
+        return human().leftHanded() ? org.bukkit.inventory.MainHand.LEFT : org.bukkit.inventory.MainHand.RIGHT;
+    }
+
+    @Override
+    public boolean isBlocking() { return human().blocking(); }
+
+    @Override
+    public boolean hasCooldown(org.bukkit.Material material) { return getCooldown(material) > 0; }
+
+    /** Paper: 남은 틱(끝 − 지금, 0 미만이면 0). */
+    @Override
+    public int getCooldown(org.bukkit.Material material) { return human().itemCooldown(cooldownItem(material)); }
+
+    @Override
+    public void setCooldown(org.bukkit.Material material, int ticks) {
+        String key = cooldownItem(material);
+        if (ticks < 0) throw new IllegalArgumentException("Cannot have negative cooldown");
+        human().setItemCooldown(key, ticks);
+    }
+
+    private static String cooldownItem(org.bukkit.Material material) {
+        if (material == null) throw new IllegalArgumentException("Material cannot be null");
+        if (!material.isItem()) throw new IllegalArgumentException("Material " + material + " is not an item");
+        return material.getKey().toString();
+    }
+
+    @Override
+    public org.bukkit.Location getLastDeathLocation() {
+        return human().lastDeathLocation().map(org.domi.furnace.compat.paper.Compat::location).orElse(null);
+    }
+
+    @Override
+    public void setLastDeathLocation(org.bukkit.Location location) {
+        human().setLastDeathLocation(location == null ? null : org.domi.furnace.compat.paper.Compat.location(location));
+    }
 
     @Override
     public net.minecraft.world.entity.player.Player getHandle() { return (net.minecraft.world.entity.player.Player) super.getHandle(); }
@@ -58,6 +168,207 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
     @Override
     public void recalculatePermissions() { perm.recalculatePermissions(); }
 
+    // ---- Paper CraftHumanEntity: 커서 아이템·블록 작업 창 열기
+
+    /** Paper getItemOnCursor: 열린 창(없으면 인벤토리 창)의 커서. */
+    @Override
+    public org.bukkit.inventory.ItemStack getItemOnCursor() {
+        return new org.bukkit.inventory.ItemStack(new org.domi.furnace.compat.paper.CursorSlot(human()));   // 거울: 고치면 커서가 바뀐다
+    }
+
+    /** Paper setItemOnCursor: 커서를 바꾸고 바로 클라이언트에 보낸다(CraftBukkit 은 넣은 사본을 쓴다). */
+    @Override
+    public void setItemOnCursor(org.bukkit.inventory.ItemStack item) {
+        human().setCursorItem(org.domi.furnace.compat.paper.CompatItems.toFurnace(item));
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openWorkbench(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.CRAFTING_TABLE, org.domi.furnace.api.menu.BlockMenu.CRAFTING_TABLE);
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openEnchanting(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.ENCHANTING_TABLE, org.domi.furnace.api.menu.BlockMenu.ENCHANTING_TABLE);
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openAnvil(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.ANVIL, org.domi.furnace.api.menu.BlockMenu.ANVIL);
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openCartographyTable(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.CARTOGRAPHY_TABLE, org.domi.furnace.api.menu.BlockMenu.CARTOGRAPHY_TABLE);
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openGrindstone(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.GRINDSTONE, org.domi.furnace.api.menu.BlockMenu.GRINDSTONE);
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openLoom(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.LOOM, org.domi.furnace.api.menu.BlockMenu.LOOM);
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openSmithingTable(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.SMITHING_TABLE, org.domi.furnace.api.menu.BlockMenu.SMITHING_TABLE);
+    }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openStonecutter(org.bukkit.Location location, boolean force) {
+        return openBlockMenu(location, force, org.bukkit.Material.STONECUTTER, org.domi.furnace.api.menu.BlockMenu.STONECUTTER);
+    }
+
+    /**
+     * Paper CraftHumanEntity.openInventory(location, force, material): location 이 null 이면 내 위치, force 가 아니면 그 칸의 블록이 정확히 material
+     * 이 아닐 때 null(예: 금간 모루는 ANVIL 이 아니다). 열고 나면(InventoryOpenEvent 가 막으면 열리지 않고 지금 창 그대로) 지금 열린 창을 돌려준다.
+     * Paper 는 같은 스레드에서 곧바로 열지만 Furnace 는 연결 스레드가 열기 때문에 끝날 때까지 최대 10초 기다린다.
+     */
+    private org.bukkit.inventory.InventoryView openBlockMenu(org.bukkit.Location location, boolean force, org.bukkit.Material material,
+            org.domi.furnace.api.menu.BlockMenu kind) {
+        if (location == null) location = getLocation();
+        if (!force && location.getBlock().getType() != material) return null;
+        try {
+            human().openBlockMenu(kind, location.getBlockX(), location.getBlockY(), location.getBlockZ(), force).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("opening the " + kind + " window did not finish in time", e);
+        }
+        return getOpenInventory();
+    }
+
     @Override
     public Set<PermissionAttachmentInfo> getEffectivePermissions() { return perm.getEffectivePermissions(); }
+
+    private org.domi.furnace.api.entity.Player recipePlayer() {
+        if (furnaceHandle() instanceof org.domi.furnace.api.entity.Player p) return p;
+        throw new org.domi.furnace.compat.paper.UnsupportedFeature("HumanEntity#recipes", "only players have a recipe book in Furnace");
+    }
+
+    /** Paper 는 같은 스레드에서 곧바로 센다. Furnace 는 소유 스레드면 곧바로, 아니면 소유 스레드로 넘겨 결과를 기다린다(최대 10초). */
+    private static int await(java.util.concurrent.CompletableFuture<Integer> f) {
+        try {
+            return f.isDone() ? f.join() : f.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
+        } catch (java.util.concurrent.CompletionException e) {
+            throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("recipe update did not finish in time", e);
+        }
+    }
+
+    private static java.util.List<String> recipeKeys(java.util.Collection<org.bukkit.NamespacedKey> keys) {
+        java.util.List<String> out = new java.util.ArrayList<>(keys.size());
+        for (org.bukkit.NamespacedKey k : keys) out.add(k.toString());
+        return out;
+    }
+
+    private static <T> T awaitFuture(java.util.concurrent.CompletableFuture<T> f) {
+        try {
+            return f.isDone() ? f.join() : f.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CompletionException e) {
+            throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("the update did not finish in time", e);
+        }
+    }
+
+    @Override
+    public boolean sleep(org.bukkit.Location location, boolean force) {
+        com.google.common.base.Preconditions.checkArgument(location != null, "Location cannot be null");
+        com.google.common.base.Preconditions.checkArgument(location.getWorld() != null, "Location needs to be in a world");
+        com.google.common.base.Preconditions.checkArgument(location.getWorld().equals(getWorld()), "Cannot sleep across worlds");
+        return awaitFuture(human().startSleepInBed(new org.domi.furnace.api.world.BlockPos(location.getBlockX(), location.getBlockY(), location.getBlockZ()), force));
+    }
+
+    /** Paper getShoulderEntityLeft/Right: 어깨 NBT 로 월드 밖 엔티티를 만들어 돌려준다(비었거나 못 만들면 null). */
+    private org.bukkit.entity.Entity shoulder(boolean left) {
+        org.domi.furnace.api.nbt.NbtCompound nbt = human().shoulderEntity(left);
+        if (nbt == null || nbt.isEmpty()) return null;
+        var level = ((org.bukkit.craftbukkit.CraftWorld) getWorld()).getHandle();
+        var made = net.minecraft.world.entity.EntityType.create(net.minecraft.nbt.CompoundTag.fromFurnace(nbt), level);
+        return made.isPresent() ? made.get().getBukkitEntity() : null;
+    }
+
+    /** Paper setShoulderEntityLeft/Right: 엔티티를 NBT 로 저장해 어깨에 두고 그 엔티티는 지운다(null 이면 비운다). */
+    private void setShoulder(boolean left, org.bukkit.entity.Entity entity) {
+        var tag = new net.minecraft.nbt.CompoundTag();
+        if (entity != null) ((CraftEntity) entity).getHandle().saveAsPassenger(tag);
+        human().setShoulderEntity(left, tag.furnace());
+        if (entity != null) entity.remove();
+    }
+
+    @Override
+    public org.bukkit.entity.Entity getShoulderEntityLeft() { return shoulder(true); }
+
+    @Override
+    public org.bukkit.entity.Entity getShoulderEntityRight() { return shoulder(false); }
+
+    @Override
+    public void setShoulderEntityLeft(org.bukkit.entity.Entity entity) { setShoulder(true, entity); }
+
+    @Override
+    public void setShoulderEntityRight(org.bukkit.entity.Entity entity) { setShoulder(false, entity); }
+
+    @Override
+    public org.bukkit.entity.Entity releaseLeftShoulderEntity() { return release(true); }
+
+    @Override
+    public org.bukkit.entity.Entity releaseRightShoulderEntity() { return release(false); }
+
+    private org.bukkit.entity.Entity release(boolean left) {
+        if (human().shoulderEntity(left).isEmpty()) return null;
+        var e = awaitFuture(human().releaseShoulderEntity(left));
+        return e == null ? null : org.domi.furnace.compat.paper.Compat.entity(e);
+    }
+
+    @Override
+    public boolean dropItem(boolean dropAll) {
+        return awaitFuture(human().dropSelected(dropAll));
+    }
+
+    @Override
+    public void wakeup(boolean setSpawnLocation) {
+        com.google.common.base.Preconditions.checkState(isSleeping(), "Cannot wakeup if not sleeping");
+        awaitFuture(human().wakeUp(setSpawnLocation));
+    }
+
+    @Override
+    public boolean discoverRecipe(org.bukkit.NamespacedKey recipe) { return discoverRecipes(java.util.Arrays.asList(recipe)) != 0; }
+
+    @Override
+    public int discoverRecipes(java.util.Collection<org.bukkit.NamespacedKey> recipes) { return await(recipePlayer().discoverRecipes(recipeKeys(recipes))); }
+
+    @Override
+    public boolean undiscoverRecipe(org.bukkit.NamespacedKey recipe) { return undiscoverRecipes(java.util.Arrays.asList(recipe)) != 0; }
+
+    @Override
+    public int undiscoverRecipes(java.util.Collection<org.bukkit.NamespacedKey> recipes) { return await(recipePlayer().undiscoverRecipes(recipeKeys(recipes))); }
+
+    @Override
+    public boolean hasDiscoveredRecipe(org.bukkit.NamespacedKey recipe) {
+        if (recipe == null) throw new IllegalArgumentException("recipe cannot be null");
+        return recipePlayer().hasDiscoveredRecipe(recipe.toString());
+    }
+
+    @Override
+    public java.util.Set<org.bukkit.NamespacedKey> getDiscoveredRecipes() {
+        java.util.Set<org.bukkit.NamespacedKey> out = new java.util.LinkedHashSet<>();
+        for (String k : recipePlayer().discoveredRecipes()) out.add(org.bukkit.NamespacedKey.fromString(k));
+        return java.util.Collections.unmodifiableSet(out);
+    }
 }

@@ -5,7 +5,9 @@ import org.domi.furnace.server.block.entity.LecternBlockEntity;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.world.LecternContainer;
 import org.domi.furnace.server.world.MenuBlockContext;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.LecternMenu")
 public class LecternMenu extends AbstractContainerMenu {
 
     private final int[] blockPos;
@@ -57,4 +59,7 @@ public class LecternMenu extends AbstractContainerMenu {
     @Override public ItemStack quickMoveStack(MenuPlayer player, int index) { return ItemStack.EMPTY; }
 
     @Override public boolean stillValid(MenuPlayer player) { return lectern.stillValid(player); }
+
+    /** 바닐라 {@code LecternMenu#getPage}: 데이터 칸 0. */
+    public int getPage() { return dataValue(0); }
 }

@@ -67,11 +67,42 @@ public interface GameEvents {
     default boolean playerMove(Player p, double fx, double fy, double fz, float fyaw, float fpitch,
                                double tx, double ty, double tz, float tyaw, float tpitch) { return true; }
 
+    /**
+     * 점프 패킷(서버가 아는 땅 + 패킷 공중 + 위로). 허용이면 null, 취소면 되돌아갈 {x, y, z, yaw, pitch}(처리기가 from 을 바꿨으면 그 값).
+     * 점프 속도를 쓰지 않는다. 플레이어의 region 스레드에서.
+     */
+    default double[] playerJump(Player p, double fx, double fy, double fz, float fyaw, float fpitch,
+                                double tx, double ty, double tz, float tyaw, float tpitch) { return null; }
+
+    /**
+     * 플레이어에게 속도 패킷을 보내기 직전(ServerEntity.sendChanges 의 hurtMarked·Player.attack 의 즉시 보내기). 서버가 아는 속도 v 를 받아
+     * null 이면 취소(보내지 않고 hurtMarked 도 그대로), 아니면 처리기가 정한 속도(안 바꾸면 v 그대로)를 돌려준다. 플레이어의 region 스레드에서.
+     */
+    default double[] playerVelocity(Player p, double[] v) { return v; }
+
     /** false 면 옮기지 않는다. 호출한 스레드에서. */
     default boolean playerTeleport(Player p, double x, double y, double z) { return true; }
 
     /** 회전까지 정한 텔레포트(플러그인 teleport) — 이벤트의 도착 회전이 요청한 값이 되게 한다. 기본은 회전 없는 판으로 모은다. */
     default boolean playerTeleport(Player p, double x, double y, double z, float yaw, float pitch) { return playerTeleport(p, x, y, z); }
+
+    /** 다른 월드(dimension)로 가는 플러그인 텔레포트 — 이벤트의 도착 위치가 그 월드다. 기본은 같은 월드 판으로 모은다. */
+    /** 원인을 아는 같은 차원 보정 텔레포트(Bukkit TeleportCause 이름, 예: SPECTATE). */
+    default boolean playerTeleport(Player p, double x, double y, double z, float yaw, float pitch, String cause) { return playerTeleport(p, x, y, z, yaw, pitch); }
+
+    default boolean playerTeleport(Player p, String dimension, double x, double y, double z, float yaw, float pitch) {
+        return playerTeleport(p, x, y, z, yaw, pitch);
+    }
+
+    /** BlockLockCheckEvent 구독자가 있는가 — 없으면 호출하는 쪽이 알림 글·이벤트를 만들지 않는다. */
+    default boolean wantsBlockLockCheck() { return false; }
+
+    /**
+     * Paper BlockLockCheckEvent — 용기·신호기 잠금 검사 직전, 블록의 region 스레드에서. 구독자가 없으면 null(호출하는 쪽이 바닐라 검사).
+     * 돌려준 이벤트의 결과·열쇠·알림 글·소리로 호출하는 쪽이 검사한다. heldKey 는 누를 때의 주 손, lockedMessage 는 바닐라 알림.
+     */
+    default org.domi.furnace.api.event.block.BlockLockCheckEvent blockLockCheck(Player p, String world, Pos pos, String lock, ItemStack heldKey,
+            org.domi.furnace.api.text.Text lockedMessage, org.domi.furnace.api.audience.Sound lockedSound) { return null; }
 
     /** blockPos 가 null 이면 공중 클릭. false 면 취소. */
     default boolean playerInteract(Player p, int hand, int[] blockPos, int blockState, int face, ItemStack inHand) { return true; }
@@ -87,15 +118,36 @@ public interface GameEvents {
 
     default boolean playerDrop(Player p, ItemStack stack) { return true; }
 
+    /** 던질 아이템 엔티티를 이미 만든 뒤의 PlayerDropItemEvent(CraftBukkit 순서). false 면 취소 — 아이템은 인벤토리로 돌아간다. */
+    default boolean playerDrop(Player p, ItemStack stack, org.domi.furnace.server.entity.ItemEntity entity) { return playerDrop(p, stack); }
+
+    /** 이 플레이어 드롭 이벤트 구독자가 있는가(없으면 아이템 엔티티를 이벤트 전에 만들 필요가 없다). */
+    default boolean wantsPlayerDrop() { return false; }
+
+    /** 블록 설치 직전(플러그인 BlockPlaceEvent). 놓일 상태·놓는 손의 아이템·손을 함께 알린다. false 면 취소. */
+    default boolean blockPlace(Player p, org.domi.furnace.server.block.Pos pos, int state, int replacedState, org.domi.furnace.server.block.Pos against, ItemStack inHand, boolean mainHand) { return true; }
+
+    /** 블록 설치 이벤트 구독자가 있는가. */
+    default boolean wantsBlockPlace() { return false; }
+
     default boolean playerPickup(Player p, ItemStack stack) { return true; }
 
     default boolean inventoryClick(Player p, AbstractContainerMenu menu, int slot, int button, ClickType type) { return true; }
 
     default boolean inventoryOpen(Player p, AbstractContainerMenu menu) { return true; }
 
-    default void inventoryClose(Player p, AbstractContainerMenu menu) {}
+    /** 거래 창에서 거래 번호 고르기(바닐라 handleSelectTrade 가 지불 칸으로 옮기기 전). 취소하면 거짓. */
+    default boolean tradeSelect(Player p, org.domi.furnace.server.menu.MerchantMenu menu, int index) { return true; }
+
+    default void inventoryClose(Player p, AbstractContainerMenu menu) { inventoryClose(p, menu, org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason.UNKNOWN); }
+
+    /** 창이 닫히기 직전 — reason 은 닫힌 까닭(Paper InventoryCloseEvent.Reason). */
+    default void inventoryClose(Player p, AbstractContainerMenu menu, org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason reason) {}
 
     default void chunkLoad(String dimension, int cx, int cz) {}
+
+    /** newChunk: 저장된 청크를 읽은 것이 아니라 이번에 생성기가 만든 청크. 기본은 3인자 판을 부른다. */
+    default void chunkLoad(String dimension, int cx, int cz, boolean newChunk) { chunkLoad(dimension, cx, cz); }
 
     default void chunkUnload(String dimension, int cx, int cz) {}
 
@@ -120,10 +172,19 @@ public interface GameEvents {
     default void playerChangedWorld(Player p, String from) {}
 
     /** 내보내기 직전: 보낼 사유, null 이면 취소. 요청한 스레드에서. */
-    default org.domi.furnace.api.text.Text playerKick(Player p, org.domi.furnace.api.text.Text reason) { return reason; }
+    default org.domi.furnace.api.text.Text playerKick(Player p, org.domi.furnace.api.text.Text reason, org.domi.furnace.api.event.player.PlayerKickEvent.Cause cause) { return reason; }
+
+    /** 수선으로 고치기 직전(Paper PlayerItemMendEvent): 고칠 내구도를 돌려준다(취소면 -1). orb 는 구슬(applyMending 은 임시 구슬). */
+    default int playerItemMend(Player p, org.domi.furnace.server.entity.ExperienceOrb orb, int slot, ItemStack item, int repair, int consumed) { return repair; }
 
     /** 구슬 경험치를 받기 직전: 받을 양. */
     default int playerExpChange(Player p, int amount) { return amount; }
+
+    /** 관전 시점을 바꾸기 직전(Paper PlayerStart/StopSpectatingEntityEvent): old 는 지금 시점(자기 시점이면 p), target 이 p 이면 자기 시점으로 돌아오는 것. false 면 취소. */
+    default boolean playerSpectate(Player p, org.domi.furnace.server.entity.Rider old, org.domi.furnace.server.entity.Rider target) { return true; }
+
+    /** 경험치 줍기 쿨다운이 바뀌기 직전: 새 쿨다운(구슬 줍기 PICKUP_ORB·플러그인 PLUGIN). */
+    default int playerExpCooldownChange(Player p, int newCooldown, org.domi.furnace.api.event.player.PlayerExpCooldownChangeEvent.Reason reason) { return newCooldown; }
 
     /** 레벨이 바뀐 뒤(틱 끝). */
     default void playerLevelChange(Player p, int oldLevel, int newLevel) {}
@@ -131,8 +192,10 @@ public interface GameEvents {
     /** 발전 과제 달성: 알릴 문구(null = 알리지 않음). */
     default org.domi.furnace.api.text.Text playerAdvancementDone(Player p, String advancement, org.domi.furnace.api.text.Text message) { return message; }
 
-    /** 잠들기 직전. false 면 취소. */
-    default boolean playerBedEnter(Player p, String dimension, int x, int y, int z, int bedState) { return true; }
+    int BED_DEFAULT = 0, BED_ALLOW = 1, BED_DENY = 2;
+
+    /** 침대 검사(Paper getBedResult)가 끝난 뒤. result 는 PlayerBedEnterEvent.Result 의 번호(0=OK). 돌려주는 값은 BED_DEFAULT(검사 결과대로)·BED_ALLOW(무조건 잠)·BED_DENY(못 잠). */
+    default int playerBedEnter(Player p, String dimension, int x, int y, int z, int bedState, int result) { return BED_DEFAULT; }
 
     /** 일어날 때(pos 는 모르면 null). */
     default void playerBedLeave(Player p, String dimension, org.domi.furnace.server.block.Pos pos) {}
@@ -148,14 +211,108 @@ public interface GameEvents {
     /** 투사체 적중 직전(hitEntity 나 hitPlayer, 또는 hitBlock). false 면 무시하고 계속 난다. */
     default boolean projectileHit(Entity projectile, Entity hitEntity, Player hitPlayer, org.domi.furnace.server.block.Pos hitBlock, int blockState, int face) { return true; }
 
+    /**
+     * EntityChangeBlockEvent 를 물어볼 필요가 있는가(구독자가 있을 때만 참) — 거짓이면 {@link org.domi.furnace.server.block.B#entityChange} 가
+     * 지금 블록을 읽지도 않고 바로 답한다(필드 읽기 하나).
+     */
+    default boolean wantsEntityChangeBlock() { return false; }
+
+    /**
+     * 엔티티·플레이어 who 가 pos 의 oldState 를 newState 로 바꾸기 직전(Paper CraftEventFactory.callEntityChangeBlockEvent). cancelled 면 미리 취소한 채로
+     * 묻는다(게임 규칙이 막는 자리). true 면 바꾼다. 블록의 region 스레드에서. 부르는 쪽은 B.entityChange 를 쓴다.
+     */
+    default boolean entityChangeBlock(String dimension, org.domi.furnace.server.entity.Rider who, Pos pos, int oldState, int newState, boolean cancelled) {
+        return !cancelled;
+    }
+
+    /**
+     * BlockDestroyEvent 구독자가 있는가(T-224). 참이면 {@link org.domi.furnace.server.block.ChunkLevel#destroyBlock} 이 Paper 순서
+     * (경험치를 먼저 뽑고 이벤트 → 효과 → 떨굼(경험치 없이) → 뽑아 둔 경험치)를 쓴다. 거짓이면 바닐라 순서.
+     */
+    default boolean wantsBlockDestroy() { return false; }
+
+    /** BlockDestroyEvent 뒤 destroyBlock 이 쓸 값(Paper 가 이벤트에서 다시 읽는 넷). */
+    record DestroyOutcome(int effectState, boolean playEffect, boolean willDrop, int expToDrop) {}
+
+    /**
+     * Level#destroyBlock 이 블록을 부수기 직전(Paper BlockDestroyEvent). 취소면 null. 블록의 region 스레드에서. wantsBlockDestroy 가 참일 때만 부른다.
+     * newState 는 부서진 뒤 칸(유체의 레거시 블록), oldState 는 부서지는 블록(효과 블록의 처음 값).
+     */
+    default DestroyOutcome blockDestroy(String dimension, Pos pos, int oldState, int newState, int expToDrop, boolean willDrop) {
+        return new DestroyOutcome(oldState, true, willDrop, expToDrop);
+    }
+
+    /** 좀비류가 문을 부수기 직전(Paper callEntityBreakDoorEvent — EntityChangeBlockEvent 의 하위). false 면 취소. */
+    default boolean entityBreakDoor(String dimension, LivingEntity who, Pos pos, int oldState, int newState) { return true; }
+
     /** 길들이기 직전. false 면 실패. */
     default boolean entityTame(Entity e, Player owner) { return true; }
+
+    /** 엔티티가 원인을 가지고 월드에서 빠지기 직전(Paper CraftEventFactory.callEntityRemoveEvent). 취소할 수 없다. */
+    default void entityRemove(Entity e, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause cause) {}
+
+    /** EntityPotionEffectEvent 구독이 있는가(없으면 효과 변경 경로가 API 값을 만들지 않는다). */
+    default boolean wantsPotionEffect() { return false; }
+
+    /**
+     * 살아 있는 엔티티·플레이어의 효과가 바뀌기 직전(Paper CraftEventFactory.callEntityPotionEffectChangeEvent). who 는 LivingEntity 또는 Player.
+     * 돌려줌: {@link #POTION_CANCEL} 취소, 아니면 덮을지(override) 0/1.
+     */
+    default int potionEffect(org.domi.furnace.server.entity.Rider who, org.domi.furnace.server.effect.MobEffectInstance oldEffect,
+                             org.domi.furnace.server.effect.MobEffectInstance newEffect, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause cause,
+                             org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action action, boolean override) {
+        return override ? 1 : 0;
+    }
+
+    int POTION_CANCEL = -1;
+
+    /**
+     * 리스폰 지점이 바뀌기 직전(Paper ServerPlayer.setRespawnPosition): PlayerSpawnChangeEvent 를 다 돈 뒤 그 결과로 PlayerSetSpawnEvent.
+     * 취소면 null, 아니면 적용할 최종 값(dimension·pos 가 null 이면 지운다).
+     */
+    default SpawnChange playerSetSpawn(Player p, org.domi.furnace.api.event.player.PlayerSetSpawnEvent.Cause cause, SpawnChange change) { return change; }
+
+    /** 리스폰 지점 변경 값. pos 가 null 이면 지운다. notification 이 null 이면 알리지 않는다. */
+    record SpawnChange(String dimension, int[] pos, float angle, boolean forced, boolean notifyPlayer, org.domi.furnace.api.text.Text notification) {}
+
+    /** 엔티티 자세가 바뀌기 직전(Paper Entity#setPose 의 EntityPoseChangeEvent, 취소 없음). pose 는 바닐라 Pose 번호. */
+    default void entityPoseChange(Entity e, int pose) {}
+
+    /**
+     * 생물·플레이어가 체력을 되찾기 직전(Paper LivingEntity.heal 의 EntityRegainHealthEvent). 돌려주는 값은 플러그인이 정한 양,
+     * 취소면 NaN. who 는 서버 LivingEntity 나 Player.
+     */
+    default double regainHealth(org.domi.furnace.server.entity.Rider who, double amount, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason reason, boolean fastRegen) { return amount; }
+
+    /** 터지기 직전 세기·불(Paper ExplosionPrimeEvent). */
+    record Prime(float radius, boolean fire) {}
+
+    /** 엔티티가 터지기 직전(Paper ExplosionPrimeEvent). 처리기가 정한 세기·불, 취소면 null. */
+    default Prime explosionPrime(Entity source, float radius, boolean fire) { return new Prime(radius, fire); }
+
+    /** 크리퍼 충전·풀림 직전(Paper CreeperPowerEvent, lightning 은 LIGHTNING 일 때만). false 면 취소. */
+    default boolean creeperPower(Entity creeper, Entity lightning, org.domi.furnace.api.event.entity.CreeperPowerEvent.PowerCause cause) { return true; }
+
+    /** 크리퍼 점화 상태가 바뀌기 직전(Paper CreeperIgniteEvent). 처리기가 정한 값, 취소면 null. */
+    default Boolean creeperIgnite(Entity creeper, boolean ignited) { return ignited; }
+
+    /** 좀비 피글린이 화낼 시간을 정한 직후(Paper PigZombieAngerEvent, target 은 화난 대상·없으면 null). 처리기가 정한 시간, 취소면 null. */
+    default Integer pigZombieAnger(Entity pigZombie, org.domi.furnace.server.entity.Targetable target, int newAnger) { return newAnger; }
+
+    /** 길들인 동물·여우가 앉거나 일어서기 직전(Paper EntityToggleSitEvent). false 면 취소(자세 그대로). */
+    default boolean entityToggleSit(Entity e, boolean sitting) { return true; }
 
     /** 번식 직전(child 는 아직 월드 밖). false 면 취소. */
     default boolean entityBreed(Entity child, LivingEntity mother, LivingEntity father, Player breeder) { return true; }
 
-    /** 공격 대상 변경 직전(targetEntity·targetPlayer 둘 다 null 이면 대상 잃음). false 면 그대로. */
-    default boolean entityTarget(Entity e, Entity targetEntity, Player targetPlayer) { return true; }
+    /** 공격 대상 변경 결과: 취소가 아니면 정할 대상(처리기가 바꿨을 수 있다, null = 대상 없음). */
+    record TargetOutcome(boolean cancelled, org.domi.furnace.server.entity.Targetable target) {}
+
+    /** 공격 대상 변경 직전(target null 이면 대상 잃음, Paper EntityTargetLivingEntityEvent). 처리기가 없으면 그대로. */
+    default TargetOutcome entityTarget(Entity e, org.domi.furnace.server.entity.Targetable target,
+                                       org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason reason) {
+        return new TargetOutcome(false, target);
+    }
 
     /** 서버 목록 응답: 바꿀 값, null 이면 그대로. 네트워크 스레드에서. */
     default StatusOverride serverListPing(java.net.InetAddress address, String motd, int online, int max, boolean hidePlayers) { return null; }
@@ -173,10 +330,19 @@ public interface GameEvents {
     /** 구독자가 있는가 — 함수 줄마다 부르는 길목의 빠른 검사. */
     default boolean wantsFunctionCommands() { return false; }
 
+    /** /gamerule 로 값을 바꾸기 직전(value 는 문자열): 쓸 값을 돌려준다, null 이면 취소(값은 그대로). 명령 스레드에서. */
+    default String gameRuleChange(org.domi.furnace.server.command.CommandSource source, String rule, String value) { return value; }
+
     /** 서버 목록 응답 덮어쓰기(motdJson 이 null 이면 MOTD 는 그대로). */
     record StatusOverride(String motdJson, int online, int max, boolean hidePlayers) {}
 
     // ------------------------------------------------------------------ 3단계 둘째 묶음: 블록(모두 그 블록의 region 스레드)
+
+    /**
+     * BlockPhysicsEvent 를 물어볼 필요가 있는가 — 거짓이면 이웃 갱신 호출 지점이 blockPhysics 와 그 인자(블록 번호 변환)를 건너뛴다(필드 읽기).
+     * 기본은 참(blockPhysics 를 직접 구현한 쪽이 항상 불리게). 서버 구현은 구독자가 있을 때만 참.
+     */
+    default boolean wantsBlockPhysics() { return true; }
 
     /** 이웃·모양 갱신 직전(sourceBlock 은 블록 id, 상태 아님). false 면 이 갱신을 무시한다. 아주 자주 불리므로 구독자가 없으면 곧바로 true. */
     default boolean blockPhysics(String dimension, Pos pos, int state, Pos sourcePos, int sourceBlock) { return true; }
@@ -251,13 +417,19 @@ public interface GameEvents {
     }
 
     /** 모루 결과 값. */
-    record AnvilPrepared(ItemStack result, int repairCost) {}
+    record AnvilPrepared(ItemStack result, int repairCost, int maximumRepairCost) {}
 
     /** 모루 결과를 정한 직후: 바꾼 값, null 이면 그대로(구독자 없음 포함). */
-    default AnvilPrepared prepareAnvil(Player p, AbstractContainerMenu menu, ItemStack result, int repairCost, String renameText) { return null; }
+    default AnvilPrepared prepareAnvil(Player p, AbstractContainerMenu menu, ItemStack result, int repairCost, int maximumRepairCost, String renameText) { return null; }
 
-    /** 양조가 끝나 병을 바꾸기 직전(items 는 양조대 다섯 칸). false 면 취소. */
-    default boolean brew(String dimension, Pos pos, ItemStack[] items, int fuelLevel) { return true; }
+    /** 모루 손상 결과: 취소거나, 손상된 뒤 모양(anvil·chipped_anvil·damaged_anvil, 없애면 null). */
+    record AnvilDamage(boolean cancelled, String block) {}
+
+    /** 모루가 손상되기 직전: block 은 서버가 정한 손상 뒤 모양(없애면 null). 바꾼 값, null 이면 그대로(구독자 없음 포함). */
+    default AnvilDamage anvilDamaged(Player p, AbstractContainerMenu menu, String block) { return null; }
+
+    /** 양조가 끝나 병을 바꾸기 직전(items 는 양조대 다섯 칸, results 는 병 세 칸에 들어갈 결과 — 처리기가 바꾸면 그 자리에서 고친다). false 면 취소. */
+    default boolean brew(String dimension, Pos pos, ItemStack[] items, ItemStack[] results, int fuelLevel) { return true; }
 
     /** 양조대 연료 결과(consuming 이 false 면 블레이즈 가루를 줄이지 않는다). */
     record BrewFuel(int fuelPower, boolean consuming) {}
@@ -270,15 +442,22 @@ public interface GameEvents {
     /** 탈것에 타기 직전(탈것의 region 스레드). false 면 취소. */
     default boolean entityMount(org.domi.furnace.server.entity.Rider rider, Entity vehicle) { return true; }
 
+    /** 플레이어가 엔티티를 보기 시작한다(스폰 묶음을 보내기 바로 전, Paper PlayerTrackEntityEvent 자리). 엔티티 소유 region 스레드에서. */
+    default void playerTrackEntity(Player viewer, Entity e) {}
+
+    /** 관찰자에게 플레이어가 다시 보이게 됐다(Paper trackAndShowEntity 의 PlayerShowEntityEvent — 지금은 프로필 교체의 재등록). 관찰자 region 스레드에서. */
+    default void playerShowPlayer(Player viewer, Player shown) {}
+
     /** 탈것에서 내리기 직전(cancellable 이 false 면 취소해도 소용없다 — 호출한 쪽이 반환값을 무시한다). false 면 취소. */
     default boolean entityDismount(org.domi.furnace.server.entity.Rider rider, Entity vehicle, boolean cancellable) { return true; }
 
     // ------------------------------------------------------------------ 3단계 셋째 묶음: 낚시·차원문·책
 
+    /** playerFish 의 hand: 낚싯대를 든 손(0=주 손, 1=보조 손, -1=없음 — FAILED_ATTEMPT·BITE·LURED). */
     int FISH_FISHING = 0, FISH_CAUGHT_FISH = 1, FISH_CAUGHT_ENTITY = 2, FISH_IN_GROUND = 3, FISH_FAILED_ATTEMPT = 4, FISH_REEL_IN = 5, FISH_BITE = 6, FISH_LURED = 7;
 
     /** 낚시 상태 변화(hook 의 region 스레드). 취소면 -1, 아니면 떨어뜨릴 경험치. caughtEntity·caughtPlayer 는 얻은 아이템·걸린 것(없으면 둘 다 null). */
-    default int playerFish(Player p, Entity hook, Entity caughtEntity, Player caughtPlayer, int state, int exp) { return exp; }
+    default int playerFish(Player p, Entity hook, Entity caughtEntity, Player caughtPlayer, int state, int exp, int hand) { return exp; }
 
     int PORTAL_NETHER = 0, PORTAL_END = 1, PORTAL_GATEWAY = 2;
 
@@ -288,8 +467,81 @@ public interface GameEvents {
     /** 플레이어가 아닌 엔티티가 차원문으로 넘어가기 직전. false 면 취소. */
     default boolean entityPortal(Entity e, String toDimension, int cause) { return true; }
 
+    /** 플러그인 teleport 의 도착 위치(차원 키·좌표·회전). */
+    record TeleportTarget(String dimension, double x, double y, double z, float yaw, float pitch) {}
+
+    /**
+     * 플레이어가 아닌 엔티티의 플러그인 teleport 직전(Paper EntityTeleportEvent, 소유 region 스레드에서). 취소했거나 도착 위치를 비웠으면 null,
+     * 아니면 이벤트가 정한 도착 위치(구독자가 없으면 to 그대로). 다른 차원으로 가면 차원을 건너기 직전에 {@link #entityChangeDimension} 으로 한 번 더 부른다.
+     */
+    default TeleportTarget entityTeleport(Entity e, TeleportTarget to) { return to; }
+
+    /** 차원 이동(Entity#changeDimension)의 도착 위치(차원 키·좌표·회전)와 도착 속도. */
+    record Arrival(String dimension, double x, double y, double z, float yaw, float pitch, double vx, double vy, double vz) {}
+
+    /**
+     * 플레이어가 아닌 엔티티의 차원 이동 이벤트({@link #entityChangeDimension})를 듣는 구독자가 있는가. 없으면 차원문 경로는 목적지를 먼저 정해
+     * 돌아오지 않고 곧바로 건넌다(이벤트가 없으면 결과가 같다).
+     */
+    default boolean listensEntityChangeDimension() { return false; }
+
+    /**
+     * Paper Entity#changeDimension 의 플러그인 이벤트(플레이어가 아닌 엔티티, 소유 region 스레드에서, 도착 위치가 정해진 뒤 떠나기 전):
+     * EntityTeleportEvent(엔드 관문 칸 gateway 가 있으면 Paper EntityTeleportEndGatewayEvent) — 취소했거나 도착 위치를 비웠으면 null.
+     * 그다음 inPortal(포털 처리 중)이면 EntityPortalExitEvent — 취소하지 않았고 도착 위치가 있으면 그 위치·도착 속도를 쓴다. 결과 도착.
+     */
+    default Arrival entityChangeDimension(Entity e, Arrival to, Pos gateway, boolean inPortal) { return to; }
+
+    /** 비가 바뀌기 직전(WeatherChangeEvent). cause: WorldClock.CAUSE_*. false 면 취소. */
+    default boolean weatherChange(String dimension, boolean to, int cause) { return true; }
+
+    /** 천둥이 바뀌기 직전(ThunderChangeEvent). cause: WorldClock.CAUSE_*. false 면 취소. */
+    default boolean thunderChange(String dimension, boolean to, int cause) { return true; }
+
+    /** 하루 시각이 건너뛰기 직전(TimeSkipEvent). reason: WorldClock.SKIP_*. 취소면 empty, 아니면 플러그인이 고쳤을 수 있는 건너뛸 양. */
+    default java.util.OptionalLong timeSkip(String dimension, int reason, long amount) { return java.util.OptionalLong.of(amount); }
+
+    /** 번개가 월드에 들어가기 직전(LightningStrikeEvent). cause: LIGHTNING_* . false 면 취소. */
+    default boolean lightningStrike(Entity bolt, int cause) { return true; }
+
+    int LIGHTNING_COMMAND = 0, LIGHTNING_CUSTOM = 1, LIGHTNING_SPAWNER = 2, LIGHTNING_TRIDENT = 3, LIGHTNING_TRAP = 4, LIGHTNING_WEATHER = 5,
+            LIGHTNING_ENCHANTMENT = 6, LIGHTNING_UNKNOWN = 7;
+
     /** 불로 지옥문을 만들기 직전(blocks 는 채울 칸). false 면 취소. */
-    default boolean portalCreate(String dimension, java.util.List<Pos> blocks) { return true; }
+    default boolean portalCreate(String dimension, java.util.List<PortalBlock> blocks, int reason, Object entity) { return true; }
+
+    /** PortalCreateEvent 에 실리는 바뀔 블록(칸과 새 상태). reason: PORTAL_FIRE·PORTAL_NETHER_PAIR·PORTAL_END_PLATFORM, entity: 서버 Entity·Player 또는 null. */
+    record PortalBlock(Pos pos, int state) {}
+
+    int PORTAL_FIRE = 0, PORTAL_NETHER_PAIR = 1, PORTAL_END_PLATFORM = 2;
+
+    /**
+     * 전리품 표가 컨테이너를 채우기 직전(Paper LootGenerateEvent): 표를 굴린 {@code loot}(빈 스택 포함)를 플러그인이 보고 고친다. 컨테이너를 가진 스레드에서.
+     * 돌려주는 목록이 칸에 나뉘고, 취소했으면 null. 처리기가 없으면 받은 그대로.
+     */
+    default java.util.List<org.domi.furnace.server.loot.LootStack> lootGenerate(String dimension, String lootTable,
+            org.domi.furnace.api.entity.Entity thisEntity, org.domi.furnace.api.entity.Entity killer, Pos containerBlock,
+            org.domi.furnace.api.entity.Entity containerEntity, Object holderToken, double[] origin, float luck,
+            java.util.List<org.domi.furnace.server.loot.LootStack> loot, boolean plugin) { return loot; }
+
+    /**
+     * 전리품 용기를 다시 채우기 직전(Paper LootableInventoryReplenishEvent, lootables.auto-replenish 일 때만): 연 플레이어와
+     * 용기(블록이면 {@code containerBlock}, 엔티티면 {@code containerEntity}). 이벤트는 "털 수 없음"이면 취소된 채로 시작한다.
+     * 채우면 참. 처리기가 없으면 {@code canPlayerLoot} 그대로.
+     */
+    default boolean lootableReplenish(String dimension, org.domi.furnace.api.entity.Player player, Pos containerBlock,
+            org.domi.furnace.api.entity.Entity containerEntity, boolean canPlayerLoot) { return canPlayerLoot; }
+
+    /** 월드 경계 중심을 바꾸기 직전(Paper WorldBorderCenterChangeEvent): 쓸 새 중심 {x, z}, 취소면 null. */
+    default double[] borderCenterChange(String dimension, double oldX, double oldZ, double newX, double newZ) { return new double[] {newX, newZ}; }
+
+    /** 월드 경계 크기를 바꾸기 직전(Paper WorldBorderBoundsChangeEvent): 쓸 크기·시간, 취소면 null. */
+    default org.domi.furnace.server.world.WorldBorder.Bounds borderBoundsChange(String dimension, boolean started, double oldSize, double newSize, long duration) {
+        return new org.domi.furnace.server.world.WorldBorder.Bounds(newSize, duration);
+    }
+
+    /** 월드 경계 보간이 끝나 정적 크기로 바뀌기 직전(Paper WorldBorderBoundsChangeFinishEvent). */
+    default void borderBoundsFinish(String dimension, double from, double to, double durationMs) {}
 
     /** 책 편집 결과(제목이 null 이 아니면 서명). */
     record BookEdit(java.util.List<String> pages, String title) {}

@@ -21,6 +21,7 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Turtle")
 public class Turtle extends Animal {
     /** canBeLeashed(디컴파일 y): 거북(cgf)은 못 맨다. */
     @Override
@@ -36,7 +37,7 @@ public class Turtle extends Animal {
         hurt(new Damage("lightning_bolt", false, false, false), Float.MAX_VALUE);
     }
 
-    public static final int DATA_HOME_POS = 17, DATA_HAS_EGG = 18, DATA_LAYING_EGG = 19, DATA_TRAVEL_POS = 20, DATA_GOING_HOME = 21, DATA_TRAVELLING = 22;
+    public static final int DATA_HOME_POS = EntityDataIds.Turtle_HOME_POS, DATA_HAS_EGG = EntityDataIds.Turtle_HAS_EGG, DATA_LAYING_EGG = EntityDataIds.Turtle_LAYING_EGG, DATA_TRAVEL_POS = EntityDataIds.Turtle_TRAVEL_POS, DATA_GOING_HOME = EntityDataIds.Turtle_GOING_HOME, DATA_TRAVELLING = EntityDataIds.Turtle_TRAVELLING;
     private static final Prop EGGS = B.prop("eggs");
     int layEggCounter;
 
@@ -51,7 +52,7 @@ public class Turtle extends Animal {
 
     public void setHomePos(Pos p) { entityData.set(DATA_HOME_POS, new int[] {p.x(), p.y(), p.z()}); }
 
-    Pos getHomePos() { return pos(DATA_HOME_POS); }
+    public Pos getHomePos() { return pos(DATA_HOME_POS); }
 
     void setTravelPos(Pos p) { entityData.set(DATA_TRAVEL_POS, new int[] {p.x(), p.y(), p.z()}); }
 
@@ -64,7 +65,7 @@ public class Turtle extends Animal {
 
     public boolean hasEgg() { return (Boolean) entityData.get(DATA_HAS_EGG); }
 
-    void setHasEgg(boolean v) { entityData.set(DATA_HAS_EGG, v); }
+    public void setHasEgg(boolean v) { entityData.set(DATA_HAS_EGG, v); }
 
     public boolean isLayingEgg() { return (Boolean) entityData.get(DATA_LAYING_EGG); }
 
@@ -73,7 +74,7 @@ public class Turtle extends Animal {
         entityData.set(DATA_LAYING_EGG, v);
     }
 
-    boolean isGoingHome() { return (Boolean) entityData.get(DATA_GOING_HOME); }
+    public boolean isGoingHome() { return (Boolean) entityData.get(DATA_GOING_HOME); }
 
     void setGoingHome(boolean v) { entityData.set(DATA_GOING_HOME, v); }
 
@@ -307,7 +308,10 @@ public class Turtle extends Animal {
             partner.resetLove();
             ChunkLevel level = turtle.level();
             if (level.gameRule("doMobLoot")) {
-                level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), turtle.x(), turtle.y(), turtle.z(), turtle.random().nextInt(7) + 1));
+                Player cause = turtle.loveCausePlayer();   // Paper: 내 사랑 원인, 없으면 짝의
+                if (cause == null) cause = partner.loveCausePlayer();
+                level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), turtle.x(), turtle.y(), turtle.z(), turtle.random().nextInt(7) + 1,
+                        ExperienceOrb.BREED, ExperienceOrb.uuidOf(cause), null));
             }
         }
     }
@@ -414,10 +418,15 @@ public class Turtle extends Animal {
                     turtle.setLayingEgg(true);
                 } else if (turtle.layEggCounter > adjustedTickDelay(200)) {
                     ChunkLevel level = turtle.level();
-                    level.playSound(null, pos, "minecraft:entity.turtle.lay_egg", "blocks", 0.3F, 0.9F + level.random().nextFloat() * 0.2F);
                     Pos eggPos = blockPos.above();
+                    // Paper(Turtle API): 알 수(거북 난수)를 먼저 정하고 EntityChangeBlockEvent 를 묻는다 — 막으면 알은 놓지 않고 알 품기만 끝난다.
+                    // 소리 높낮이는 월드 난수라 거북 난수와 순서가 바뀌어도 결과는 바닐라와 같다
                     int state = EGGS.withInt(B.defaultState(B.id("minecraft:turtle_egg")), turtle.random().nextInt(4) + 1);
-                    level.setBlock(eggPos, state, 3);
+                    if (B.entityChange(level, turtle, eggPos, state)) {
+                        level.playSound(null, pos, "minecraft:entity.turtle.lay_egg", "blocks", 0.3F, 0.9F + level.random().nextFloat() * 0.2F);
+                        level.setBlock(eggPos, state, 3);
+                        level.gameEventFrom("minecraft:block_place", eggPos, turtle, state);   // 바닐라 1.21.1 에 있는데 빠져 있던 줄
+                    }
                     turtle.setHasEgg(false);
                     turtle.setLayingEgg(false);
                     turtle.setInLoveTime(600);
@@ -509,5 +518,5 @@ public class Turtle extends Animal {
     @Override protected String getSwimSound() { return "minecraft:entity.turtle.swim"; }
 
     /** Turtle.playSwimSound: 크기 ×1.5. */
-    @Override protected void playSwimSound(float volume) { super.playSwimSound(volume * 1.5F); }
+    @Override public void playSwimSound(float volume) { super.playSwimSound(volume * 1.5F); }
 }

@@ -6,7 +6,9 @@ import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.item.PotionBrewing;
 import org.domi.furnace.server.world.BlockEntityContainer;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.BrewingStandMenu")
 public class BrewingStandMenu extends ContainerBackedMenu {
 
     public static final int BOTTLE_SLOT_START = 0, BOTTLE_SLOT_END = 2, INGREDIENT_SLOT = 3, FUEL_SLOT = 4, SLOT_COUNT = 5,
@@ -117,4 +119,10 @@ public class BrewingStandMenu extends ContainerBackedMenu {
     }
 
     private ItemStack finishWithoutMove() { return ItemStack.EMPTY; }
+
+    /** 바닐라 {@code BrewingStandMenu#getBrewingTicks}: 데이터 칸 0. */
+    public int getBrewingTicks() { return dataValue(0); }
+
+    /** 바닐라 {@code BrewingStandMenu#getFuel}: 데이터 칸 1. */
+    public int getFuel() { return dataValue(1); }
 }

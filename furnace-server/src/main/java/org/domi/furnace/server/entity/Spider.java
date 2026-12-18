@@ -12,8 +12,9 @@ import org.domi.furnace.server.entity.ai.navigation.PathNavigation;
 import org.domi.furnace.server.entity.ai.navigation.WallClimberNavigation;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Spider")
 public class Spider extends Monster {
-    public static final int DATA_FLAGS_ID = 16;
+    public static final int DATA_FLAGS_ID = EntityDataIds.Spider_DATA_FLAGS_ID;
 
     public Spider(ChunkLevel level, int id) { this(EntityType.SPIDER, level, id); }
 
@@ -107,7 +108,7 @@ public class Spider extends Monster {
             if (level.difficulty() == 3 && lr.nextFloat() < 0.1F * difficulty.specialMultiplier()) g.setRandomEffect(lr);
             group = g;
         }
-        if (group instanceof EffectsGroupData g && g.effect != null) addEffect(new MobEffectInstance(g.effect, MobEffectInstance.INFINITE_DURATION, 0));
+        if (group instanceof EffectsGroupData g && g.effect != null) addEffect(new MobEffectInstance(g.effect, MobEffectInstance.INFINITE_DURATION, 0), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.SPIDER_SPAWN);
         return group;
     }
 

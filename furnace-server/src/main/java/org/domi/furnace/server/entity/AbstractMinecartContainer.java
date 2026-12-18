@@ -7,12 +7,15 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.io.nbt.NbtList;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.vehicle.AbstractMinecartContainer")
 public abstract class AbstractMinecartContainer extends AbstractMinecart implements ContainerEntity {
 
     private final ItemStack[] items;
     /** 열지 않은 전리품 표(LootTable)와 씨앗 — 저장 왕복만. */
     private String lootTable;
     private long lootTableSeed;
+    /** Paper lootableData: 다시 채우기 기록(Paper.LootableData). */
+    private final org.domi.furnace.server.loot.LootableData lootableData = new org.domi.furnace.server.loot.LootableData();
 
     protected AbstractMinecartContainer(EntityType type, ChunkLevel level, int id, int size) {
         super(type, level, id);
@@ -28,9 +31,13 @@ public abstract class AbstractMinecartContainer extends AbstractMinecart impleme
 
     @Override public String lootTable() { return lootTable; }
 
+    @Override public org.domi.furnace.server.loot.LootableData lootableData() { return lootableData; }
+
     @Override public void setLootTable(String t) { lootTable = t; }
 
     @Override public long lootTableSeed() { return lootTableSeed; }
+
+    @Override public void setLootTableSeed(long seed) { lootTableSeed = seed; }
 
     public void setLootTable(String t, long seed) {
         lootTable = t;
@@ -53,9 +60,9 @@ public abstract class AbstractMinecartContainer extends AbstractMinecart impleme
 
     /** remove: 없애는 이유(죽음·버림)면 내용물을 쏟는다. */
     @Override
-    public void remove(RemovalReason reason) {
+    public void remove(RemovalReason reason, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause cause) {
         if (reason.shouldDestroy()) dropContents();
-        super.remove(reason);
+        super.remove(reason, cause);
     }
 
     private void dropContents() {
@@ -93,11 +100,12 @@ public abstract class AbstractMinecartContainer extends AbstractMinecart impleme
     @Override
     protected void addAdditionalSaveData(NbtCompound tag) {
         super.addAdditionalSaveData(tag);
-        if (lootTable != null) {   // addChestVehicleSaveData: 표가 있으면 아이템 대신
+        if (lootTable != null) {   // addChestVehicleSaveData
             tag.putString("LootTable", lootTable);
+            lootableData.save(tag);   // Paper.LootableData
             if (lootTableSeed != 0L) tag.putLong("LootTableSeed", lootTableSeed);
-            return;
         }
+        // Paper: 표가 남아 있을 수 있어 아이템도 늘 쓴다
         NbtList list = new NbtList(org.domi.furnace.server.net.io.nbt.NbtIo.TAG_COMPOUND);
         for (int i = 0; i < items.length; i++) {
             if (items[i].isEmpty()) continue;
@@ -112,12 +120,13 @@ public abstract class AbstractMinecartContainer extends AbstractMinecart impleme
     protected void readAdditionalSaveData(NbtCompound tag) {
         super.readAdditionalSaveData(tag);
         Arrays.fill(items, ItemStack.EMPTY);
-        if (tag.tags().get("LootTable") instanceof String t) {
-            lootTable = t;
-            lootTableSeed = tag.tags().get("LootTableSeed") instanceof Long s ? s : 0L;
-            return;
-        }
         lootTable = null;
+        if (tag.tags().get("LootTable") instanceof String t) {   // readChestVehicleSaveData
+            lootTable = t;
+            lootableData.load(tag);   // Paper.LootableData
+            lootTableSeed = tag.tags().get("LootTableSeed") instanceof Long seed ? seed : 0L;
+        }
+        // Paper: 표가 있어도 아이템을 읽는다
         NbtList list = tag.getList("Items");
         if (list == null) return;
         for (Object o : list.items()) {

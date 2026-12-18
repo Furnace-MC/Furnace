@@ -1,5 +1,16 @@
 package org.bukkit.plugin.java;
 
+import com.google.common.base.Charsets;
+import com.google.common.base.Preconditions;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.net.URLConnection;
+import org.bukkit.generator.BiomeProvider;
+import org.bukkit.generator.ChunkGenerator;
+import org.bukkit.plugin.PluginLogger;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,6 +42,9 @@ import org.domi.furnace.compat.paper.PluginLoaders;
 public abstract class JavaPlugin extends PluginBase {
 
     private final PluginInit init;
+    /** Paper: 수명주기 관리자 — onEnable 이 끝나면 등록이 닫힌다. */
+    private final io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<org.bukkit.plugin.Plugin> lifecycleEventManager =
+            org.domi.furnace.compat.lifecycle.PluginLifecycleManager.forPlugin(this);
     private FileConfiguration newConfig;
     private File configFile;
 
@@ -47,6 +61,13 @@ public abstract class JavaPlugin extends PluginBase {
     @Override
     public final PluginDescriptionFile getDescription() { return init.description(); }
 
+    /** Paper: plugin.yml 플러그인의 pluginMeta 는 설명 파일 그 자체. */
+    @Override
+    public final io.papermc.paper.plugin.configuration.PluginMeta getPluginMeta() { return init.description(); }
+
+    @Override
+    public final io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager<org.bukkit.plugin.Plugin> getLifecycleManager() { return lifecycleEventManager; }
+
     @Override
     public FileConfiguration getConfig() {
         if (newConfig == null) reloadConfig();
@@ -61,7 +82,7 @@ public abstract class JavaPlugin extends PluginBase {
         try (Reader r = new InputStreamReader(def, StandardCharsets.UTF_8)) {
             newConfig.setDefaults(YamlConfiguration.loadConfiguration(r));
         } catch (IOException e) {
-            getLogger().log(Level.SEVERE, "기본 config.yml 을 읽지 못했다", e);
+            getLogger().log(Level.SEVERE, org.domi.furnace.compat.i18n.CompatLang.t("compat.default-config-unreadable"), e);
         }
     }
 
@@ -90,7 +111,7 @@ public abstract class JavaPlugin extends PluginBase {
         try {
             if (!outFile.getCanonicalPath().startsWith(getDataFolder().getCanonicalPath() + File.separator)) {
                 in.close();
-                throw new IllegalArgumentException("resourcePath 가 데이터 폴더 밖이다: " + resourcePath);
+                throw new IllegalArgumentException("resourcePath is outside the data folder: " + resourcePath);
             }
             if (outFile.exists() && !replace) {
                 getLogger().log(Level.WARNING, "Could not save " + outFile.getName() + " to " + outFile + " because " + outFile.getName() + " already exists.");
@@ -184,4 +205,5 @@ public abstract class JavaPlugin extends PluginBase {
 
     @Override
     public String toString() { return init.description().getFullName(); }
+
 }

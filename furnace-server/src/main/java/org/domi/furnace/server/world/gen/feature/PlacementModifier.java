@@ -1,5 +1,6 @@
 package org.domi.furnace.server.world.gen.feature;
 
+import org.domi.furnace.server.world.StateIds;
 import java.util.Set;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -10,6 +11,7 @@ import org.domi.furnace.server.world.gen.carver.RandomTrace;
 import org.domi.furnace.server.world.gen.carver.WorldgenRandom;
 import org.domi.furnace.server.world.gen.noise.SimplexNoise;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.levelgen.placement.PlacementModifier")
 public sealed interface PlacementModifier
         permits PlacementModifier.CountOnEveryLayerPlacement, PlacementModifier.FixedPlacement, PlacementModifier.CountPlacement,
                 PlacementModifier.RandomOffsetPlacement,
@@ -49,7 +51,7 @@ public sealed interface PlacementModifier
      * 아래로 i 번째 "빈칸 위 바닥"(공기·물·용암 아래의 비어있지 않은·기반암 아닌 블록) 을 찾는다. 한 층에서 하나도 못 찾으면 끝. 목록은 즉시 만든다.
      */
     record CountOnEveryLayerPlacement(TreeIntProvider count) implements PlacementModifier {
-        private static final int WATER_MIN = 80, WATER_MAX = 95, LAVA_MIN = 96, LAVA_MAX = 111, BEDROCK = 79;   // 1.21.1 state id
+        private static final int WATER_MIN = StateIds.WATER_FIRST, WATER_MAX = StateIds.WATER_LAST, LAVA_MIN = StateIds.LAVA_FIRST, LAVA_MAX = StateIds.LAVA_LAST, BEDROCK = StateIds.BEDROCK;
         @Override
         public Stream<BlockPos> filter(FeatureWorldView view, WorldgenRandom random, BlockPos pos) {
             java.util.List<BlockPos> out = new java.util.ArrayList<>();
@@ -384,6 +386,8 @@ public sealed interface PlacementModifier
     record UniformHeight(int minInclusive, int maxInclusive) implements HeightProvider {
         @Override
         public int sample(WorldgenRandom random) {
+            // 바닐라 UniformHeight: 빈 범위(평지 생성 문맥 minY 0 에서 absolute 음수 위쪽 등)면 경고 뒤 최소값 — 난수를 쓰지 않는다
+            if (minInclusive > maxInclusive) return minInclusive;
             return minInclusive + random.nextInt(maxInclusive - minInclusive + 1);
         }
     }
@@ -412,6 +416,7 @@ public sealed interface PlacementModifier
     record TrapezoidHeight(int minInclusive, int maxInclusive, int plateau) implements HeightProvider {
         @Override
         public int sample(WorldgenRandom random) {
+            if (minInclusive > maxInclusive) return minInclusive;   // 바닐라 TrapezoidHeight: 빈 범위면 경고 뒤 최소값
             int span = maxInclusive - minInclusive;
             if (plateau >= span) return minInclusive + random.nextInt(span + 1);
             int side = (span - plateau) / 2;

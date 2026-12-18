@@ -4,6 +4,7 @@ package org.domi.furnace.server.world.gen.structure;
 import java.util.Optional;
 import org.domi.furnace.server.world.gen.carver.WorldgenRandom;
 
+@org.domi.furnace.server.VanillaPort({"net.minecraft.world.level.levelgen.structure.structures.SwampHutStructure", "net.minecraft.world.level.levelgen.structure.structures.SwampHutPiece"})
 public final class SwampHutStructure extends StructureType {
 
     public SwampHutStructure(StructureRegistry.Def def) {}
@@ -15,6 +16,16 @@ public final class SwampHutStructure extends StructureType {
     }
 
     static final class Piece extends ScatteredPiece {
+        @Override
+        public String pieceType() { return "tesh"; }
+
+        @Override
+        protected void saveAdditional(org.domi.furnace.server.net.io.nbt.NbtCompound t) {
+            super.saveAdditional(t);
+            t.putBoolean("Witch", spawnedWitch);
+            t.putBoolean("Cat", spawnedCat);
+        }
+
         private boolean spawnedWitch, spawnedCat;
 
         Piece(WorldgenRandom random, int x, int z) {
@@ -66,13 +77,13 @@ public final class SwampHutStructure extends StructureType {
             int wx = getWorldX(2, 5), wy = getWorldY(2), wz = getWorldZ(2, 5);
             if (!spawnedWitch && b.isInside(wx, wy, wz)) {
                 spawnedWitch = true;
-                c.view.addEntity("minecraft:witch", wx + 0.5, wy, wz + 0.5, 0.0F, 0.0F).putByte("PersistenceRequired", (byte) 1);
+                // SwampHutPiece.spawnWitch: create → setPersistenceRequired → moveTo → finalizeSpawn(STRUCTURE) → addFreshEntityWithPassengers(CHUNK_GEN)
+                c.view.addStructureMob("minecraft:witch", wx + 0.5, wy, wz + 0.5, org.domi.furnace.server.entity.Mob::setPersistenceRequired, "CHUNK_GEN");
             }
             if (!spawnedCat && b.isInside(wx, wy, wz)) {
                 spawnedCat = true;
-                org.domi.furnace.server.net.io.nbt.NbtCompound cat = c.view.addEntity("minecraft:cat", wx + 0.5, wy, wz + 0.5, 0.0F, 0.0F);
-                cat.putByte("PersistenceRequired", (byte) 1);
-                cat.putString("variant", "minecraft:all_black");   // 구조물 스폰(STRUCTURE) 이면 검은 고양이
+                // spawnCat: 같은 차례. 검은 고양이는 Cat.finalizeSpawn 이 이 오두막(#cats_spawn_as_black)을 보고 정한다
+                c.view.addStructureMob("minecraft:cat", wx + 0.5, wy, wz + 0.5, org.domi.furnace.server.entity.Mob::setPersistenceRequired, "CHUNK_GEN");
             }
         }
     }

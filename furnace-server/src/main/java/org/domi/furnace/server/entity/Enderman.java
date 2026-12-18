@@ -2,6 +2,7 @@
 // TODO: 낮에 움직이지 않을 때의 텔레포트 외 입자, 장비 드롭 외 소지 블록 전리품 문맥 일부.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.EnumSet;
 import java.util.UUID;
 import org.domi.furnace.server.attribute.Attribute;
@@ -18,8 +19,9 @@ import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.EnderMan")
 public class Enderman extends Monster implements NeutralMob {
-    public static final int DATA_CARRY_STATE = 16, DATA_CREEPY = 17, DATA_STARED_AT = 18;
+    public static final int DATA_CARRY_STATE = EntityDataIds.EnderMan_DATA_CARRY_STATE, DATA_CREEPY = EntityDataIds.EnderMan_DATA_CREEPY, DATA_STARED_AT = EntityDataIds.EnderMan_DATA_STARED_AT;
     private static final String SPEED_MODIFIER_ATTACKING_ID = "minecraft:attacking";
     private static final AttributeModifier SPEED_MODIFIER_ATTACKING = new AttributeModifier(SPEED_MODIFIER_ATTACKING_ID, 0.15F, AttributeModifier.ADD_VALUE);
     private int lastStareSound = Integer.MIN_VALUE;
@@ -56,8 +58,8 @@ public class Enderman extends Monster implements NeutralMob {
     }
 
     @Override
-    public boolean setTarget(Targetable t) {
-        if (!super.setTarget(t)) return false;
+    public boolean setTarget(Targetable t, TargetReason reason, boolean fireEvent) {
+        if (!super.setTarget(t, reason, fireEvent)) return false;
         var speed = attributes().get(Attribute.MOVEMENT_SPEED);
         if (t == null) {
             targetChangeTime = 0;
@@ -67,7 +69,7 @@ public class Enderman extends Monster implements NeutralMob {
         } else {
             targetChangeTime = tickCount;
             entityData.set(DATA_CREEPY, true);
-            if (!speed.hasModifier(SPEED_MODIFIER_ATTACKING_ID)) speed.addOrReplaceModifier(SPEED_MODIFIER_ATTACKING);
+            if (!speed.hasModifier(SPEED_MODIFIER_ATTACKING_ID)) speed.addOrReplaceTransientModifier(SPEED_MODIFIER_ATTACKING);
         }
         return true;
     }
@@ -80,7 +82,10 @@ public class Enderman extends Monster implements NeutralMob {
         entityData.define(DATA_STARED_AT, SetEntityData.SERIALIZER_BOOLEAN, false);
     }
 
-    @Override public void startPersistentAngerTimer() { setRemainingPersistentAngerTime(20 + random.nextInt(20)); }
+    /** 바닐라 PERSISTENT_ANGER_TIME = TimeUtil.rangeOfSeconds(20, 39) — 초가 아니라 틱 400~780. */
+    private static final org.domi.furnace.server.entity.ai.behavior.UniformInt PERSISTENT_ANGER_TIME = org.domi.furnace.server.entity.ai.behavior.UniformInt.of(400, 780);
+
+    @Override public void startPersistentAngerTimer() { setRemainingPersistentAngerTime(PERSISTENT_ANGER_TIME.sample(random)); }
 
     @Override public void setRemainingPersistentAngerTime(int t) { remainingPersistentAngerTime = t; }
 
@@ -140,7 +145,7 @@ public class Enderman extends Monster implements NeutralMob {
         dz /= len;
         double dot = view[0] * dx + view[1] * dy + view[2] * dz;
         if (!(dot > 1.0 - 0.025 / len)) return false;
-        return Clip.clipCollider(level, p.x(), p.eyeY(), p.z(), x(), eyeY(), z()).miss();
+        return Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(p), p.x(), p.eyeY(), p.z(), x(), eyeY(), z()).miss();   // player.hasLineOfSight(this): 플레이어 문맥
     }
 
     @Override
@@ -164,7 +169,7 @@ public class Enderman extends Monster implements NeutralMob {
         super.customServerAiStep();
     }
 
-    protected boolean teleport() {
+    public boolean teleport() {
         if (isAlive()) {
             double nx = x() + (random.nextDouble() - 0.5) * 64.0;
             double ny = y() + (random.nextInt(64) - 32);
@@ -174,12 +179,12 @@ public class Enderman extends Monster implements NeutralMob {
         return false;
     }
 
-    boolean teleportTowardsEntity(Entity e) {
+    public boolean teleportTowardsEntity(Entity e) {
         double dx = x() - e.x(), dy = y() + bbHeight() * 0.5 - (e.y() + e.bbHeight() * 0.5), dz = z() - e.z();
         return teleportTowardsVec(dx, dy, dz);
     }
 
-    boolean teleportTowardsPlayer(Player p) {
+    public boolean teleportTowardsPlayer(Player p) {
         double dx = x() - p.x(), dy = y() + bbHeight() * 0.5 - (p.y() + p.bbHeight() * 0.5), dz = z() - p.z();
         return teleportTowardsVec(dx, dy, dz);
     }
@@ -208,7 +213,7 @@ public class Enderman extends Monster implements NeutralMob {
             boolean ok = randomTeleport(nx, ny, nz, true);
             if (ok) level.gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.TELEPORT, new Vec3(ox, oy, oz), org.domi.furnace.server.world.gameevent.GameEventContext.of(this));   // cjt:226 원래 위치에서
             if (ok && !isSilent()) {
-                level.playSound(null, ox, oy, oz, "entity.enderman.teleport", soundSource(), 1.0F, 1.0F);
+                level.playSound(null, xo, yo, zo, "entity.enderman.teleport", soundSource(), 1.0F, 1.0F);
                 playSound("entity.enderman.teleport", 1.0F, 1.0F);
             }
             return ok;
@@ -256,6 +261,12 @@ public class Enderman extends Monster implements NeutralMob {
     public boolean hasBeenStaredAt() { return (Boolean) entityData.get(DATA_STARED_AT); }
 
     public void setBeingStaredAt() { entityData.set(DATA_STARED_AT, true); }
+
+    /** Paper EnderMan#setHasBeenStaredAt. */
+    public void setHasBeenStaredAt(boolean v) { entityData.set(DATA_STARED_AT, v); }
+
+    /** Paper EnderMan#setCreepy(비명 표시). */
+    public void setCreepy(boolean v) { entityData.set(DATA_CREEPY, v); }
 
     // ------------------------------------------------------------------ 목표
 
@@ -307,7 +318,8 @@ public class Enderman extends Monster implements NeutralMob {
             Integer carried = enderman.getCarriedBlock();
             if (carried != null) {
                 int placed = carried;   // TODO(이웃 모양 갱신): Block.updateFromNeighbourShapes
-                if (canPlaceBlock(level, pos, placed, here, belowState, below)) {
+                // CraftBukkit: 놓기 전에 EntityChangeBlockEvent — 막으면 들고 있는 채로 둔다
+                if (canPlaceBlock(level, pos, placed, here, belowState, below) && B.entityChange(level, enderman, pos, placed)) {
                     level.setBlock(pos, placed, 3, 512);
                     level.gameEventFrom("block_place", pos, enderman, placed);
                     enderman.setCarriedBlock(null);
@@ -345,7 +357,8 @@ public class Enderman extends Monster implements NeutralMob {
             double sx = Math.floor(enderman.x()) + 0.5, sz = Math.floor(enderman.z()) + 0.5;
             var hit = Clip.clip(level, sx, y + 0.5, sz, x + 0.5, y + 0.5, z + 0.5, Clip.FluidMode.NONE);
             boolean same = hit.pos().equals(pos) && !hit.miss() || (hit.miss() && hit.pos().equals(pos));
-            if (B.isTag(state, "minecraft:enderman_holdable") && same) {
+            // CraftBukkit(+Paper 새 상태 수정): 집기 전에 EntityChangeBlockEvent(새 상태 = 그 칸의 유체) — 막으면 집지 않는다
+            if (B.isTag(state, "minecraft:enderman_holdable") && same && B.entityChange(level, enderman, pos, B.fluidLeftover(state))) {
                 level.removeBlock(pos, false);
                 level.gameEventFrom("block_destroy", pos, enderman, state);
                 enderman.setCarriedBlock(org.domi.furnace.server.block.Blocks.get().defaultState(org.domi.furnace.server.block.Blocks.get().blockOf(state)));

@@ -1,8 +1,9 @@
 // 바닐라 TridentItem: 오래 쓰기(72000틱) 시작, 놓을 때 10틱 이상 당겼으면 던진다(속도 2.5, 흩어짐 1, 내구도 1).
-// 급류: 물·비 안에서만 쓰고, 놓으면 돌진(밀기는 클라이언트가 스스로 한다) + 20틱 회전 공격(피해 8)과 riptide 소리.
+// 급류: 물·비 안에서만 쓰고, 놓으면 돌진(서버 속도에 push) + 20틱 회전 공격(피해 8)과 riptide 소리.
 package org.domi.furnace.server.entity;
 
 import org.domi.furnace.server.block.BlockActor;
+import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.block.BlockBreaking;
 import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.item.ItemTools;
@@ -44,11 +45,11 @@ public final class Tridents {
         return "item.trident.riptide_" + Math.min(lvl, 3);
     }
 
-    /** use: 너무 닳았거나 급류인데 물·비 밖이면 실패, 아니면 쓰기 시작. */
+    /** use: 너무 닳았거나 급류인데 물·비 밖이면 실패(false), 아니면 쓰기 시작(true). */
     static boolean use(ChunkLevel level, BlockActor actor, Player p, int hand) {
         ItemStack s = actor.itemInHand(hand);
-        if (tooDamaged(s)) return true;
-        if (spinStrength(s) > 0.0F && !isInWaterOrRain(level, p)) return true;
+        if (tooDamaged(s)) return false;
+        if (spinStrength(s) > 0.0F && !isInWaterOrRain(level, p)) return false;
         RangedWeapons.start(p, hand, USE_TICKS);
         return true;
     }
@@ -56,7 +57,7 @@ public final class Tridents {
     /**
      * releaseUsing: 10틱 이상이고 (급류가 아니거나 물·비 안)이고 너무 닳지 않았으면 내구도 1. 급류가 아니면 ThrownTrident 를
      * shootFromRotation(0, 2.5, 1)·창조 전용 줍기·소리·손에서 뺀다. 통계. 급류면 회전 공격을 시작하고 그 레벨 소리.
-     * 돌진 밀기(push)와 땅에서 1.2 띄우기는 클라이언트가 같은 releaseUsing 을 돌려 스스로 한다(서버 플레이어 이동은 클라이언트 것).
+     * 돌진 밀기(push)와 땅에서 1.2 띄우기 move 를 서버 속도 그림자에도 한다(위치는 다음 이동 패킷이 덮지만 천장 충돌의 속도 영향은 반영).
      */
     static void release(ChunkLevel level, BlockActor actor, Player p, int hand, int remaining) {
         int ticks = USE_TICKS - remaining;
@@ -83,7 +84,18 @@ public final class Tridents {
         }
         p.awardStat("minecraft:used:minecraft:trident", 1);
         if (spin > 0.0F) {
+            // 돌진 밀기: 바닐라 서버도 player.push(방향 × 세기) 를 한다(속도만 — 패킷 없음). 땅에서 1.2 띄우는 move 는 아래에서 그림자로
+            float g = p.yaw(), h = p.pitch();
+            float j = -Mth.sin(g * (float) (Math.PI / 180.0)) * Mth.cos(h * (float) (Math.PI / 180.0));
+            float k = -Mth.sin(h * (float) (Math.PI / 180.0));
+            float l = Mth.cos(g * (float) (Math.PI / 180.0)) * Mth.cos(h * (float) (Math.PI / 180.0));
+            float mm = (float) Math.sqrt(j * j + k * k + l * l);
+            j *= spin / mm;
+            k *= spin / mm;
+            l *= spin / mm;
+            p.addDeltaMovement((double) j, (double) k, (double) l);
             p.startAutoSpinAttack(SPIN_TICKS, SPIN_DAMAGE, cur);
+            if (p.onGround()) p.runOnOwnerOrNow(() -> p.motion().moveOnce(level, 0.0, 1.1999999F, 0.0));   // TridentItem: 땅이면 move(SELF, (0, 1.2, 0))
             level.playSound(null, p, sound, "players", 1.0F, 1.0F);
         }
     }

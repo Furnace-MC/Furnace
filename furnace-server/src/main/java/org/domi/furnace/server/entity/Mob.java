@@ -1,6 +1,7 @@
 // 바닐라 Mob: 몹 플래그(NoAI·왼손잡이·공격 중)와 영속(PersistenceRequired). AI·길찾기는 아직 없다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.block.Pos;
@@ -16,15 +17,18 @@ import org.domi.furnace.server.entity.ai.navigation.PathType;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.Mob")
 public abstract class Mob extends LivingEntity implements Leashable {
 
     /** Mob.DATA_MOB_FLAGS_ID = 15: 1 NoAI, 2 왼손잡이, 4 공격 중. */
-    public static final int DATA_MOB_FLAGS = 15;
+    public static final int DATA_MOB_FLAGS = EntityDataIds.Mob_DATA_MOB_FLAGS_ID;
 
     protected boolean persistenceRequired;
     /** xpReward: 종류별 기본 경험치(적대 몹 5, 동물은 별도 규칙, 주민 0). */
     protected int xpReward;
     protected final GoalSelector goalSelector = new GoalSelector();
+    /** 호환 계층 몹 목표 조작 기록의 ref → 서버 목표·감싼 목표(몹 목표 설계 M3). 월드에 넣기 전 재생에만 쓰고, 넣은 뒤 비운다. 주인 스레드(또는 샌드박스 잠금)만. */
+    public java.util.Map<Object, Object> compatGoalRefs;
     protected final GoalSelector targetSelector = new GoalSelector();
     protected LookControl lookControl;
     protected MoveControl moveControl;
@@ -64,6 +68,9 @@ public abstract class Mob extends LivingEntity implements Leashable {
     protected PathNavigation createNavigation(ChunkLevel level) { return new GroundPathNavigation(this, level); }
 
     /** getNavigation: 내가 조종하는 탈것이 몹이면 그 탈것의 길찾기. */
+    /** 바닐라 {@code Mob.navigation} 필드 그대로(탄 탈것 것이 아니라 이 몹의 것 — 호환 필드 리다이렉트). */
+    public PathNavigation navigationField() { return navigation; }
+
     public PathNavigation getNavigation() { return getControlledVehicle() instanceof Mob m ? m.getNavigation() : navigation; }
 
     /** Mob.getControllingPassenger: AI 가 있고 첫 승객이 조종할 수 있는 몹이면 그 몹. */
@@ -289,7 +296,7 @@ public abstract class Mob extends LivingEntity implements Leashable {
             stopRiding();
             target.startRiding(v, true);
         }
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.TRANSFORMATION);
         return target;
     }
 
@@ -361,7 +368,7 @@ public abstract class Mob extends LivingEntity implements Leashable {
         super.aiStep();
         if (canPickUpLoot() && isAlive() && level.gameRule("mobGriefing")) {
             for (ItemEntity ie : level.getEntitiesOfClass(ItemEntity.class, boundingBox().inflate(1.0, 0.0, 1.0), x -> true)) {
-                if (!ie.isRemoved() && !ie.getItem().isEmpty() && !ie.hasPickUpDelay() && wantsToPickUp(ie.getItem())) pickUpItem(ie);
+                if (!ie.isRemoved() && !ie.getItem().isEmpty() && !ie.hasPickUpDelay() && wantsToPickUp(ie.getItem()) && ie.canMobPickup) pickUpItem(ie);
             }
         }
     }
@@ -459,7 +466,7 @@ public abstract class Mob extends LivingEntity implements Leashable {
             onItemPickup(ie);
             ie.broadcastTake(this, equipped.count());
             ItemStack left = stack.withCount(stack.count() - equipped.count());
-            if (left.isEmpty()) ie.discard();
+            if (left.isEmpty()) ie.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
             else ie.setItem(left);
         }
     }
@@ -474,6 +481,9 @@ public abstract class Mob extends LivingEntity implements Leashable {
 
     /** Mob.setPersistenceRequired. */
     public void setPersistenceRequired() { persistenceRequired = true; }
+
+    /** Paper Mob.setPersistenceRequired(boolean) — Bukkit setRemoveWhenFarAway 가 쓴다. */
+    public void setPersistenceRequired(boolean required) { persistenceRequired = required; }
 
     /** Mob.dropPreservedEquipment(): 드롭 확률이 1 초과인(반드시 떨구는) 장비를 칸에서 빼 바닥에 떨군다. 시련 생성기가 몹을 치울 때 쓴다. */
     public void dropPreservedEquipment() {
@@ -500,16 +510,16 @@ public abstract class Mob extends LivingEntity implements Leashable {
     @Override
     public void checkDespawn() {
         if (level.difficulty() == 0 && shouldDespawnInPeaceful()) {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         } else if (!isPersistenceRequired() && !requiresCustomPersistence()) {
-            Player nearest = level.getNearestPlayer(this, -1.0);
+            Player nearest = level.getNearestPlayerAffectingSpawning(this, -1.0);
             if (nearest != null) {
                 double dx = nearest.x() - x(), dy = nearest.y() - y(), dz = nearest.z() - z();
                 double d = dx * dx + dy * dy + dz * dz;
                 int far = org.domi.furnace.server.entity.spawn.EntityMeta.category(type.name()).despawnDistance();
-                if (d > (double) far * far && removeWhenFarAway(d)) discard();
+                if (d > (double) far * far && removeWhenFarAway(d)) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                 int near = org.domi.furnace.server.entity.spawn.MobCategory.NO_DESPAWN_DISTANCE;
-                if (noActionTime > 600 && random.nextInt(800) == 0 && d > (double) near * near && removeWhenFarAway(d)) discard();
+                if (noActionTime > 600 && random.nextInt(800) == 0 && d > (double) near * near && removeWhenFarAway(d)) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                 else if (d < (double) near * near) noActionTime = 0;
             }
         } else {
@@ -559,11 +569,14 @@ public abstract class Mob extends LivingEntity implements Leashable {
     }
 
     /** Mob.isSunBurnTick: 낮에 하늘이 뚫린 곳에서 비·물에 젖지 않았을 때 가끔 참. */
+    /** Paper CraftMob.isInDaylight 가 부른다(몹 난수를 쓴다). */
+    public boolean sunBurnTick() { return isSunBurnTick(); }
+
     protected boolean isSunBurnTick() {
         if (!level.isDay()) return false;
         float f = getLightLevelDependentMagicValue();
         Pos pos = new Pos((int) Math.floor(x()), (int) Math.floor(eyeY()), (int) Math.floor(z()));
-        boolean wet = isInWaterRainOrBubble() || isInPowderSnow();
+        boolean wet = isInWaterRainOrBubble() || isInPowderSnow() || wasInPowderSnow();   // 바닐라: 가루눈에서 막 나온 틱도 젖은 것으로 본다
         return f > 0.5F && random.nextFloat() * 30.0F < (f - 0.4F) * 2.0F && !wet && level.canSeeSky(pos);
     }
 
@@ -700,11 +713,26 @@ public abstract class Mob extends LivingEntity implements Leashable {
     }
 
     /**
-     * 공격 대상을 정한다. 대상이 바뀌면 플러그인 EntityTargetEvent 를 먼저 묻고, 취소되면 그대로 두고 false(CraftBukkit 처럼 하위 클래스는
-     * super 가 false 면 부수 효과를 건너뛴다). 같은 대상이면 묻지 않는다.
+     * 바닐라 setTarget(target): Paper 처럼 까닭 UNKNOWN 으로 세 인자 꼴을 부른다(대상을 잃는 것이면 이벤트 까닭은 FORGOT_TARGET·TARGET_DIED).
+     * 돌려줌: 바꿨는가(같은 대상·취소면 false — CraftBukkit 처럼 하위 클래스는 super 가 false 면 부수 효과를 건너뛴다).
      */
-    public boolean setTarget(Targetable t) {
-        if (t != target && !level.gameEvents().entityTarget(this, t instanceof Entity e ? e : null, t instanceof Player p ? p : null)) return false;
+    public boolean setTarget(Targetable t) { return setTarget(t, TargetReason.UNKNOWN, true); }
+
+    /**
+     * Paper setTarget(target, reason, fireEvent): 같은 대상이면 아무 일도 없이 false. fireEvent 면 EntityTargetLivingEntityEvent(취소면 false,
+     * 처리기가 대상을 바꿀 수 있다). 바닐라 setTarget 을 재정의하는 몹(크리퍼·여우)은 한 인자 꼴을, Paper 가 세 인자 꼴을 재정의한 몹(엔더맨·좀비 피글린)은
+     * 이 꼴을 재정의한다 — 까닭을 주는 Paper 호출 자리는 이 꼴을 바로 불러 한 인자 재정의를 건너뛴다(Paper 와 같다).
+     */
+    public boolean setTarget(Targetable t, TargetReason reason, boolean fireEvent) {
+        if (t == target) return false;
+        if (fireEvent) {
+            if (reason == TargetReason.UNKNOWN && target != null && t == null) {
+                reason = target.isAlive() ? TargetReason.FORGOT_TARGET : TargetReason.TARGET_DIED;
+            }
+            var outcome = level.gameEvents().entityTarget(this, t, reason == null ? TargetReason.UNKNOWN : reason);
+            if (outcome.cancelled()) return false;
+            t = outcome.target();
+        }
         target = t;
         return true;
     }
@@ -734,14 +762,14 @@ public abstract class Mob extends LivingEntity implements Leashable {
     public boolean hasLineOfSightToEntity(Entity e) {
         double dx = e.x() - x(), dy = e.eyeY() - eyeY(), dz = e.z() - z();
         if (Math.sqrt(dx * dx + dy * dy + dz * dz) > 128.0) return false;
-        return org.domi.furnace.server.block.Clip.clipCollider(level, x(), eyeY(), z(), e.x(), e.eyeY(), e.z()).miss();
+        return org.domi.furnace.server.block.Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(this), x(), eyeY(), z(), e.x(), e.eyeY(), e.z()).miss();
     }
 
     /** LivingEntity.hasLineOfSight: 눈에서 눈까지(128칸 안) 충돌 모양에 안 막힌다. */
     private boolean rayHasLineOfSight(Targetable t) {
         double dx = t.x() - x(), dy = t.eyeY() - eyeY(), dz = t.z() - z();
         if (Math.sqrt(dx * dx + dy * dy + dz * dz) > 128.0) return false;
-        return org.domi.furnace.server.block.Clip.clipCollider(level, x(), eyeY(), z(), t.x(), t.eyeY(), t.z()).miss();
+        return org.domi.furnace.server.block.Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(this), x(), eyeY(), z(), t.x(), t.eyeY(), t.z()).miss();
     }
 
     private static final double MELEE_REACH = Math.sqrt(2.04F) - 0.6F;
@@ -809,6 +837,12 @@ public abstract class Mob extends LivingEntity implements Leashable {
 
     public JumpControl getJumpControl() { return jumpControl; }
 
+    /** 바닐라 {@code Mob.moveControl} 필드 그대로(탄 탈것 것이 아니라 이 몹의 것 — 호환 묶인 제어 보기, 2026-12-16). */
+    public MoveControl moveControlField() { return moveControl; }
+
+    /** 바닐라 {@code Mob.bodyRotationControl} 필드 그대로(호환 묶인 제어 보기). */
+    public BodyRotationControl bodyRotationControlField() { return bodyRotationControl; }
+
     public GoalSelector goalSelector() { return goalSelector; }
 
     public GoalSelector targetSelector() { return targetSelector; }
@@ -820,7 +854,7 @@ public abstract class Mob extends LivingEntity implements Leashable {
     public int getMaxHeadYRot() { return 75; }
 
     /** 길찾기가 진행 중인가 — 아직 내비게이션이 없다. */
-    public boolean navigationIsInProgress() { return navigation.isInProgress(); }
+    public boolean navigationIsInProgress() { return getNavigation().isInProgress(); }
 
     @Override
     public void setSpeed(float v) {
@@ -859,10 +893,17 @@ public abstract class Mob extends LivingEntity implements Leashable {
     @Override
     protected boolean isEffectiveAi() { return !isNoAi(); }
 
+    /** Paper Mob.aware: 거짓이면 AI(감지·목표·길찾기·이동·시선)를 건너뛰고 점프 제어만 돈다(Bukkit.Aware — 기본 참, 거짓일 때만 저장). */
+    public boolean aware = true;
+
     /** Mob.customServerAiStep(vanilla fm — serverAiStep): 감지 → 목표 선택(2틱에 한 번만 전체) → 내비게이션 → 몹 틱 → 제어 순. */
     @Override
     protected final void serverAiStep() {
         noActionTime++;
+        if (!aware) {   // Paper: goalFloat(스포너 몹 점프 설정)은 서버에 그 설정이 없어 늘 없다
+            jumpControl.tick();
+            return;
+        }
         seenTargets.clear();
         unseenTargets.clear();
         int i = tickCount + id();
@@ -882,6 +923,14 @@ public abstract class Mob extends LivingEntity implements Leashable {
     }
 
     protected void customServerAiStep() {}
+
+    /** Paper Mob.inactiveTick: 활성 범위 밖이면 목표 선택·표적 선택을 각자 3번에 한 번만 돌린다. */
+    @Override
+    public void inactiveTick() {
+        super.inactiveTick();
+        if (goalSelector.inactiveTick()) goalSelector.tick();
+        if (targetSelector.inactiveTick()) targetSelector.tick();
+    }
 
     /** Mob.stopInPlace: 길찾기를 멈추고 이동 입력을 0 으로. */
     public void stopInPlace() {
@@ -1096,6 +1145,7 @@ public abstract class Mob extends LivingEntity implements Leashable {
             if (deathLootTableSeed != 0L) tag.putLong("DeathLootTableSeed", deathLootTableSeed);
         }
         if (isNoAi()) tag.putBoolean("NoAI", true);
+        if (!aware) tag.putBoolean("Bukkit.Aware", false);
     }
 
     @Override
@@ -1137,5 +1187,6 @@ public abstract class Mob extends LivingEntity implements Leashable {
         byte b = (byte) ((tag.getBoolean("LeftHanded") ? 2 : 0));
         entityData.set(DATA_MOB_FLAGS, b);
         setNoAi(tag.getBoolean("NoAI"));
+        if (tag.tags().containsKey("Bukkit.Aware")) aware = tag.getBoolean("Bukkit.Aware");
     }
 }

@@ -4,6 +4,7 @@ package org.domi.furnace.server.entity;
 import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.block.Explosion;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.windcharge.AbstractWindCharge")
 public abstract class AbstractWindCharge extends AbstractHurtingProjectile {
     public static final int GUST_EMITTER_LARGE = 25, GUST_EMITTER_SMALL = 26;
     public static final String BURST_SOUND = "minecraft:entity.wind_charge.wind_burst";
@@ -22,12 +23,16 @@ public abstract class AbstractWindCharge extends AbstractHurtingProjectile {
 
     protected abstract void explode(double x, double y, double z);
 
+    /** 윈드 차지끼리는 부딪히지 않는다. */
+    @Override
+    public boolean canCollideWith(Entity other) { return !(other instanceof AbstractWindCharge) && super.canCollideWith(other); }
+
     /** 테스트용: 폭발을 직접 일으킨다. */
     public void explodeAt(double x, double y, double z) { explode(x, y, z); }
 
     @Override
-    protected boolean canHitTarget(Targetable t) {
-        return !(t instanceof AbstractWindCharge) && !(t instanceof EndCrystal) && super.canHitTarget(t);
+    protected boolean canHit(Object t) {
+        return !(t instanceof AbstractWindCharge) && !(t instanceof EndCrystal) && super.canHit(t);
     }
 
     @Override
@@ -48,13 +53,13 @@ public abstract class AbstractWindCharge extends AbstractHurtingProjectile {
     @Override
     protected void onHit(Hit hit) {
         super.onHit(hit);
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
     }
 
     @Override
     public void tick() {
         super.tick();
-        if (y() > level.maxBuildHeight() + 30) discard();
+        if (y() > level.maxBuildHeight() + 30) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.OUT_OF_WORLD);
     }
 
     @Override protected boolean shouldBurn() { return false; }

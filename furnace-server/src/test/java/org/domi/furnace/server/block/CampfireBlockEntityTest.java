@@ -1,6 +1,7 @@
 // 모닥불 블록 엔티티 시험: 올리기·요리 완료 틱·드롭·꺼지면 되감기·가득 차면 못 올림·저장 왕복·블록이 바뀔 때 쏟기.
 package org.domi.furnace.server.block;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -25,11 +26,52 @@ class CampfireBlockEntityTest {
         @Override public void dropItemStack(double x, double y, double z, ItemStack s) { dropped.add(s); }
     }
 
+    /** 바닐라 markUpdated 는 같은 상태로 sendBlockUpdated 한다(같은 상태 setBlock 은 아무것도 보내지 않는다) — 올린 음식이 클라이언트에 보이게. */
+    @Test
+    void markUpdatedResendsTheBlockAndItsData() throws Exception {
+        BlockRegistry reg = BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt");
+        var sent = new ArrayList<Pos>();
+        var level = new BlockPlacementTest.TestLevel() {
+            @Override public void sendBlockUpdated(Pos p) { sent.add(p); }
+        };
+        Pos pos = new Pos(1, -60, 1);
+        int lit = reg.stateIdOrAir("minecraft:campfire", Map.of("facing", "north", "lit", "true", "signal_fire", "false", "waterlogged", "false"));
+        level.setBlock(pos, lit, 3);
+        var be = new CampfireBlockEntity(pos, lit);
+        be.markUpdated(level);
+        assertEquals(List.of(pos), sent);
+        assertTrue(be.hasUpdatePacket(), "바닐라 getUpdatePacket 이 패킷을 낸다");
+    }
+
+    /** 바닐라 cookTick: 다 익어 떨군 칸마다 sendBlockUpdated(같은 상태) — 떨군 음식이 클라이언트 모닥불에서 사라진다. */
+    @Test
+    void cookedFoodLeavingResendsTheBlock() throws Exception {
+        BlockRegistry reg = BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt");
+        var sent = new ArrayList<Pos>();
+        var dropped = new ArrayList<ItemStack>();
+        var level = new BlockPlacementTest.TestLevel() {
+            @Override public void sendBlockUpdated(Pos p) { sent.add(p); }
+            @Override public void dropItemStack(double x, double y, double z, ItemStack s) { dropped.add(s); }
+        };
+        Pos pos = new Pos(1, -60, 1);
+        int lit = reg.stateIdOrAir("minecraft:campfire", Map.of("facing", "north", "lit", "true", "signal_fire", "false", "waterlogged", "false"));
+        level.setBlock(pos, lit, 3);
+        var be = new CampfireBlockEntity(pos, lit);
+        assertTrue(be.placeFood(null, 0, new ItemStack(1, 1), 2, level));
+        assertEquals(1, sent.size(), "올릴 때 한 번(markUpdated)");
+        be.tick(level);
+        assertEquals(1, sent.size());
+        be.tick(level);
+        assertEquals(1, dropped.size(), "레시피 없으면 그 아이템 그대로 떨군다");
+        assertEquals(List.of(pos, pos), sent, "떨굴 때 한 번 더");
+        assertTrue(be.items[0].isEmpty());
+    }
+
     @Test
     void cooksBeefAfterItsCookingTimeAndDropsResult() throws Exception {
         RecipeManager rm = TestRecipes.manager();
         assumeTrue(rm != null, "로컬 바닐라 데이터 없음");
-        BlockRegistry reg = BlockRegistry.load("blocks/1.21.1.txt");
+        BlockRegistry reg = BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt");
         Lvl level = new Lvl(rm);
         Pos pos = new Pos(1, -60, 1);
         int lit = reg.stateIdOrAir("minecraft:campfire", Map.of("facing", "north", "lit", "true", "signal_fire", "false", "waterlogged", "false"));
@@ -62,7 +104,7 @@ class CampfireBlockEntityTest {
     void unlitCampfireRewindsAndFullCampfireRefuses() throws Exception {
         RecipeManager rm = TestRecipes.manager();
         assumeTrue(rm != null, "로컬 바닐라 데이터 없음");
-        BlockRegistry reg = BlockRegistry.load("blocks/1.21.1.txt");
+        BlockRegistry reg = BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt");
         Lvl level = new Lvl(rm);
         Pos pos = new Pos(1, -60, 1);
         int off = reg.stateIdOrAir("minecraft:campfire", Map.of("facing", "north", "lit", "false", "signal_fire", "false", "waterlogged", "false"));

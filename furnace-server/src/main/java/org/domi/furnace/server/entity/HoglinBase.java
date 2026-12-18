@@ -4,6 +4,7 @@ package org.domi.furnace.server.entity;
 import org.domi.furnace.server.attribute.Attribute;
 import org.domi.furnace.server.entity.ai.control.Mth;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.hoglin.HoglinBase")
 public interface HoglinBase {
     int ATTACK_ANIMATION_DURATION = 10;
 
@@ -35,6 +36,7 @@ public interface HoglinBase {
             double d4 = d2 * r.nextFloat() * 0.5;
             target.addDeltaMovement(rx, d4, rz);
             if (target instanceof Entity e) e.markHurt();
+            else if (target instanceof Player pl) pl.markHurt();
         }
     }
 }

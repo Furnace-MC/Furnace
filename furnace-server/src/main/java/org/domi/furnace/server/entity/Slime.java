@@ -13,9 +13,16 @@ import org.domi.furnace.server.entity.ai.goal.NearestAttackableTargetGoal;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Slime")
 public class Slime extends Mob implements Enemy {
-    public static final int DATA_SIZE = 16;
+    public static final int DATA_SIZE = EntityDataIds.Slime_ID_SIZE;
     private boolean wasOnGround;
+    /** Paper Slime.canWander: false 면 무작위 방향 목표가 돌지 않는다(NBT Paper.canWander). */
+    private boolean canWander = true;
+
+    public boolean canWander() { return canWander; }
+
+    public void setWander(boolean wander) { canWander = wander; }
 
     public Slime(ChunkLevel level, int id) { this(EntityType.SLIME, level, id); }
 
@@ -60,8 +67,8 @@ public class Slime extends Mob implements Enemy {
     /** Slime.setSize(size, updateHealth). */
     public void setSize(int size, boolean updateHealth) {
         int s = Math.clamp(size, 1, 127);
-        entityData.set(DATA_SIZE, s);
-        applySize();
+        entityData.set(DATA_SIZE, s);   // 훅: 크기·방향·물보라
+        applySize();   // 바닐라 setSize 의 refreshDimensions(값이 같아 훅이 안 불려도 잰다)
         attributes().get(Attribute.MAX_HEALTH).setBaseValue((double) s * s);
         attributes().get(Attribute.MOVEMENT_SPEED).setBaseValue(0.2F + 0.1F * s);
         attributes().get(Attribute.ATTACK_DAMAGE).setBaseValue(s);
@@ -72,11 +79,27 @@ public class Slime extends Mob implements Enemy {
 
     protected void onSizeSet(int size) {}
 
+    /**
+     * Slime.onSyncedDataUpdated: 크기 칸이 바뀌면 refreshDimensions, 몸·머리 방향을 머리 방향으로 맞추고,
+     * 물속이면 random.nextInt(20) == 0 일 때 물보라(난수 소비 순서 바닐라와 같음).
+     */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_SIZE) {
+            applySize();
+            setYRot(yHeadRot);
+            yBodyRot = yHeadRot;
+            if (isInWater() && random.nextInt(20) == 0) doWaterSplashEffect();
+        }
+        super.onSyncedDataUpdated(index);
+    }
+
     public boolean isTiny() { return getSize() <= 1; }
 
     @Override
     protected void addAdditionalSaveData(NbtCompound tag) {
         super.addAdditionalSaveData(tag);
+        if (!canWander) tag.putBoolean("Paper.canWander", false);   // 기본값이면 쓰지 않는다(바닐라 저장과 같게)
         tag.putInt("Size", getSize() - 1);
         tag.putBoolean("wasOnGround", wasOnGround);
     }
@@ -85,6 +108,7 @@ public class Slime extends Mob implements Enemy {
     protected void readAdditionalSaveData(NbtCompound tag) {
         setSize(tag.getIntOr0("Size") + 1, false);
         super.readAdditionalSaveData(tag);
+        if (tag.contains("Paper.canWander")) canWander = tag.getBoolean("Paper.canWander");
         wasOnGround = tag.getBoolean("wasOnGround");
     }
 
@@ -99,10 +123,10 @@ public class Slime extends Mob implements Enemy {
         wasOnGround = onGround();
     }
 
-    protected int getJumpDelay() { return random.nextInt(20) + 10; }
+    public int getJumpDelay() { return random.nextInt(20) + 10; }
 
     @Override
-    public void remove(RemovalReason reason) {
+    public void remove(RemovalReason reason, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause cause) {
         int size = getSize();
         if (level != null && size > 1 && isDeadOrDying()) {
             float w = bbWidth();
@@ -121,7 +145,7 @@ public class Slime extends Mob implements Enemy {
                 }
             }
         }
-        super.remove(reason);
+        super.remove(reason, cause);
     }
 
     /** Slime.push(entity): 밀리고, 민 쪽이 철 골렘이고 때릴 수 있는 크기면 그 골렘을 때린다. */
@@ -313,7 +337,7 @@ public class Slime extends Mob implements Enemy {
         @Override
         public boolean canUse() {
             return slime.getTarget() == null && (slime.onGround() || slime.isInWater() || slime.isInLava() || slime.hasEffect(org.domi.furnace.server.effect.MobEffect.LEVITATION))
-                    && slime.getMoveControl() instanceof SlimeMoveControl;
+                    && slime.getMoveControl() instanceof SlimeMoveControl && slime.canWander;   // Paper: canWander 가 꺼지면 목표가 안 돈다
         }
 
         @Override public boolean requiresUpdateEveryTick() { return true; }
@@ -323,6 +347,7 @@ public class Slime extends Mob implements Enemy {
             if (--nextRandomizeTime <= 0) {
                 nextRandomizeTime = adjustedTickDelay(40 + slime.random().nextInt(60));
                 chosenDegrees = slime.random().nextInt(360);
+                if (!slime.canWander) return;   // Paper: SlimeChangeDirectionEvent 보다 앞에서 꺼짐 확인(난수는 이미 썼다)
             }
             if (slime.getMoveControl() instanceof SlimeMoveControl c) c.setDirection(chosenDegrees, false);
         }

@@ -36,11 +36,16 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
 
     final PluginHost host;
     private final UUID uuid;
+    private final int entityId;
     private final String type;
     private final Location location;
+    /** 머리 방향(살아 있는 몹은 몸과 다를 수 있다, 그 밖은 몸 방향). */
+    private final float headYaw;
     private final Text customName;
     private final boolean valid;
     private final EntityTasks tasks;
+    /** 만들 때의 서버 엔티티(약한 참조 — 지운 엔티티를 붙잡지 않는다). 월드에서 빠진 뒤에도 Paper 처럼 마지막 값으로 답하는 이식 다리가 쓴다. */
+    private final java.lang.ref.WeakReference<Entity> lastServerEntity;
     private final PersistentDataView persistentData;
     /** 칸 종류·크기(칸이 없는 엔티티는 null). */
     private final String containerType;
@@ -48,7 +53,13 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     /** 원인 사슬(만든 순간 — 불변이라 참조만 복사). */
     private final org.domi.furnace.api.event.cause.CauseChain origin;
     private final org.domi.furnace.api.entity.Pose pose;
+    private final boolean fixedPose;
     private final boolean noPhysics;
+    /** 충돌 상자(만든 순간 값). */
+    private final org.domi.furnace.api.world.Aabb boundingBox;
+    /** 떨어진 아이템 엔티티의 아이템(불변이라 참조만 복사, API 값은 처음 물을 때 만든다)·줍기 지연. 아이템 엔티티가 아니면 null·0. */
+    private final org.domi.furnace.server.entity.ItemStack droppedStack;
+    private final int pickupDelay;
     /** 스냅샷 순번(서버 전체에서 늘어난다 — 값을 읽기 전에 매긴다). */
     private static final java.util.concurrent.atomic.AtomicLong STAMPS = new java.util.concurrent.atomic.AtomicLong();
     private final long stamp = STAMPS.incrementAndGet();
@@ -56,21 +67,39 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     EntityHandle(PluginHost host, Entity e) {
         this.host = host;
         this.uuid = e.uuid();
+        this.entityId = e.id();
         this.type = e.type().name();
         this.location = new Location(e.dimensionKey(), e.x(), e.y(), e.z(), e.yRot(), e.xRot());
+        this.headYaw = e instanceof LivingEntity le ? le.yHeadRot() : e.yRot();
         this.customName = e.hasCustomName() ? e.getCustomName() : null;
         this.valid = !e.isRemoved();
         this.tasks = e.apiTasks();
+        this.lastServerEntity = new java.lang.ref.WeakReference<>(e);
         this.persistentData = NbtPersistentData.snapshot(e.persistentData(false));
         this.origin = e.origin();
         this.pose = org.domi.furnace.api.entity.Pose.byId(e.getPose());
+        this.fixedPose = e.fixedPose;
         this.noPhysics = e.noPhysics;
+        this.boundingBox = ApiBoxes.of(e.boundingBox());
+        if (e instanceof org.domi.furnace.server.entity.ItemEntity ie) {
+            droppedStack = ie.getItem();
+            pickupDelay = ie.pickupDelay();
+        } else {
+            droppedStack = null;
+            pickupDelay = 0;
+        }
         if (e instanceof ContainerEntity ce) {
             containerType = type;
             containerSize = ce.chestVehicleItems().length;
         } else if (e instanceof InventoryCarrier ic) {
             containerType = type;
             containerSize = ic.getInventory().size();
+        } else if (e instanceof org.domi.furnace.server.entity.Pillager pl) {
+            containerType = type;
+            containerSize = pl.inventorySize();   // 5칸(Paper CraftPillager.getInventory)
+        } else if (e instanceof org.domi.furnace.server.entity.AbstractHorse h) {
+            containerType = type;
+            containerSize = 1 + h.getInventorySize();   // 0 안장, 1 몸통 갑옷, 2.. 상자 칸(바닐라 HorseInventoryMenu 칸 차례)
         } else {
             containerType = null;
             containerSize = 0;
@@ -88,8 +117,23 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     @Override
     public UUID uniqueId() { return uuid; }
 
+    /**
+     * 엔티티 번호. 차원을 건너 새로 만든 엔티티가 이 핸들의 대기열을 이어 받았으면 그 엔티티의 번호다(Paper 는 CraftEntity 가 새 NMS 엔티티를 따라가
+     * getEntityId 도 새 번호). 번호는 바뀌지 않는 값이라 아무 스레드에서 읽어도 된다.
+     */
+    @Override
+    public int entityId() { return tasks.owner() instanceof Entity e ? e.id() : entityId; }
+
     @Override
     public long snapshotStamp() { return stamp; }
+
+    @Override
+    public org.domi.furnace.api.item.ItemStack droppedItem() {
+        return droppedStack == null ? null : ApiConvert.item(droppedStack, host.core().world().itemRegistry());
+    }
+
+    @Override
+    public int pickupDelay() { return pickupDelay; }
 
     @Override
     public org.domi.furnace.api.event.cause.CauseChain origin() { return origin; }
@@ -99,6 +143,12 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
 
     @Override
     public Location location() { return location; }
+
+    @Override
+    public float headYaw() { return headYaw; }
+
+    @Override
+    public org.domi.furnace.api.world.Aabb boundingBox() { return boundingBox; }
 
     @Override
     public Text customName() { return customName; }
@@ -125,15 +175,51 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     /** 엔티티를 따라가는 대기열(Internals 가 살아 있는 엔티티를 찾을 때). */
     EntityTasks tasks() { return tasks; }
 
-    /** 핸들 시점 위치의 region 에서 uuid 로 찾아 task 를 돈다. 그 region 에 없으면 null 로 완료. */
-    <T> CompletableFuture<T> onOwner(java.util.function.BiFunction<Region, Entity, T> task) {
+    /**
+     * 월드에서 빠져 대기열이 끝난 엔티티의 마지막 서버 객체(아직 가비지 수집 전이면). 살아 있거나 차원을 건너는 중이면 null —
+     * 그때는 소유 스레드 경로를 쓴다. 이식 다리가 Paper 처럼 죽은 몹에도 마지막 값으로 답할 때 쓴다.
+     */
+    public Entity removedServerEntity() {
+        if (tasks.owner() != null) return null;
+        Entity e = lastServerEntity.get();
+        return e != null && e.isRemoved() ? e : null;
+    }
+
+    /**
+     * 핸들 시점 위치의 region 에서 uuid 로 찾아 task 를 돈다. 거기에 없으면(그 뒤 다른 region·월드로 옮겨 갔다) 엔티티를 따라가는 대기열로 지금 가진
+     * region 에서 다음 틱에 돈다(Paper 는 CraftEntity 가 옮겨 간 엔티티를 따라간다). 엔티티가 사라졌으면 null 로 완료.
+     */
+    <T> CompletableFuture<T> onOwner(Function<Entity, T> task) {
         World w = serverWorld();
-        if (w == null) return RegionFuture.wrap(CompletableFuture.completedFuture(null));
-        CompletableFuture<T> f = w.submitAtOwnedChunk(chunk(), r -> {
+        @SuppressWarnings("unchecked")
+        T missing = (T) MISSING;
+        CompletableFuture<T> f = w == null ? null : w.submitAtOwnedChunk(chunk(), r -> {
             Entity cur = r.level().entities().get(uuid);
-            return cur == null || cur.isRemoved() ? null : task.apply(r, cur);
+            if (cur == null) return missing;
+            return cur.isRemoved() ? null : task.apply(cur);
         });
-        return RegionFuture.wrap(f != null ? f : CompletableFuture.completedFuture(null));
+        CompletableFuture<T> first = f != null ? f : CompletableFuture.completedFuture(missing);
+        return RegionFuture.wrap(first.thenCompose(v -> v == MISSING ? onFollowed(task) : CompletableFuture.completedFuture(v)));
+    }
+
+    /** onOwner 의 "핸들 시점 region 에 없다" 표시. */
+    private static final Object MISSING = new Object();
+
+    /** 엔티티를 따라가는 대기열로 지금 그 엔티티를 가진 region 스레드에서 task(엔티티)(다음 틱). 사라졌으면 null. */
+    private <T> CompletableFuture<T> onFollowed(Function<Entity, T> task) {
+        return onEntity(task, null, false);
+    }
+
+    /**
+     * 차원(같은 레벨 관문 포함)을 건너는 중인가: 옛 엔티티는 CHANGED_DIMENSION 으로 빠졌고 새 엔티티가 아직 대기열을 이어 받지 않았다. 이 동안은 어느 스레드도
+     * 그 엔티티를 갖지 않는다 — 지금 상태는 핸들 값으로 답하고, 쓰기·작업은 대기열에 걸려 도착한 새 엔티티에서 돈다(Paper 는 같은 틱에 옮겨 이 틈이 없다).
+     */
+    private boolean inTransit(Entity e) {
+        return e.isRemoved() && e.removalReason() == Entity.RemovalReason.CHANGED_DIMENSION && !tasks.isRetired() && tasks.owner() == e;
+    }
+
+    private org.domi.furnace.api.concurrent.ThreadOwnershipException inTransitError(String hint) {
+        return new org.domi.furnace.api.concurrent.ThreadOwnershipException("entity " + type() + " is moving to another world or region and no thread owns it right now - " + hint);
     }
 
     /**
@@ -143,7 +229,7 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     <T> CompletableFuture<T> onEntity(Function<Entity, T> task, T gone, boolean failWhenGone) {
         RegionFuture<T> f = new RegionFuture<>();
         Runnable retired = () -> {
-            if (failWhenGone) f.completeExceptionally(new IllegalStateException("엔티티가 사라졌다: " + uuid));
+            if (failWhenGone) f.completeExceptionally(new IllegalStateException("the entity is gone: " + uuid));
             else f.complete(gone);
         };
         EntityTasks.Entry entry = tasks.schedule(() -> {
@@ -163,50 +249,124 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
 
     @Override
     public CompletableFuture<? extends org.domi.furnace.api.entity.Entity> refresh() {
-        return onOwner((r, cur) -> of(host, cur));
+        return onOwner(cur -> of(host, cur));
     }
 
     @Override
     public CompletableFuture<Boolean> teleport(Location to) {
-        if (!to.world().equals(location.world())) return RegionFuture.wrap(CompletableFuture.completedFuture(false));
-        World w = serverWorld();
-        return onOwner((r, cur) -> moveWithin(w, r, cur, to)).thenApply(b -> b != null && b);
+        CompletableFuture<Boolean> result = new CompletableFuture<>();   // 다른 월드로 가면 도착(또는 되돌림) 뒤에 true
+        // Paper teleportAsync: 목적지 충돌 상자 둘레 청크를 먼저 올리고(만들어서라도) 옮긴다 — 다른 region·올라오지 않은 칸으로 가도 엔티티가 살아 있다
+        preloadAround(to).whenComplete((loaded, loadErr) -> {
+            if (loadErr != null || loaded == null || !loaded) {   // 내린 월드 등 — 옮기지 않는다
+                result.complete(false);
+                return;
+            }
+            onOwner(cur -> moveEntity(cur, to, () -> result.complete(true))).whenComplete((ok, err) -> {
+                if (err != null) result.completeExceptionally(err);
+                else if (ok == null || !ok) result.complete(false);
+            });
+        });
+        return RegionFuture.wrap(result);
     }
 
     /**
-     * 같은 region 안의 이동 규칙(Paper CraftEntity#teleport): 승객이 타고 있으면 false(아무것도 안 바꾼다), 목적지가 다른 region 이면 false
-     * (핸드오프는 다음 단계), 그 밖에는 탈것에서 먼저 내리고 옮긴다. 소유 region 스레드에서.
+     * Paper CraftEntity#teleportAsync → ServerLevel#loadChunksForMoveAsync(getBoundingBoxAt(목적지)): 상자를 1e-7 넓혀 블록으로 내린 뒤 ±3 블록
+     * 둘레가 걸친 청크를 모두 올린다(만들어서라도). 상자 크기는 이 핸들 시점 값. 그 월드가 없으면 false.
      */
-    private static boolean moveWithin(World w, Region r, Entity cur, Location to) {
-        if (cur.isRemoved() || cur.isVehicle()) return false;
-        ChunkPos tcp = ChunkPos.ofBlock(to.x(), to.z());
-        if (w == null || w.regionizer().ownerOf(tcp.x(), tcp.z()) != r) return false;
-        if (cur.vehicle() != null) cur.stopRiding();
-        cur.moveTo(to.x(), to.y(), to.z(), to.yaw(), to.pitch());
-        cur.setDeltaMovement(0.0, 0.0, 0.0);   // Paper moveTo 처럼 텔레포트하면 속도를 지운다
-        return true;
+    private CompletableFuture<Boolean> preloadAround(Location to) {
+        WorldHandle wh = host.worldHandle(to.world());
+        if (wh == null) return CompletableFuture.completedFuture(false);
+        var bb = boundingBox;
+        double hx = (bb.maxX() - bb.minX()) / 2.0, hz = (bb.maxZ() - bb.minZ()) / 2.0;
+        int minCx = (floor(to.x() - hx - 1.0E-7) - 3) >> 4, maxCx = (floor(to.x() + hx + 1.0E-7) + 3) >> 4;
+        int minCz = (floor(to.z() - hz - 1.0E-7) - 3) >> 4, maxCz = (floor(to.z() + hz + 1.0E-7) + 3) >> 4;
+        List<CompletableFuture<Boolean>> all = new ArrayList<>();
+        for (int cx = minCx; cx <= maxCx; cx++) for (int cz = minCz; cz <= maxCz; cz++) all.add(wh.loadChunkAsync(cx, cz, true));
+        return CompletableFuture.allOf(all.toArray(CompletableFuture[]::new)).thenApply(v -> all.stream().allMatch(CompletableFuture::join));
     }
 
-    /** 소유 region 스레드에서 곧바로. 그 스레드가 아니면 ThreadOwnershipException, 사라졌으면 false. */
+    private static int floor(double v) { return (int) Math.floor(v); }
+
+    /**
+     * Paper CraftEntity#teleport 의 규칙(소유 region 스레드에서): 사라졌거나 승객이 타고 있으면 false(아무것도 안 바꾼다). EntityTeleportEvent 를
+     * 부르고(취소하거나 to 를 비우면 false, to 를 바꾸면 그 위치로), 탈것에서 내린 뒤, 같은 월드면 그 자리로 옮기고(속도 0, 머리 방향도 맞춘다),
+     * 다른 월드면 Entity#changeDimension 으로 목적 월드에 새로 만든다(UUID·저장 데이터 유지, 이벤트는 한 번 더 — 도착 위치의 yaw 자리에 요청한
+     * pitch 가 들어가는 Paper 1.21.1 의 CraftBukkit 순서 그대로). 같은 월드 안 다른 region 으로 가면 이 region 틱 끝에 그 region 이 같은 객체를 이어 받는다.
+     * done 은 같은 월드면 곧바로, 다른 월드면 도착 뒤 한 번 불린다.
+     */
+    private boolean moveEntity(Entity cur, Location to, Runnable done) {
+        if (cur.isRemoved() || cur.isVehicle()) return false;
+        String here = cur.dimensionKey();
+        if (!to.world().equals(here) && host.core().world(to.world()) == null) return false;
+        var events = cur.level().gameEvents();
+        var t = events.entityTeleport(cur, new GameEvents.TeleportTarget(to.world(), to.x(), to.y(), to.z(), to.yaw(), to.pitch()));
+        if (t == null) return false;
+        if (t.dimension().equals(here)) {
+            if (cur.vehicle() != null) cur.stopRiding();
+            cur.moveTo(t.x(), t.y(), t.z(), t.yaw(), t.pitch());
+            cur.setDeltaMovement(0.0, 0.0, 0.0);   // Paper moveTo 처럼 텔레포트하면 속도를 지운다
+            if (cur instanceof LivingEntity le) le.setYHeadRot(t.yaw());   // SPIGOT-619: 머리 방향도 맞춘다
+            // 목적 칸이 다른 region 이면 이 region 틱 끝(handOffEntities)에 그 region 이 이 객체째 이어 받는다 — 걸어서 경계를 넘을 때와 같은 길이라
+            // 엔티티 번호·추적 상태·플러그인 대기열이 그대로다(Paper 는 같은 엔티티를 moveTo). 그동안 남의 칸이라 이 region 에선 틱하지 않는다.
+            // 아무도 갖지 않은(올라오지 않은) 칸이면 그 청크 저장으로 내린다(handOffEntities 와 같다)
+            done.run();
+            return true;
+        }
+        if (host.core().world(t.dimension()) == null) return false;
+        if (cur.vehicle() != null) cur.stopRiding();
+        if (!cur.isAlive()) {   // Paper changeDimension 맨 앞: 죽는 중이면 null(옮기지 않음) — teleport 는 true
+            done.run();
+            return true;
+        }
+        // Entity#changeDimension 안의 두 번째 EntityTeleportEvent: 도착 위치 = (목적 월드, 위치, yaw 자리에 DimensionTransition 의 yRot, pitch 는 지금 xRot).
+        // CraftBukkit 1.21.1 의 CraftEntity#teleport 는 DimensionTransition 에 (pitch, yaw) 순으로 넘겨 yRot 에 요청한 pitch 가 들어간다.
+        // 포털 안에 서 있던 엔티티면 Paper 처럼 관문 이벤트(EntityTeleportEndGatewayEvent)·EntityPortalExitEvent 도 같은 자리에서 부른다
+        float yRot = PAPER_SWAPS_YAW_PITCH ? t.pitch() : t.yaw();
+        var t2 = events.entityChangeDimension(cur, new GameEvents.Arrival(t.dimension(), t.x(), t.y(), t.z(), yRot, cur.xRot(), 0.0, 0.0, 0.0),
+                cur.endGatewayEntry(), cur.portalProcess() != null);
+        if (t2 == null || cur.isRemoved() || host.core().world(t2.dimension()) == null) {   // 처리기가 지웠어도 Paper 는 changeDimension 이 null 을 돌려줘도 teleport 는 true
+            done.run();
+            return true;
+        }
+        if (t2.dimension().equals(here)) {
+            // 두 번째 이벤트가 떠나온 월드로 되돌렸다: Paper changeDimension 의 같은 레벨 쪽 — 같은 엔티티를 moveTo(위치, yRot, 지금 xRot)·속도 0,
+            // resetEmptyTime(머리 방향은 맞추지 않는다). 다른 region 칸이면 위 같은 월드 이동처럼 틱 끝에 넘어간다
+            cur.moveTo(t2.x(), t2.y(), t2.z(), t2.yaw(), cur.xRot());
+            cur.setDeltaMovement(t2.vx(), t2.vy(), t2.vz());
+            cur.level().resetEmptyTime();
+            done.run();
+            return true;
+        }
+        return cur.changeDimensionTo(t2.dimension(), t2.x(), t2.y(), t2.z(), t2.yaw(), t2.vx(), t2.vy(), t2.vz(), done);
+    }
+
+    /** CraftBukkit 1.21.1 CraftEntity#teleport 가 다른 월드 DimensionTransition 에 yaw 와 pitch 를 바꿔 넘기는 것을 따른다(Paper 와 같은 결과). */
+    private static final boolean PAPER_SWAPS_YAW_PITCH = true;
+
+    /**
+     * 소유 region 스레드에서 곧바로. 그 스레드가 아니면 ThreadOwnershipException, 사라졌으면 false. 다른 월드로 가면 시작이 받아들여졌다는 뜻으로 true 를
+     * 돌리고 도착은 목적 region 이 비동기로 한다(Paper 의 동기 호출과 달리 청크를 막고 기다리지 않는다).
+     */
     @Override
     public boolean teleportNow(Location to) {
-        if (!(tasks.owner() instanceof Entity e) || e.isRemoved()) return false;
+        if (!(tasks.owner() instanceof Entity e)) return false;
+        if (inTransit(e)) throw inTransitError("call it inside an entityScheduler() task");
+        if (e.isRemoved()) return false;
         World w = host.core().world(e.dimensionKey());
-        if (!to.world().equals(e.dimensionKey())) return false;
         ChunkPos cp = ChunkPos.ofBlock(e.x(), e.z());
         if (org.domi.furnace.server.world.RegionBorrow.claimEntity(e)) cp = ChunkPos.ofBlock(e.x(), e.z());
         Region r = w == null ? null : w.regionizer().ownerOf(cp.x(), cp.z());
         if (r == null || !r.isOwnerThread() || r.level() == null || r.level().entities().get(e.uuid()) != e) {
-            throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("엔티티 " + type() + " 를 가진 region 스레드가 아니다(현재 "
-                    + Thread.currentThread().getName() + ") — entityScheduler() 작업 안에서 부른다");
+            throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("entity " + type() + " is not owned by this region thread (current thread: "
+                    + Thread.currentThread().getName() + ") - call it inside an entityScheduler() task");
         }
-        return moveWithin(w, r, e, to);
+        return moveEntity(e, to, () -> { });
     }
 
     @Override
     public CompletableFuture<Boolean> remove() {
-        return onOwner((r, cur) -> {
-            cur.discard();
+        return onOwner(cur -> {
+            cur.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PLUGIN);
             return true;
         }).thenApply(b -> b != null && b);
     }
@@ -217,13 +377,22 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     public org.domi.furnace.api.entity.Pose pose() { return pose; }
 
     @Override
-    public CompletableFuture<Boolean> setPose(org.domi.furnace.api.entity.Pose p) {
+    public CompletableFuture<Boolean> setPose(org.domi.furnace.api.entity.Pose p) { return setPose(p, false); }
+
+    @Override
+    public CompletableFuture<Boolean> setPose(org.domi.furnace.api.entity.Pose p, boolean fixed) {
         int id = p == null ? org.domi.furnace.api.entity.Pose.STANDING.id() : p.id();
         return onEntity(e -> {
+            // Paper CraftEntity#setPose(pose, fixed)
+            e.fixedPose = false;
             e.setPose(id);
+            e.fixedPose = fixed;
             return true;
         }, false, false);
     }
+
+    @Override
+    public boolean fixedPose() { return fixedPose; }
 
     @Override
     public boolean noPhysics() { return noPhysics; }
@@ -253,15 +422,17 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     /** 소유 스레드에서 곧바로: 이 스레드가 엔티티를 가진 region 을 돌리고 있어야 한다(아니면 ThreadOwnershipException). 사라졌으면 false. */
     @Override
     public boolean editPersistentDataNow(Consumer<PersistentDataContainer> edit) {
-        if (!(tasks.owner() instanceof Entity e) || e.isRemoved()) return false;
+        if (!(tasks.owner() instanceof Entity e)) return false;
+        if (inTransit(e)) throw inTransitError("call it inside editPersistentData or an entityScheduler() task");
+        if (e.isRemoved()) return false;
         World w = host.core().world(e.dimensionKey());
         ChunkPos cp = ChunkPos.ofBlock(e.x(), e.z());
         // 전역 빌림 구간이면 그 엔티티의 region 을 빌린다 — 기다리는 사이 경계를 넘었으면 옮겨 간 region 을(위치는 빌린 뒤 다시 읽는다)
         if (org.domi.furnace.server.world.RegionBorrow.claimEntity(e)) cp = ChunkPos.ofBlock(e.x(), e.z());
         Region r = w == null ? null : w.regionizer().ownerOf(cp.x(), cp.z());
         if (r == null || !r.isOwnerThread() || r.level() == null || r.level().entities().get(e.uuid()) != e) {
-            throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("엔티티 " + type() + " 를 가진 region 스레드가 아니다(현재 "
-                    + Thread.currentThread().getName() + ") — editPersistentData 나 entityScheduler() 작업 안에서 부른다");
+            throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("entity " + type() + " is not owned by this region thread (current thread: "
+                    + Thread.currentThread().getName() + ") - call it inside editPersistentData or an entityScheduler() task");
         }
         edit.accept(new NbtPersistentData(e.persistentData(true), false));
         return true;
@@ -270,12 +441,20 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     // ------------------------------------------------------------------ 지금 상태
 
     @Override
+    public boolean isOwnedByCurrentThread() {
+        if (!(tasks.owner() instanceof Entity e)) return true;   // 사라졌다 — stateNow 는 어느 스레드에서나 빈 값
+        if (inTransit(e)) return false;   // 건너는 중 — 아무 스레드도 갖지 않는다(쓰기는 대기열로 맡긴다)
+        return org.domi.furnace.server.world.RegionBorrow.claimEntity(e) || e.level().isOwnerThread();
+    }
+
+    @Override
     public Optional<org.domi.furnace.api.entity.EntityState> stateNow() {
         // 엔티티를 따라가는 대기열이 지금의 엔티티를 쥐고 있다 — 스폰 이벤트처럼 아직 레벨 목록에 오르기 전에도 찾는다(aiNow 와 같다)
         if (!(tasks.owner() instanceof Entity e)) return Optional.empty();
+        if (inTransit(e)) throw inTransitError("use editState");
         if (!org.domi.furnace.server.world.RegionBorrow.claimEntity(e) && !e.level().isOwnerThread()) {
-            throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("stateNow() 는 엔티티 " + type() + " 를 가진 region 스레드에서만 부를 수 있다 (현재 "
-                    + Thread.currentThread().getName() + ") — editState 를 쓴다");
+            throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("stateNow() is for entity " + type() + " and can only be called from the region thread that owns it (current thread: "
+                    + Thread.currentThread().getName() + ") - use editState");
         }
         return e.isRemoved() ? Optional.empty() : Optional.of(EntityStateImpl.of(host, e));
     }
@@ -296,6 +475,26 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
             }
         };
         return RegionFuture.wrap(CompletableFuture.completedFuture(Optional.of(new OwnedInventory(host, containerType, containerSize, runner))));
+    }
+
+    @Override
+    public Optional<Inventory> containerNow() {
+        if (containerType == null) return Optional.empty();
+        OwnedInventory.Runner runner = new OwnedInventory.Runner() {
+            @Override
+            public <T> CompletableFuture<T> run(Function<OwnedInventory.Slots, T> op) {
+                // 그 엔티티를 가진 스레드면 곧바로(Bukkit 동기 호출자용) — 결과는 끝난 Future, 아니면 엔티티 대기열
+                if (tasks.owner() instanceof Entity e && !e.isRemoved() && isOwnedByCurrentThread()) {
+                    try {
+                        return CompletableFuture.completedFuture(op.apply(slotsOf(e)));
+                    } catch (RuntimeException ex) {
+                        return CompletableFuture.failedFuture(ex);
+                    }
+                }
+                return onEntity(e -> op.apply(slotsOf(e)), null, true);
+            }
+        };
+        return Optional.of(new OwnedInventory(host, containerType, containerSize, runner));
     }
 
     // ------------------------------------------------------------------ NBT(/data entity 경로)
@@ -343,17 +542,73 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
                 public void set(int slot, org.domi.furnace.server.entity.ItemStack s) { inv.set(slot, s); }
             };
         }
-        throw new IllegalStateException("칸이 없는 엔티티: " + e.type().name());
+        if (e instanceof org.domi.furnace.server.entity.Pillager pl) {
+            return new OwnedInventory.Slots() {
+                public int size() { return pl.inventorySize(); }
+
+                public org.domi.furnace.server.entity.ItemStack get(int slot) { return pl.inventoryItem(slot); }
+
+                public void set(int slot, org.domi.furnace.server.entity.ItemStack s) { pl.setInventoryItem(slot, s); }
+            };
+        }
+        if (e instanceof org.domi.furnace.server.entity.AbstractHorse h) {
+            return new OwnedInventory.Slots() {
+                public int size() { return 1 + h.getInventorySize(); }
+
+                public org.domi.furnace.server.entity.ItemStack get(int slot) { return h.containerSlot(slot); }
+
+                public void set(int slot, org.domi.furnace.server.entity.ItemStack s) { h.setContainerSlot(slot, s); }
+            };
+        }
+        throw new IllegalStateException("entity without slots: " + e.type().name());
     }
 
     static class Living extends EntityHandle implements org.domi.furnace.api.entity.LivingEntity {
 
         private final float health, maxHealth;
+        /** 속성 스냅샷(만든 순간 — 불변, 맵 버전이 같으면 이전 것을 그대로 받는다). */
+        private final java.util.Map<org.domi.furnace.server.attribute.Attribute, org.domi.furnace.server.attribute.AttributeMap.View> attrs;
 
         Living(PluginHost host, LivingEntity e) {
             super(host, e);
             this.health = e.health();
             this.maxHealth = e.maxHealth();
+            this.attrs = e.attributes().snapshot();
+        }
+
+        private final AttributeApi.Owner attrOwner = new AttributeApi.Owner() {
+            @Override
+            public <T> CompletableFuture<T> run(Function<org.domi.furnace.server.attribute.AttributeMap, T> task) {
+                return onEntity(e -> task.apply(((LivingEntity) e).attributes()), null, true);
+            }
+
+            @Override
+            public void check() {
+                if (!(tasks().owner() instanceof Entity e)) return;
+                if (!org.domi.furnace.server.world.RegionBorrow.claimEntity(e) && !e.level().isOwnerThread()) {
+                    throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("AttributeInstance of entity " + type()
+                            + " can only be used from the region thread that owns it (current thread: " + Thread.currentThread().getName() + ") - use AttributeHandle.edit");
+                }
+            }
+        };
+
+        @Override
+        public Optional<org.domi.furnace.api.entity.attribute.AttributeHandle> attribute(org.domi.furnace.api.entity.attribute.Attribute attribute) {
+            java.util.Objects.requireNonNull(attribute, "attribute");
+            return AttributeApi.handle(attrs, attribute, attrOwner);
+        }
+
+        @Override
+        public List<org.domi.furnace.api.entity.attribute.Attribute> attributes() { return AttributeApi.keys(attrs); }
+
+        @Override
+        public CompletableFuture<Boolean> registerAttribute(org.domi.furnace.api.entity.attribute.Attribute attribute) {
+            var a = AttributeApi.server(java.util.Objects.requireNonNull(attribute, "attribute"));
+            return attrOwner.run(map -> {
+                if (map.has(a)) return false;
+                map.register(a);
+                return true;
+            });
         }
 
         @Override
@@ -364,13 +619,13 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
 
         @Override
         public CompletableFuture<Void> updateHealth(float h) {
-            return onOwner((r, cur) -> {
+            return onOwner(cur -> {
                 if (!(cur instanceof LivingEntity le)) return Boolean.FALSE;
-                if (h <= 0f) le.kill();
+                if (h <= 0f) le.dieFromApi();
                 else le.setHealth(h);
                 return Boolean.TRUE;
             }).thenAccept(ok -> {
-                if (ok == null || !ok) throw new IllegalStateException("엔티티를 소유 region 에서 찾지 못했다: " + uniqueId());
+                if (ok == null || !ok) throw new IllegalStateException("could not find the entity in its owning region: " + uniqueId());
             });
         }
     }
@@ -378,7 +633,16 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     /** AI 가 있는 몹. AI 는 소유 스레드에서 MobAi 로 다룬다. */
     static class MobHandle extends Living implements org.domi.furnace.api.entity.Mob {
 
-        MobHandle(PluginHost host, org.domi.furnace.server.entity.Mob e) { super(host, e); }
+        private final boolean tamed;
+
+        MobHandle(PluginHost host, org.domi.furnace.server.entity.Mob e) {
+            super(host, e);
+            tamed = e instanceof org.domi.furnace.server.entity.TamableAnimal t ? t.isTame()
+                    : e instanceof org.domi.furnace.server.entity.AbstractHorse h && h.isTamed();
+        }
+
+        @Override
+        public boolean tamed() { return tamed; }
 
         @Override
         public <T> CompletableFuture<T> editAi(Function<? super org.domi.furnace.api.entity.ai.MobAi, ? extends T> action) {
@@ -390,8 +654,8 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
             // 엔티티를 따라가는 대기열이 지금의 몹을 쥐고 있다 — 스폰 이벤트처럼 아직 레벨 목록에 오르기 전에도 찾는다
             if (!(tasks().owner() instanceof org.domi.furnace.server.entity.Mob m)) return Optional.empty();
             if (!org.domi.furnace.server.world.RegionBorrow.claimEntity(m) && !m.level().isOwnerThread()) {
-                throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("aiNow() 는 그 몹을 가진 region 스레드에서만 부를 수 있다 (현재 "
-                        + Thread.currentThread().getName() + ") — editAi 를 쓴다");
+                throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("aiNow() can only be called from the region thread that owns the mob (current thread: "
+                        + Thread.currentThread().getName() + ") - use editAi");
             }
             return m.isRemoved() ? Optional.empty() : Optional.of(new MobAiImpl(host, m));
         }
@@ -416,7 +680,7 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
         public CompletableFuture<List<MerchantRecipe>> trades() {
             return onEntity(e -> {
                 List<MerchantRecipe> out = new ArrayList<>();
-                for (MerchantOffer o : ((org.domi.furnace.server.trade.Merchant) e).offers()) out.add(toApi(o));
+                for (MerchantOffer o : ((org.domi.furnace.server.trade.Merchant) e).offers()) out.add(toApi(o, items()));
                 return out;
             }, null, false);
         }
@@ -425,7 +689,7 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
         public CompletableFuture<Boolean> setTrades(List<MerchantRecipe> recipes) {
             MerchantOffers offers = new MerchantOffers();
             try {
-                for (MerchantRecipe r : recipes) offers.add(toServer(r));
+                for (MerchantRecipe r : recipes) offers.add(toServer(r, items()));
             } catch (IllegalArgumentException ex) {
                 return RegionFuture.wrap(CompletableFuture.failedFuture(ex));
             }
@@ -438,22 +702,25 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
             }, false, false);
         }
 
-        private MerchantRecipe toApi(MerchantOffer o) {
-            var a = ApiConvert.item(o.baseCostAStack(), items());
-            var b = ApiConvert.item(o.costBStack(), items());
-            return new MerchantRecipe(a, b, ApiConvert.item(o.result(), items()), o.uses(), o.maxUses(), o.xp(), o.priceMultiplier(), o.rewardExp());
+        static MerchantRecipe toApi(MerchantOffer o, org.domi.furnace.server.world.ItemRegistry items) {
+            var a = ApiConvert.item(o.baseCostAStack(), items);
+            var b = ApiConvert.item(o.costBStack(), items);
+            return new MerchantRecipe(a, b, ApiConvert.item(o.result(), items), o.uses(), o.maxUses(), o.xp(), o.priceMultiplier(), o.rewardExp(),
+                    o.demand(), o.specialPriceDiff(), o.ignoreDiscounts());
         }
 
-        private MerchantOffer toServer(MerchantRecipe r) {
-            ItemCost a = cost(r.ingredient1());
-            Optional<ItemCost> b = r.ingredient2().isEmpty() ? Optional.empty() : Optional.of(cost(r.ingredient2()));
-            var result = ApiConvert.item(r.result(), items());
-            return new MerchantOffer(a, b, result, r.uses(), r.maxUses(), r.rewardExp(), 0, 0, r.priceMultiplier(), r.xp());
+        static MerchantOffer toServer(MerchantRecipe r, org.domi.furnace.server.world.ItemRegistry items) {
+            ItemCost a = cost(r.ingredient1(), items);
+            Optional<ItemCost> b = r.ingredient2().isEmpty() ? Optional.empty() : Optional.of(cost(r.ingredient2(), items));
+            var result = ApiConvert.item(r.result(), items);
+            var offer = new MerchantOffer(a, b, result, r.uses(), r.maxUses(), r.rewardExp(), r.specialPrice(), r.demand(), r.priceMultiplier(), r.xp());
+            offer.setIgnoreDiscounts(r.ignoreDiscounts());
+            return offer;
         }
 
         /** 거래 값: 아이템 + 개수 + 컴포넌트 조건(넣은 컴포넌트가 모두 같아야 맞는다 — 바닐라 ItemCost). 지운 컴포넌트는 조건이 되지 않는다. */
-        private ItemCost cost(org.domi.furnace.api.item.ItemStack s) {
-            if (items().idOf(s.type()) < 0) throw new IllegalArgumentException("알 수 없는 아이템: " + s.type());
+        static ItemCost cost(org.domi.furnace.api.item.ItemStack s, org.domi.furnace.server.world.ItemRegistry items) {
+            if (items.idOf(s.type()) < 0) throw new IllegalArgumentException("unknown item: " + s.type());
             java.util.Map<String, Object> comps = new java.util.LinkedHashMap<>();
             for (var e : s.components().entrySet()) comps.put(e.getKey(), org.domi.furnace.server.item.Snbt.parse(e.getValue()));
             return new ItemCost(s.type(), s.amount(), comps);

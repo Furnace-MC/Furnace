@@ -19,12 +19,13 @@ import org.domi.furnace.server.entity.ai.goal.*;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
-public class Shulker extends AbstractGolem implements Enemy {
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Shulker")
+public class Shulker extends AbstractGolem implements Enemy, HardCollider {
 
     @Override
     protected MovementEmission getMovementEmission() { return MovementEmission.NONE; }
 
-    public static final int DATA_ATTACH_FACE_ID = 16, DATA_PEEK_ID = 17, DATA_COLOR_ID = 18;
+    public static final int DATA_ATTACH_FACE_ID = EntityDataIds.Shulker_DATA_ATTACH_FACE_ID, DATA_PEEK_ID = EntityDataIds.Shulker_DATA_PEEK_ID, DATA_COLOR_ID = EntityDataIds.Shulker_DATA_COLOR_ID;
     private static final String COVERED_ARMOR_MODIFIER_ID = "minecraft:covered";
     private static final AttributeModifier COVERED_ARMOR_MODIFIER = new AttributeModifier(COVERED_ARMOR_MODIFIER_ID, 20.0, AttributeModifier.ADD_VALUE);
     private float currentPeekAmount, currentPeekAmountO;
@@ -105,10 +106,23 @@ public class Shulker extends AbstractGolem implements Enemy {
 
     public int getAttachFace() { return (Integer) entityData.get(DATA_ATTACH_FACE_ID); }
 
-    private void setAttachFace(int face) {
-        entityData.set(DATA_ATTACH_FACE_ID, face);
-        refreshBoundingBox();
+    public void setAttachFace(int face) {
+        entityData.set(DATA_ATTACH_FACE_ID, face);   // 훅이 상자를 다시 만든다
     }
+
+    /** Shulker.onSyncedDataUpdated: 붙은 면 칸이 바뀌면 setBoundingBox(makeBoundingBox()). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_ATTACH_FACE_ID) refreshBoundingBox();
+        super.onSyncedDataUpdated(index);
+    }
+
+    /** DATA_COLOR_ID 값(0~15 염료, 16=색 없음). */
+    public int colorId() { return (Byte) entityData.get(DATA_COLOR_ID); }
+
+    public void setColorId(int v) { entityData.set(DATA_COLOR_ID, (byte) v); }
+
+    public int rawPeekAmount() { return getRawPeekAmount(); }
 
     private int getRawPeekAmount() { return (Byte) entityData.get(DATA_PEEK_ID); }
 
@@ -153,9 +167,10 @@ public class Shulker extends AbstractGolem implements Enemy {
         if (isPositionBlocked(pos)) return false;
         int opposite = Dir.opposite(face);
         Pos support = pos.relative(face);
-        if (!level.hasChunkAt(support) || !B.isFaceSturdy(level.getBlockState(support), level, support, opposite)) return false;
+        // loadedAndEntityCanStandOnFace(support, this, opposite): 셜커 문맥의 충돌 모양 면
+        if (!level.hasChunkAt(support) || !B.entityCanStandOnFace(level.getBlockState(support), level, support, this, opposite)) return false;
         AABB a = progressAabb(1.0F, opposite, 1.0F).move(pos.x(), pos.y(), pos.z()).deflate(1.0E-6);
-        return level.noCollision(a);
+        return level.noCollision(this, a);
     }
 
     private int findAttachableSurface(Pos pos) {
@@ -239,7 +254,7 @@ public class Shulker extends AbstractGolem implements Enemy {
             for (int i = 0; i < 5; i++) {
                 Pos p = pos.offset(random.nextInt(17) - 8, random.nextInt(17) - 8, random.nextInt(17) - 8);
                 if (p.y() > level.minBuildHeight() && level.isEmptyBlock(p) && level.isInWorldBounds(p)
-                        && level.noCollision(new AABB(p.x(), p.y(), p.z(), p.x() + 1.0, p.y() + 1.0, p.z() + 1.0).deflate(1.0E-6))) {
+                        && level.noCollision(this, new AABB(p.x(), p.y(), p.z(), p.x() + 1.0, p.y() + 1.0, p.z() + 1.0).deflate(1.0E-6))) {
                     int d = findAttachableSurface(p);
                     if (d >= 0) {
                         setAttachFace(d);
@@ -289,7 +304,7 @@ public class Shulker extends AbstractGolem implements Enemy {
         }
     }
 
-    private void setRawPeekAmount(int v) {
+    public void setRawPeekAmount(int v) {
         attributes().get(Attribute.ARMOR).removeModifier(COVERED_ARMOR_MODIFIER_ID);
         if (v == 0) {
             attributes().get(Attribute.ARMOR).addOrReplaceModifier(COVERED_ARMOR_MODIFIER);
@@ -311,6 +326,9 @@ public class Shulker extends AbstractGolem implements Enemy {
     }
 
     @Override public boolean isPickable() { return isAlive(); }
+
+    /** 살아 있는 셜커는 단단해 다른 엔티티가 위에 서고 부딪힌다. */
+    @Override public boolean canBeCollidedWith() { return isAlive(); }
 
     // ------------------------------------------------------------------ 목표
 

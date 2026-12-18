@@ -12,8 +12,9 @@ import org.domi.furnace.server.item.ItemContext;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Witch")
 public class Witch extends Raider implements RangedAttackMob {
-    public static final int DATA_USING_ITEM = 17;
+    public static final int DATA_USING_ITEM = EntityDataIds.Witch_DATA_USING_ITEM;
     private static final String SPEED_MODIFIER_DRINKING_ID = "minecraft:drinking";
     private static final AttributeModifier SPEED_MODIFIER_DRINKING = new AttributeModifier(SPEED_MODIFIER_DRINKING_ID, -0.25, AttributeModifier.ADD_VALUE);
     private int usingTime;
@@ -51,6 +52,21 @@ public class Witch extends Raider implements RangedAttackMob {
 
     public boolean isDrinkingPotion() { return (Boolean) entityData.get(DATA_USING_ITEM); }
 
+    public int usingTime() { return usingTime; }
+
+    public void setUsingTime(int t) { usingTime = t; }
+
+    /** Paper Witch.setDrinkingPotion: 주손에 쥐고 사용 시간·소리·느려짐을 시작한다(물약 아니면 비운다). */
+    public void setDrinkingPotion(ItemStack stack) {
+        setItemSlot(EquipmentSlot.MAINHAND, stack);
+        usingTime = stack.isEmpty() ? 0 : 32;
+        setUsingItemFlag(true);
+        if (!isSilent()) level.playSound(null, x(), y(), z(), "entity.witch.drink", soundSource(), 1.0F, 0.8F + random.nextFloat() * 0.4F);
+        var speed = attributes().get(Attribute.MOVEMENT_SPEED);
+        speed.removeModifier(SPEED_MODIFIER_DRINKING_ID);
+        speed.addOrReplaceTransientModifier(SPEED_MODIFIER_DRINKING);
+    }
+
     public void setUsingItemFlag(boolean v) { entityData.set(DATA_USING_ITEM, v); }
 
     @Override public void applyRaidBuffs(int wave, boolean captain) {}
@@ -75,7 +91,7 @@ public class Witch extends Raider implements RangedAttackMob {
                     ItemStack held = getItemBySlot(EquipmentSlot.MAINHAND);
                     setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
                     if (ItemTools.itemName(held).equals("minecraft:potion")) {
-                        for (MobEffectInstance e : Consuming.potionEffects(held)) addEffect(e);
+                        for (MobEffectInstance e : Consuming.potionEffects(held)) addEffect(e, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
                     }
                     gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.DRINK);   // ckt:81
                     attributes().get(Attribute.MOVEMENT_SPEED).removeModifier(SPEED_MODIFIER_DRINKING_ID);
@@ -96,7 +112,7 @@ public class Witch extends Raider implements RangedAttackMob {
                     if (!isSilent()) level.playSound(null, x(), y(), z(), "entity.witch.drink", soundSource(), 1.0F, 0.8F + random.nextFloat() * 0.4F);
                     var speed = attributes().get(Attribute.MOVEMENT_SPEED);
                     speed.removeModifier(SPEED_MODIFIER_DRINKING_ID);
-                    speed.addOrReplaceModifier(SPEED_MODIFIER_DRINKING);
+                    speed.addOrReplaceTransientModifier(SPEED_MODIFIER_DRINKING);
                 }
             }
             if (random.nextFloat() < 7.5E-4F) broadcastEntityEvent((byte) 15);

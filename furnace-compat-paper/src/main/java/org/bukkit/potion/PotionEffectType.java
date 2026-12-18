@@ -2,6 +2,16 @@
 // 분류·즉시 여부는 바닐라 정의 값이다(서버 effect.MobEffect 와 같은지 시험이 본다). 색·속성 수정치는 서버 데이터라 두지 않는다.
 package org.bukkit.potion;
 
+import com.google.common.base.Preconditions;
+import com.google.common.collect.BiMap;
+import com.google.common.collect.HashBiMap;
+import com.google.common.collect.Lists;
+import org.bukkit.Color;
+import org.bukkit.Registry;
+import org.bukkit.Translatable;
+import org.jetbrains.annotations.Contract;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -56,7 +66,7 @@ public abstract class PotionEffectType implements Keyed {
     public static final PotionEffectType INFESTED = create(39, "infested", PotionEffectTypeCategory.HARMFUL, false, null);
 
     private static PotionEffectType create(int id, String key, PotionEffectTypeCategory category, boolean instant, String legacyName) {
-        PotionEffectType t = new Vanilla(id, NamespacedKey.minecraft(key), category, instant, legacyName);
+        PotionEffectType t = org.domi.furnace.compat.paper.PotionEffectTypes.vanilla(id, NamespacedKey.minecraft(key), category, instant, legacyName);
         BY_KEY.put(t.getKey().toString(), t);
         BY_ID.put(id, t);
         return t;
@@ -95,7 +105,10 @@ public abstract class PotionEffectType implements Keyed {
     @Deprecated
     public static PotionEffectType getById(int id) { return BY_ID.get(id); }
 
-    /** @deprecated 키 문자열(대소문자 무시, 이름공간 생략 가능)로 찾는다 — Paper 1.21 과 같이 옛 이름(SLOW)은 찾지 않는다. */
+    /**
+     * @deprecated 키 문자열(대소문자 무시, 이름공간 생략 가능)로 찾는다. 옛 이름(SLOW·INCREASE_DAMAGE)은 Paper 처럼 플러그인 클래스를 올릴 때
+     * 바꾼 다리(compat.nms.ApiRenames)가 먼저 새 이름으로 바꿔 넘긴다 — 이 메서드 자체는 옛 이름을 모른다(Bukkit 과 같다).
+     */
     @Deprecated
     public static PotionEffectType getByName(String name) {
         if (name == null) throw new IllegalArgumentException("name cannot be null");
@@ -125,42 +138,30 @@ public abstract class PotionEffectType implements Keyed {
     @Override
     public String toString() { return "CraftPotionEffectType[" + getKey() + "]"; }
 
-    /** 바닐라 효과. */
-    private static final class Vanilla extends PotionEffectType {
+    /**
+     * Category of {@link PotionEffectType}s
+     */
+    public enum Category {
 
-        private final int id;
-        private final NamespacedKey key;
-        private final PotionEffectTypeCategory category;
-        private final boolean instant;
-        private final String legacyName;
+        BENEFICIAL(net.kyori.adventure.text.format.NamedTextColor.BLUE),
+        HARMFUL(net.kyori.adventure.text.format.NamedTextColor.RED),
+        NEUTRAL(net.kyori.adventure.text.format.NamedTextColor.BLUE);
 
-        Vanilla(int id, NamespacedKey key, PotionEffectTypeCategory category, boolean instant, String legacyName) {
-            this.id = id;
-            this.key = key;
-            this.category = category;
-            this.instant = instant;
-            this.legacyName = legacyName;
+        private final net.kyori.adventure.text.format.TextColor color;
+
+        Category(net.kyori.adventure.text.format.TextColor color) {
+            this.color = color;
         }
 
-        @Override
-        public NamespacedKey getKey() { return key; }
-
-        @Override
-        public PotionEffect createEffect(int duration, int amplifier) { return new PotionEffect(this, instant ? 1 : duration, amplifier); }
-
-        @Override
-        public boolean isInstant() { return instant; }
-
-        @Override
-        public PotionEffectTypeCategory getCategory() { return category; }
-
-        @Override
-        public double getDurationModifier() { return 1.0D; }
-
-        @Override
-        public int getId() { return id; }
-
-        @Override
-        public String getName() { return legacyName != null ? legacyName : key.toString(); }
+        /**
+         * Gets the text color used when displaying potions
+         * of this category.
+         *
+         * @return the text color
+         */
+        @NotNull
+        public net.kyori.adventure.text.format.TextColor getColor() {
+            return color;
+        }
     }
 }

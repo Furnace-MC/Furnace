@@ -11,9 +11,10 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.horse.Llama")
 public class Llama extends AbstractChestedHorse implements RangedAttackMob {
-    public static final int DATA_STRENGTH_ID = 19, DATA_VARIANT_ID = 20;
-    private boolean didSpit;
+    public static final int DATA_STRENGTH_ID = EntityDataIds.Llama_DATA_STRENGTH_ID, DATA_VARIANT_ID = EntityDataIds.Llama_DATA_VARIANT_ID;
+    public boolean didSpit;
     private Llama caravanHead, caravanTail;
 
     public Llama(ChunkLevel level, int id) { this(EntityType.LLAMA, level, id); }
@@ -84,6 +85,14 @@ public class Llama extends AbstractChestedHorse implements RangedAttackMob {
     }
 
     public int getStrength() { return (Integer) entityData.get(DATA_STRENGTH_ID); }
+
+    /** Paper setStrengthPublic + createInventory: 힘을 [1,5] 로 맞추고 상자 칸 수가 바뀌므로 인벤토리를 다시 만든다. */
+    public void setStrengthAndInventory(int v) {
+        setStrength(v);
+        createInventory();
+    }
+
+    public Llama caravanTail() { return caravanTail; }
 
     public int variant() { return Math.floorMod((Integer) entityData.get(DATA_VARIANT_ID), 4); }
 
@@ -156,11 +165,11 @@ public class Llama extends AbstractChestedHorse implements RangedAttackMob {
             heal = 10.0F;
             if (isTamed() && getAge() == 0 && canFallInLove()) {
                 used = true;
-                setInLove(p);
+                setInLove(p, s);
             }
         }
         if (health() < maxHealth() && heal > 0.0F) {
-            heal(heal);
+            heal(heal, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.EATING);
             used = true;
         }
         if (isBaby() && age > 0) {
@@ -194,7 +203,7 @@ public class Llama extends AbstractChestedHorse implements RangedAttackMob {
 
     @Override protected boolean canEatGrass() { return false; }
 
-    @Override public int getMaxTemper() { return 30; }
+    @Override protected int defaultMaxDomestication() { return 30; }
 
     @Override
     protected void followMother() {

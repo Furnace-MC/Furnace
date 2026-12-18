@@ -1,6 +1,7 @@
 // 바닐라 1.21.1 서버가 저장한 청크를 읽어 다시 쓰면 섹션 팰릿·데이터·바이옴·높이맵이 바닐라 파일과 같아야 한다.
 package org.domi.furnace.server.world.anvil;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.InputStream;
@@ -15,17 +16,17 @@ import org.junit.jupiter.api.Test;
 
 class VanillaChunkFormatTest {
 
-    private static final BlockRegistry REG = BlockRegistry.load("blocks/1.21.1.txt");
-    private static final RegistrySet REGISTRIES = RegistrySet.load("registries/1.21.1.txt");
+    private static final BlockRegistry REG = BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt");
+    private static final RegistrySet REGISTRIES = RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt");
 
     private static AnvilChunkCodec codec() {
         var biomes = REGISTRIES.entries("minecraft:worldgen/biome");
-        return new AnvilChunkCodec(REG, ItemRegistry.load("items/1.21.1.txt"), biomes,
+        return new AnvilChunkCodec(REG, ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt"), biomes,
                 biomes.indexOf("minecraft:plains"), ChunkColumn.MIN_Y, ChunkColumn.SECTION_COUNT);
     }
 
     private static NbtCompound load(String name) throws Exception {
-        try (InputStream in = VanillaChunkFormatTest.class.getResourceAsStream("/storage/" + name)) {
+        try (InputStream in = VanillaChunkFormatTest.class.getResourceAsStream("/storage/" + GameVersion.RESOURCE_TAG + "/" + name)) {
             return NbtIo.readGzip(in);
         }
     }
@@ -73,8 +74,9 @@ class VanillaChunkFormatTest {
         NbtCompound vanilla = load("vanilla-chunk--25.-4.nbt.gz");
         vanilla.putString("Paper.SomeKey", "kept");
         NbtList bes = new NbtList(NbtIo.TAG_COMPOUND);
+        // 서버가 아직 모르는 종류만 NBT 그대로 남는다 — 아는 종류가 칸 블록과 안 맞으면 바닐라처럼 버린다(AnvilChunkCodecTest)
         NbtCompound sign = new NbtCompound();
-        sign.putString("id", "minecraft:sign");
+        sign.putString("id", "minecraft:enchanting_table");
         sign.putInt("x", -25 * 16 + 3); sign.putInt("y", 70); sign.putInt("z", -4 * 16 + 5);
         sign.put("is_waxed", (byte) 1);
         bes.add(sign);
@@ -83,7 +85,7 @@ class VanillaChunkFormatTest {
         NbtCompound ours = codec.toNbt(codec.fromNbt(vanilla), -25, -4);
         assertEquals("kept", ours.getString("Paper.SomeKey"));
         NbtCompound back = (NbtCompound) ours.getList("block_entities").get(0);
-        assertEquals("minecraft:sign", back.getString("id"));
+        assertEquals("minecraft:enchanting_table", back.getString("id"));
         assertEquals(-25 * 16 + 3, back.getInt("x"));
         assertEquals(70, back.getInt("y"));
         assertEquals(-4 * 16 + 5, back.getInt("z"));
@@ -95,7 +97,7 @@ class VanillaChunkFormatTest {
         var dim = org.domi.furnace.server.world.gen.NoiseWorldSource.Dimension.NETHER;
         var source = org.domi.furnace.server.world.gen.NoiseWorldSource.nether(1234L, REG, REGISTRIES);
         var biomes = REGISTRIES.entries("minecraft:worldgen/biome");
-        AnvilChunkCodec codec = new AnvilChunkCodec(REG, ItemRegistry.load("items/1.21.1.txt"), biomes,
+        AnvilChunkCodec codec = new AnvilChunkCodec(REG, ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt"), biomes,
                 biomes.indexOf("minecraft:plains"), dim.minY, dim.sectionCount);
         ChunkColumn col = source.generate(3, -2);
         NbtCompound nbt = codec.toNbt(col, 3, -2);
@@ -121,7 +123,7 @@ class VanillaChunkFormatTest {
         int cave = withPlugin.indexOf("glow:cave");
         assertEquals(base.entries("minecraft:worldgen/biome").size(), cave, "플러그인 바이옴은 바닐라 뒤");
         int plains = withPlugin.indexOf("minecraft:plains");
-        var items = ItemRegistry.load("items/1.21.1.txt");
+        var items = ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt");
         AnvilChunkCodec saver = new AnvilChunkCodec(REG, items, withPlugin, plains, -64, 24);
         ChunkColumn col = new ChunkColumn(plains, REG.directBits(), 7, -64, 24);
         col.sections()[4].setBiome(1, 2, 3, cave);
