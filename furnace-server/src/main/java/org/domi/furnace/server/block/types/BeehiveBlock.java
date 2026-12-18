@@ -2,8 +2,10 @@
 // 연기(아래 모닥불)가 없으면 안의 벌을 모두 내보내고 근처 벌이 플레이어를 노린다. 부수면(실크 터치 계열 제외) 벌이 화나서 나온다.
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.ArrayList;
 import java.util.List;
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
 import org.domi.furnace.server.block.BlockLevel;
@@ -21,6 +23,7 @@ import org.domi.furnace.server.entity.Bee;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.entity.Player;
 
+@VanillaPort("net.minecraft.world.level.block.BeehiveBlock")
 public class BeehiveBlock extends BaseEntityBlock {
 
     static final Prop FACING = B.prop("facing"), HONEY_LEVEL = B.prop("honey_level");
@@ -63,7 +66,7 @@ public class BeehiveBlock extends BaseEntityBlock {
         cl.forEachPlayerIn(box, players::add);
         if (players.isEmpty()) return;
         for (Bee bee : bees) {
-            if (bee.getTarget() == null) bee.setTarget(players.get(level.random().nextInt(players.size())));
+            if (bee.getTarget() == null) bee.setTarget(players.get(level.random().nextInt(players.size())), TargetReason.CLOSEST_PLAYER, true);
         }
     }
 

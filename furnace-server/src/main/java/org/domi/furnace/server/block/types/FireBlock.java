@@ -2,11 +2,13 @@
 // 블록별 불붙음(ignite)·타 없어짐(burn) 확률은 bootStrap 표(blocks/fire_1.21.1.txt).
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.api.GameVersion;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockLevel;
 import org.domi.furnace.server.block.Dir;
@@ -14,6 +16,7 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.block.Prop;
 import org.domi.furnace.server.block.RandomSource;
 
+@VanillaPort("net.minecraft.world.level.block.FireBlock")
 public class FireBlock extends BaseFireBlock {
 
     static final Prop AGE = B.prop("age");
@@ -25,7 +28,7 @@ public class FireBlock extends BaseFireBlock {
 
     static {
         for (int d = Dir.UP; d <= Dir.EAST; d++) SIDE[d] = B.prop(Dir.NAME[d]);
-        try (var in = FireBlock.class.getClassLoader().getResourceAsStream("blocks/fire_1.21.1.txt");
+        try (var in = FireBlock.class.getClassLoader().getResourceAsStream("blocks/fire_" + GameVersion.RESOURCE_TAG + ".txt");
              var r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = r.readLine()) != null) {
@@ -146,6 +149,9 @@ public class FireBlock extends BaseFireBlock {
         return level.isRainingAt(pos) || level.isRainingAt(pos.west()) || level.isRainingAt(pos.east())
                 || level.isRainingAt(pos.north()) || level.isRainingAt(pos.south());
     }
+
+    /** 표의 블록 값(바닐라 igniteOdds·burnOdds 맵 값, 물 잠김 무시) — 호환 계층 FireBlock 필드용. */
+    public static int odds(int block, boolean ignite) { return block < 0 || block >= IGNITE.length ? 0 : ignite ? IGNITE[block] : BURN[block]; }
 
     private static int burnOdds(int state) { return WATERLOGGED.has(state) && WATERLOGGED.is(state) ? 0 : BURN[B.block(state)]; }
 

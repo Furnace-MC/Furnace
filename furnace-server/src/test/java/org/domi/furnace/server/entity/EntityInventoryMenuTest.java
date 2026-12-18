@@ -2,6 +2,7 @@
 // 상자 배·상자/깔때기 수레 우클릭으로 창 열기, 엔티티 용기 저장 왕복, 클릭 뒤 변경 동기화.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -35,7 +36,7 @@ class EntityInventoryMenuTest {
     @BeforeEach
     void install() {
         org.domi.furnace.server.item.ItemContext.install(new org.domi.furnace.server.data.TagRegistries(
-                org.domi.furnace.server.net.registry.RegistrySet.load("registries/1.21.1.txt")));
+                org.domi.furnace.server.net.registry.RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     static ItemStack item(String name, int count) {
@@ -245,6 +246,26 @@ class EntityInventoryMenuTest {
     }
 
     @Test
+    void invalidCloseReasonIsUnloadedOnlyWhenTheBoundEntityIsRemoved() {   // Paper: 엔티티 제거 훅은 UNLOADED, 멀어짐은 CANT_USE
+        var reason = org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason.class;
+        Donkey d = tamed(new Donkey(level, level.nextEntityId()));
+        HorseInventoryMenu m = open(d);
+        mp.inRange = false;
+        assertFalse(m.stillValid(mp));
+        assertEquals(Enum.valueOf(reason, "CANT_USE"), m.invalidCloseReason());
+        mp.inRange = true;
+        d.setRemoved(Entity.RemovalReason.DISCARDED);
+        assertEquals(Enum.valueOf(reason, "UNLOADED"), m.invalidCloseReason());
+
+        MinecartChest mc = new MinecartChest(level, level.nextEntityId());
+        mc.moveTo(0.5, -60, 0.5, 0, 0);
+        ChestMenu cm = ChestMenu.threeRows(1, invC, new EntityContainer(mc), null, mp);
+        assertEquals(Enum.valueOf(reason, "CANT_USE"), cm.invalidCloseReason());
+        mc.setRemoved(Entity.RemovalReason.KILLED);
+        assertEquals(Enum.valueOf(reason, "UNLOADED"), cm.invalidCloseReason());
+    }
+
+    @Test
     void armorSlotClickEquipsBodyArmor() {
         Horse h = tamed(new Horse(level, level.nextEntityId()));
         HorseInventoryMenu m = open(h);
@@ -408,9 +429,11 @@ class EntityInventoryMenuTest {
         cb.setLootTable("minecraft:chests/shipwreck_treasure", 42L);
         var tag = cb.save();
         assertEquals("minecraft:chests/shipwreck_treasure", tag.getString("LootTable"));
-        assertFalse(tag.contains("Items"), "표가 있으면 아이템 대신");
+        // Paper(LootTable-API-and-replenishable-lootables): 표가 남아 있어도 아이템은 늘 저장·읽기(바닐라는 표가 있으면 아이템을 뺀다)
+        assertTrue(tag.contains("Items"), "Paper 는 표가 있어도 아이템을 저장");
         ChestBoat l2 = (ChestBoat) Entities.load(level, tag);
         assertEquals("minecraft:chests/shipwreck_treasure", l2.lootTable());
+        assertEquals(3, l2.getItem(4).count(), "아이템도 읽힌다");
         assertEquals(42L, l2.lootTableSeed());
 
         MinecartChest mc = new MinecartChest(level, level.nextEntityId());

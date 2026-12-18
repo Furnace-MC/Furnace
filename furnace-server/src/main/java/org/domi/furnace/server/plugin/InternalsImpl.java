@@ -2,6 +2,7 @@
 // 처음 부른 플러그인 이름을 로그에 한 번 남긴다(운영자가 MC·Furnace 버전을 올릴 때 다시 빌드가 필요한 플러그인을 알 수 있게).
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.api.GameVersion;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -14,32 +15,50 @@ import org.domi.furnace.server.entity.Player;
 import org.domi.furnace.server.world.ChunkPos;
 import org.domi.furnace.server.world.Region;
 import org.domi.furnace.server.world.World;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public final class InternalsImpl implements Internals {
 
     private static final Logger log = LoggerFactory.getLogger("Furnace");
-    public static final int PROTOCOL_VERSION = 767;
-    public static final int DATA_VERSION = 3955;
+    public static final int PROTOCOL_VERSION = GameVersion.PROTOCOL;
+    public static final int DATA_VERSION = GameVersion.DATA_VERSION;
 
     private final PluginHost host;
     private final Set<String> users = ConcurrentHashMap.newKeySet();
     private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
-    InternalsImpl(PluginHost host) { this.host = host; }
+    private final ChunkInternalsImpl chunks;
+    private final BlockStateInternalsImpl blockStates = new BlockStateInternalsImpl();
+
+    InternalsImpl(PluginHost host) {
+        this.host = host;
+        this.chunks = new ChunkInternalsImpl(host);
+        this.scoreboards = new ScoreboardInternalsImpl(host);
+        this.stats = new StatsInternalsImpl(host);
+        this.chat = new ChatInternalsImpl(host);
+    }
+
+    /** 청크 거울 훅을 꽂는다 — 다리를 거치지 않고 청크에 거울을 붙이는 시험·벤치용(서버는 다리가 올라올 때 스스로 꽂는다). */
+    public static void installChunkMirrorOps() { ChunkInternalsImpl.installMirrorOps(); }
 
     /** 내부 접근을 쓴 플러그인 이름들(진단용). */
     public Set<String> users() { return Set.copyOf(users); }
 
-    /** 부른 쪽 스택에서 첫 플러그인 클래스로더를 찾아 처음이면 로그. */
+    /**
+     * 부른 쪽이 플러그인이면 처음 한 번 로그. 서버·공개 API 프레임을 건너뛴 첫 프레임이 플러그인 클래스로더의 클래스일 때만 남긴다 — 호환 계층이
+     * NMS shim 을 위해 다리를 꺼낼 때(첫 프레임이 호환 계층) 그 순간 스택 아래에 있던 플러그인을 "내부 접근을 쓴다"로 잘못 남기지 않게.
+     */
     void noteCaller() {
-        ClassLoader cl = WALKER.walk(s -> s.map(f -> f.getDeclaringClass().getClassLoader())
-                .filter(l -> l instanceof PluginManagerImpl.PluginClassLoader).findFirst().orElse(null));
+        ClassLoader cl = WALKER.walk(s -> s.filter(f -> !f.getClassName().startsWith("org.domi.furnace.server.")
+                        && !f.getClassName().startsWith("org.domi.furnace.api."))
+                .findFirst().map(f -> f.getDeclaringClass().getClassLoader())
+                .filter(l -> l instanceof PluginManagerImpl.PluginClassLoader).orElse(null));
         if (cl == null) return;
         String name = host.pluginsImpl().pluginNameOf(cl);
         if (name != null && users.add(name)) {
-            log.info("플러그인 {} 가 서버 내부 접근(Internals)을 쓴다 — 마인크래프트·Furnace 버전을 올리면 그 플러그인도 새 버전에 맞는지 확인한다", name);
+            log.info(Lang.t("internals.used", name));
         }
     }
 
@@ -54,12 +73,154 @@ public final class InternalsImpl implements Internals {
     @Override
     public int dataVersion() { return DATA_VERSION; }
 
+    // ------------------------------------------------------------------ 호환 어댑터 설정
+
+    @Override
+    public String compatOption(String key) { return host.compatOption(key); }
+
+    @Override
+    public java.nio.file.Path serverDirectory() { return host.core().lists().directory(); }
+
+    @Override
+    public int autosavePeriodTicks() { return host.core().world().autosaveTicks(); }
+
+    @Override
+    public int ticksUntilAutosave() { return host.core().ticksUntilAutosave(); }
+
+    @Override
+    public boolean isSaving() { return host.core().isSaving(); }
+
+    @Override
+    public ServerGlobals serverGlobals() {
+        var core = host.core();
+        var l = core.connectionLimits();
+        return new ServerGlobals(core.velocitySecret(), l.proxyProtocol(), l.displayNameLength(), l.loreLineLength(), l.bookPageLength(), l.bookAuthorLength());
+    }
+
+    @Override
+    public ServerSettings serverSettings() {
+        var core = host.core();
+        var p = core.settings().get();
+        ResourcePack pack = p.serverResourcePackInfo.map(i -> new ResourcePack(i.url(), i.hash(), i.isRequired(), i.prompt())).orElse(null);
+        return new ServerSettings(core.port(), p.serverIp, p.levelType, p.maxWorldSize, p.allowNether, p.allowFlight, p.hardcore,
+                core.enforceWhitelist(), p.playerIdleTimeout.get(), p.spawnProtection, p.logIps, p.enforceSecureProfile, p.acceptsTransfers,
+                p.hideOnlinePlayers, p.maxChainedNeighborUpdates, pack, java.util.List.copyOf(p.initialEnabledPacks),
+                java.util.List.copyOf(p.initialDisabledPacks), core.defaultGameMode().key(), host.pluginsImpl().directory());
+    }
+
+    /** server.properties 해석 하나(값이 바뀌면 새 객체)의 값 사본 — 같은 해석이면 같은 사본. */
+    private record PropsCopy(Object parsed, java.util.Properties copy) {}
+
+    private volatile PropsCopy propsCopy;
+
+    @Override
+    public java.util.Properties serverProperties() {
+        var p = host.core().settings().get();
+        PropsCopy c = propsCopy;
+        if (c == null || c.parsed() != p) propsCopy = c = new PropsCopy(p, p.cloneProperties());
+        return c.copy();
+    }
+
+    @Override
+    public java.util.List<java.util.UUID> trackingPlayers(Entity entity) {
+        java.util.List<Player> viewers = java.util.List.of();
+        if (entity instanceof PlayerHandle ph) {
+            // 플레이어는 region 이 관찰자마다 추적하는 표(World.trackers)
+            int eid = ph.handle().entityId();
+            for (var w : host.core().worlds()) {
+                viewers = w.trackersOf(eid);
+                if (!viewers.isEmpty()) break;
+            }
+        } else if (entity instanceof EntityHandle eh && eh.tasks().owner() instanceof org.domi.furnace.server.entity.Entity e && !e.isRemoved()) {
+            var t = e.tracker;   // 몹·물건은 엔티티의 추적기(바닐라 TrackedEntity)
+            if (t != null) viewers = t.viewersAnyThread();
+        }
+        java.util.List<java.util.UUID> out = new java.util.ArrayList<>(viewers.size());
+        for (Player p : viewers) if (!p.isDisconnected()) out.add(p.uuid());
+        return out;
+    }
+
+    private org.domi.furnace.server.players.StoredUserList<?, ?> storedList(String list) {
+        var l = host.core().lists();
+        return switch (list) {
+            case "ops" -> l.getOps();
+            case "banned-players" -> l.getBans();
+            case "banned-ips" -> l.getIpBans();
+            case "whitelist" -> l.getWhiteList();
+            default -> throw new IllegalArgumentException("unknown stored user list: " + list);
+        };
+    }
+
+    @Override
+    public java.util.Map<String, String> storedUserEntries(String list) { return storedList(list).entriesJson(); }
+
+    @Override
+    public String storedUserEntry(String list, String key) { return storedList(list).entryJson(key); }
+
+    @Override
+    public void putStoredUserEntry(String list, String key, String json) { storedList(list).putJson(key, json); }
+
+    @Override
+    public void removeStoredUserEntry(String list, String key) { storedList(list).removeKey(key); }
+
+    @Override
+    public void reloadStoredUserList(String list) throws java.io.IOException { storedList(list).load(); }
+
+    @Override
+    public void storeWhiteList(boolean value) { host.core().settings().update(p -> p.whiteList.with(value)); }
+
+    @Override
+    public void setMaxPlayers(int max) { host.core().maxPlayers(max); }
+
+    @Override
+    public String motdRaw() { return host.core().motdRaw(); }
+
+    @Override
+    public void setMotd(String raw) { host.core().motdRaw(raw); }
+
+    @Override
+    public void setWhitelistEnforced(boolean value) { host.core().enforceWhitelist(value); }
+
+    @Override
+    public byte[] serverIconPng() {
+        String uri = host.core().faviconDataUri();
+        if (uri == null) return null;
+        return java.util.Base64.getDecoder().decode(uri.substring(uri.indexOf(',') + 1));
+    }
+
+    @Override
+    public void setIdleTimeout(int minutes) { host.core().settings().update(p -> p.playerIdleTimeout.with(minutes)); }
+
+    @Override
+    public void setDefaultGameMode(String mode) {
+        for (var m : org.domi.furnace.server.world.GameMode.values()) {
+            if (m.key().equals(mode)) {
+                host.core().setDefaultGameMode(m);
+                return;
+            }
+        }
+        throw new IllegalArgumentException("unknown game mode " + mode);
+    }
+
+    @Override
+    public EntityTypeMeta entityTypeMeta(String typeKey) {
+        var i = org.domi.furnace.server.entity.spawn.EntityMeta.of(typeKey);
+        return new EntityTypeMeta(i.category().key(), i.canSummon(), i.canSpawnFarFromPlayer(), i.fireImmune());
+    }
+
+    @Override
+    public EntityTypeProps entityTypeProps(String typeKey) {
+        var i = org.domi.furnace.server.entity.EntityTypeProps.of(typeKey);
+        return i == null ? null : new EntityTypeProps(i.width(), i.height(), i.eyeHeight(), i.fixed(), i.clientTrackingRange(), i.updateInterval(),
+                i.spawnDimensionsScale(), i.features(), i.immuneTo(), i.attachments());
+    }
+
     // ------------------------------------------------------------------ 공용
 
     static <H> H cast(Object o, Class<H> type, String what) {
         java.util.Objects.requireNonNull(type, "type");
         if (!type.isInstance(o)) {
-            throw new ClassCastException(what + " 의 내부 객체는 " + o.getClass().getName() + " 이다 — " + type.getName() + " 가 아니다");
+            throw new ClassCastException("the internal object of " + what + " is " + o.getClass().getName() + ", not a " + type.getName());
         }
         return type.cast(o);
     }
@@ -68,7 +229,7 @@ public final class InternalsImpl implements Internals {
 
     private WorldHandle worldHandle(org.domi.furnace.api.world.World w) {
         if (w instanceof WorldHandle wh) return wh;
-        throw new IllegalArgumentException("Furnace 서버가 만든 월드 핸들이 아니다: " + w);
+        throw new IllegalArgumentException("not a world handle created by the Furnace server: " + w);
     }
 
     // ------------------------------------------------------------------ 엔티티
@@ -79,11 +240,11 @@ public final class InternalsImpl implements Internals {
         java.util.Objects.requireNonNull(action, "action");
         if (entity instanceof PlayerHandle ph) {
             Player p = ph.handle();
-            if (p.isDisconnected()) return failed(new IllegalStateException("접속이 끊긴 플레이어: " + p.name()));
+            if (p.isDisconnected()) return failed(new IllegalStateException("disconnected player: " + p.name()));
             RegionFuture<T> f = new RegionFuture<>();
             p.runOnOwner(() -> {
                 try {
-                    f.complete(action.apply(cast(p, type, "플레이어 " + p.name())));
+                    f.complete(action.apply(cast(p, type, "player " + p.name())));
                 } catch (Throwable t) {
                     f.completeExceptionally(t);
                 }
@@ -91,9 +252,9 @@ public final class InternalsImpl implements Internals {
             return f;
         }
         if (entity instanceof EntityHandle eh) {
-            return eh.onEntity(e -> action.apply(cast(e, type, "엔티티 " + eh.type())), null, true);
+            return eh.onEntity(e -> action.apply(cast(e, type, "entity " + eh.type())), null, true);
         }
-        return failed(new IllegalArgumentException("Furnace 서버가 만든 엔티티 핸들이 아니다: " + entity));
+        return failed(ChunkInternalsImpl.ForeignEntity.reject(entity, "not an entity handle created by the Furnace server"));
     }
 
     @Override
@@ -102,22 +263,22 @@ public final class InternalsImpl implements Internals {
             Player p = ph.handle();
             org.domi.furnace.server.world.RegionBorrow.claim(() -> p.ownerRegion);   // 전역 빌림 구간이면 그 플레이어의 region 을 빌린다
             Region r = p.ownerRegion;
-            if (r == null || !r.ownsPlayer(p)) throw notOwner("플레이어 " + p.name());
-            return cast(p, type, "플레이어 " + p.name());
+            if (r == null || !r.ownsPlayer(p)) throw notOwner("player " + p.name());
+            return cast(p, type, "player " + p.name());
         }
         if (entity instanceof EntityHandle eh) {
             if (!(eh.tasks().owner() instanceof org.domi.furnace.server.entity.Entity e) || e.isRemoved()) {
-                throw new IllegalStateException("엔티티가 사라졌다: " + eh.uniqueId());
+                throw new IllegalStateException("the entity is gone: " + eh.uniqueId());
             }
-            if (!ownsOnCurrentThread(e)) throw notOwner("엔티티 " + eh.type());
-            return cast(e, type, "엔티티 " + eh.type());
+            if (!ownsOnCurrentThread(e)) throw notOwner("entity " + eh.type());
+            return cast(e, type, "entity " + eh.type());
         }
-        throw new IllegalArgumentException("Furnace 서버가 만든 엔티티 핸들이 아니다: " + entity);
+        throw ChunkInternalsImpl.ForeignEntity.reject(entity, "not an entity handle created by the Furnace server");
     }
 
     private static ThreadOwnershipException notOwner(String what) {
-        return new ThreadOwnershipException(what + " 를 가진 region 스레드가 아니다(현재 " + Thread.currentThread().getName()
-                + ") — withEntity 를 쓰거나 entityScheduler() 작업 안에서 부른다");
+        return new ThreadOwnershipException("not on the region thread that owns " + what + " (current thread: " + Thread.currentThread().getName()
+                + ") - use withEntity or call it inside an entityScheduler() task");
     }
 
     /** 지금 스레드가 e 를 가진 region 을 돌리는 중인가 — e 가 있는 청크의 주인 region 이 이 스레드이고 그 region 에 e 가 들어 있어야 한다. */
@@ -134,10 +295,10 @@ public final class InternalsImpl implements Internals {
     public Entity wrapEntity(Object internalEntity) {
         if (internalEntity instanceof Player p) return host.player(p);   // 플레이어 핸들은 아무 스레드에서 안전하다
         if (internalEntity instanceof org.domi.furnace.server.entity.Entity e) {
-            if (!ownsOnCurrentThread(e)) throw notOwner("엔티티 " + e.type().name());
+            if (!ownsOnCurrentThread(e)) throw notOwner("entity " + e.type().name());
             return EntityHandle.of(host, e);
         }
-        throw new IllegalArgumentException("서버 엔티티가 아니다: " + (internalEntity == null ? "null" : internalEntity.getClass().getName()));
+        throw new IllegalArgumentException("not a server entity: " + (internalEntity == null ? "null" : internalEntity.getClass().getName()));
     }
 
     // ------------------------------------------------------------------ 칸·region
@@ -149,10 +310,10 @@ public final class InternalsImpl implements Internals {
         World w = worldHandle(world).handle();
         ChunkPos cp = new ChunkPos(pos.chunkX(), pos.chunkZ());
         CompletableFuture<T> f = w.submitAtOwnedChunk(cp, r -> {
-            if (!r.chunkLoaded(cp) || r.level() == null) throw new IllegalStateException("청크가 로드돼 있지 않다: " + cp);
-            return action.apply(cast(r.level(), type, "칸 " + pos + " 의 레벨"));
+            if (!r.chunkLoaded(cp) || r.level() == null) throw new IllegalStateException("the chunk is not loaded: " + cp);
+            return action.apply(cast(r.level(), type, "the level at " + pos));
         });
-        return f != null ? RegionFuture.wrap(f) : failed(new IllegalStateException("청크가 로드돼 있지 않다: " + cp));
+        return f != null ? RegionFuture.wrap(f) : failed(new IllegalStateException("the chunk is not loaded: " + cp));
     }
 
     @Override
@@ -162,36 +323,85 @@ public final class InternalsImpl implements Internals {
         org.domi.furnace.server.world.RegionBorrow.claimChunk(w, cp.x(), cp.z());   // 전역 빌림 구간이면 그 region 을 빌린다
         Region r = w.regionizer().ownerOf(cp.x(), cp.z());
         if (r == null || !r.isOwnerThread()) {
-            throw new ThreadOwnershipException("칸 " + pos + " 를 가진 region 스레드가 아니다(현재 " + Thread.currentThread().getName() + ") — withLevel 을 쓴다");
+            throw new ThreadOwnershipException("not on the region thread that owns the cell " + pos + " (current thread: " + Thread.currentThread().getName() + ") - use withLevel");
         }
-        if (!r.chunkLoaded(cp) || r.level() == null) throw new IllegalStateException("청크가 로드돼 있지 않다: " + cp);
-        return cast(r.level(), type, "칸 " + pos + " 의 레벨");
+        if (!r.chunkLoaded(cp) || r.level() == null) throw new IllegalStateException("the chunk is not loaded: " + cp);
+        return cast(r.level(), type, "the level at " + pos);
     }
 
     // ------------------------------------------------------------------ 월드·서버
 
     @Override
     public <H> H world(org.domi.furnace.api.world.World world, Class<H> type) {
-        return cast(worldHandle(world).handle(), type, "월드 " + world.dimension());
+        return cast(worldHandle(world).handle(), type, "world " + world.dimension());
     }
 
     @Override
-    public <H> H server(Class<H> type) { return cast(host.core(), type, "서버"); }
+    public <H> H server(Class<H> type) { return cast(host.core(), type, "server"); }
 
     @Override
     public <H, T> CompletableFuture<T> withServer(Class<H> type, Function<? super H, ? extends T> action) {
         java.util.Objects.requireNonNull(type, "type");
         java.util.Objects.requireNonNull(action, "action");
         var core = host.core();
-        return RegionFuture.wrap(core.scheduler().global().submit(() -> action.apply(cast(core, type, "서버"))));
+        return RegionFuture.wrap(core.scheduler().global().submit(() -> action.apply(cast(core, type, "server"))));
     }
+
+
+    @Override
+    public org.domi.furnace.api.internal.ChunkInternals chunks() {
+        noteCaller();   // 플러그인이 다리를 직접 꺼내 쓰면 남긴다(호환 계층이 꺼낼 때는 남기지 않는다)
+        return chunks;
+    }
+
+    @Override
+    public org.domi.furnace.api.internal.BlockStateInternals blockStates() { return blockStates; }
+
+    private final ScratchWorldsImpl scratchWorlds = new ScratchWorldsImpl(this::hostRef);
+
+    private PluginHost hostRef() { return host; }
+
+    @Override
+    public org.domi.furnace.api.internal.ScratchWorlds scratchWorlds() { return scratchWorlds; }
+
+    private final FeatureInternalsImpl features = new FeatureInternalsImpl();
+
+    @Override
+    public org.domi.furnace.api.internal.FeatureInternals features() { return features; }
+
+    private final ScoreboardInternalsImpl scoreboards;
+
+    @Override
+    public org.domi.furnace.api.internal.ScoreboardInternals scoreboards() { return scoreboards.bridge(); }
+
+    private final StatsInternalsImpl stats;
+
+    @Override
+    public org.domi.furnace.api.internal.StatsInternals stats() { return stats; }
+
+    private final ChatInternalsImpl chat;
+
+    private final RegistryInternalsImpl registries = new RegistryInternalsImpl(this::hostRef);
+
+    @Override
+    public org.domi.furnace.api.internal.RegistryInternals registries() { return registries; }
+
+    private final GeneratorInternalsImpl generators = new GeneratorInternalsImpl();
+
+    @Override
+    public org.domi.furnace.api.internal.GeneratorInternals generators() { return generators; }
+
+    @Override
+    public ChatInternalsImpl chat() { return chat; }
 
     @Override
     public org.domi.furnace.api.world.World wrapWorld(Object internalWorld) {
         if (internalWorld instanceof World w) {
             WorldHandle h = host.worldHandle(w.dimension());
             if (h != null && h.handle() == w) return h;
+            h = scratchWorlds.handleOf(w);
+            if (h != null) return h;
         }
-        throw new IllegalArgumentException("이 서버의 월드가 아니다: " + (internalWorld == null ? "null" : internalWorld.getClass().getName()));
+        throw new IllegalArgumentException("not a world of this server: " + (internalWorld == null ? "null" : internalWorld.getClass().getName()));
     }
 }

@@ -18,8 +18,13 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.FishingHook")
 public class FishingHook extends Projectile {
-    public static final int DATA_HOOKED_ENTITY = 8, DATA_BITING = 9;
+
+    /** 바닐라 FishingHook.canHitEntity: 보통 규칙이거나, 살아 있는 아이템 엔티티(소유자 규칙 없이). */
+    @Override
+    protected boolean canHit(Object t) { return super.canHit(t) || t instanceof ItemEntity ie && ie.isAlive(); }
+    public static final int DATA_HOOKED_ENTITY = EntityDataIds.FishingHook_DATA_HOOKED_ENTITY, DATA_BITING = EntityDataIds.FishingHook_DATA_BITING;
 
     enum FishHookState { FLYING, HOOKED_IN_ENTITY, BOBBING }
 
@@ -83,13 +88,20 @@ public class FishingHook extends Projectile {
         entityData.define(DATA_BITING, SetEntityData.SERIALIZER_BOOLEAN, false);
     }
 
-    /** DATA_BITING 설정 + onSyncedDataUpdated: 물면 아래로 잡아당긴다(동기 난수). */
-    private void setBiting(boolean v) {
-        boolean changed = !Boolean.valueOf(v).equals(entityData.get(DATA_BITING));
-        entityData.set(DATA_BITING, v);
-        if (!changed) return;
-        biting = v;
-        if (biting) setDeltaMovement(vx(), -0.4F * nextFloat(syncronizedRandom, 0.6F, 1.0F), vz());
+    private void setBiting(boolean v) { entityData.set(DATA_BITING, v); }
+
+    /**
+     * FishingHook.onSyncedDataUpdated: 무는 칸이 바뀌면 biting 을 맞추고, 물면 아래로 잡아당긴다(동기 난수).
+     * 걸린 엔티티 칸은 0 일 때만 비운다 — 번호로 엔티티를 바로 찾는 길이 region 안에 없어, 0 이 아닌 값은 setHookedEntity 가 이미 넣은 대상을 쓴다.
+     */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_HOOKED_ENTITY && (Integer) entityData.get(DATA_HOOKED_ENTITY) <= 0) hookedIn = null;
+        if (index == DATA_BITING) {
+            biting = (Boolean) entityData.get(DATA_BITING);
+            if (biting) setDeltaMovement(vx(), -0.4F * nextFloat(syncronizedRandom, 0.6F, 1.0F), vz());
+        }
+        super.onSyncedDataUpdated(index);
     }
 
     public boolean isBiting() { return biting; }
@@ -114,9 +126,9 @@ public class FishingHook extends Projectile {
     }
 
     @Override
-    public void remove(RemovalReason reason) {
+    public void remove(RemovalReason reason, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause cause) {
         updateOwnerInfo(null);
-        super.remove(reason);
+        super.remove(reason, cause);
     }
 
     @Override
@@ -140,14 +152,14 @@ public class FishingHook extends Projectile {
         super.tick();
         Player owner = getPlayerOwner();
         if (owner == null) {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
             return;
         }
         if (shouldStopFishing(owner)) return;
         if (onGround()) {
             life++;
             if (life >= 1200) {
-                discard();
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                 return;
             }
         } else {
@@ -216,7 +228,7 @@ public class FishingHook extends Projectile {
         var inv = p.inventory();
         boolean main = isRod(inv.get(inv.heldWindowSlot())), off = isRod(inv.get(45));
         if (!p.isDisconnected() && p.isAlive() && (main || off) && distanceToSqr(p) <= 1024.0) return false;
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         return true;
     }
 
@@ -232,7 +244,7 @@ public class FishingHook extends Projectile {
     /** checkCollision: getHitResultOnMoveVector — 블록, 맞출 수 있는 엔티티, 살아 있는 아이템 엔티티 중 가장 가까운 것. */
     private void checkCollision() {
         double fx = x(), fy = y(), fz = z(), tx = fx + vx(), ty = fy + vy(), tz = fz + vz();
-        Clip.Result r = Clip.clipCollider(level, fx, fy, fz, tx, ty, tz);
+        Clip.Result r = Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(this), fx, fy, fz, tx, ty, tz);
         Hit block = null;
         if (!r.miss()) {
             block = new Hit(null, r.pos(), r.face(), r.x(), r.y(), r.z());
@@ -299,8 +311,14 @@ public class FishingHook extends Projectile {
     /** 취소면 -1, 아니면 expToDrop. 소유 플레이어가 없으면 이벤트를 부르지 않는다. */
     private int fishEvent(int state, Entity caughtEntity, Player caughtPlayer, int exp) {
         Player p = getPlayerOwner();
-        return p == null ? exp : level.gameEvents().playerFish(p, this, caughtEntity, caughtPlayer, state, exp);
+        // Paper: 거둘 때(retrieve)의 네 상태만 손을 싣고, 입질 쪽(FAILED_ATTEMPT·BITE·LURED)은 손 없는 생성자(null)를 쓴다
+        int hand = state == org.domi.furnace.server.plugin.GameEvents.FISH_CAUGHT_ENTITY || state == org.domi.furnace.server.plugin.GameEvents.FISH_CAUGHT_FISH
+                || state == org.domi.furnace.server.plugin.GameEvents.FISH_IN_GROUND || state == org.domi.furnace.server.plugin.GameEvents.FISH_REEL_IN ? retrieveHand : -1;
+        return p == null ? exp : level.gameEvents().playerFish(p, this, caughtEntity, caughtPlayer, state, exp, hand);
     }
+
+    /** retrieve 중인 낚싯대의 손(0 주 손, 1 보조 손). retrieve 밖에서는 쓰지 않는다. */
+    private int retrieveHand;
 
     // ------------------------------------------------------------------ 입질(catchingFish)
 
@@ -403,7 +421,7 @@ public class FishingHook extends Projectile {
         int state = level.getBlockState(pos);
         if (!B.isAir(state) && !B.is(state, LILY_PAD)) {
             int fluid = level.getFluidState(pos);
-            return Fluids.isWater(fluid) && Fluids.isSource(fluid) && BlockBehaviors.of(state).getCollisionShape(state, level, pos, null).isEmpty()
+            return Fluids.isWater(fluid) && Fluids.isSource(fluid) && BlockBehaviors.of(state).getCollisionShape(state, level, pos, org.domi.furnace.server.block.CollisionContext.EMPTY).isEmpty()
                     ? OpenWaterType.INSIDE_WATER : OpenWaterType.INVALID;
         }
         return OpenWaterType.ABOVE_WATER;
@@ -426,7 +444,8 @@ public class FishingHook extends Projectile {
      * retrieve(rod): 걸린 엔티티는 끌어당기고(3/5), 입질 중이면 낚시 전리품 표를 평가해 아이템을 플레이어 쪽으로 던지고 경험치(1~6)를 준다(1).
      * 땅에 있으면 2. 낚시찌는 없앤다. 반환값은 낚싯대 내구도 소모량.
      */
-    public int retrieve(ItemStack rod) {
+    public int retrieve(ItemStack rod, int hand) {
+        retrieveHand = hand;
         Player p = getPlayerOwner();
         if (p == null || shouldStopFishing(p)) return 0;
         int i = 0;
@@ -448,7 +467,7 @@ public class FishingHook extends Projectile {
                 int exp = fishEvent(org.domi.furnace.server.plugin.GameEvents.FISH_CAUGHT_FISH, ie, null, random.nextInt(6) + 1);   // 플러그인 PlayerFishEvent(CAUGHT_FISH)
                 if (exp < 0) return 0;
                 level.addFreshEntity(ie);
-                if (exp > 0) level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), p.x(), p.y() + 0.5, p.z() + 0.5, exp));
+                if (exp > 0) level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), p.x(), p.y() + 0.5, p.z() + 0.5, exp, ExperienceOrb.FISHING, p.uuid(), uuid()));
                 if (ItemContext.isInTag("minecraft:item", "minecraft:fishes", s.itemId())) p.awardStat("minecraft:fish_caught", 1);
             }
             i = 1;
@@ -458,7 +477,7 @@ public class FishingHook extends Projectile {
             i = 2;
         }
         if (i == 0 && fishEvent(org.domi.furnace.server.plugin.GameEvents.FISH_REEL_IN, null, null, 0) < 0) return 0;   // 플러그인 PlayerFishEvent(REEL_IN) 취소
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         return i;
     }
 

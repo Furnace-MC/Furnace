@@ -7,8 +7,9 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.ThrownTrident")
 public class ThrownTrident extends AbstractArrow {
-    public static final int DATA_LOYALTY = 10, DATA_FOIL = 11;
+    public static final int DATA_LOYALTY = EntityDataIds.ThrownTrident_ID_LOYALTY, DATA_FOIL = EntityDataIds.ThrownTrident_ID_FOIL;
     private boolean dealtDamage;
     public int clientSideReturnTridentTickCount;
 
@@ -26,6 +27,18 @@ public class ThrownTrident extends AbstractArrow {
         boolean enchanted = ItemTools.component(stack, ItemTools.ENCHANTMENTS) instanceof java.util.Map<?, ?> m && m.get("levels") instanceof java.util.Map<?, ?> lv && !lv.isEmpty();
         entityData.set(DATA_FOIL, ItemTools.component(stack, "minecraft:enchantment_glint_override") instanceof Boolean b ? b : enchanted);
     }
+
+    public byte getLoyalty() { return (Byte) entityData.get(DATA_LOYALTY); }
+
+    public void setLoyalty(byte v) { entityData.set(DATA_LOYALTY, v); }
+
+    public boolean isFoil() { return (Boolean) entityData.get(DATA_FOIL); }
+
+    public void setFoil(boolean v) { entityData.set(DATA_FOIL, v); }
+
+    public boolean dealtDamage() { return dealtDamage; }
+
+    public void setDealtDamage(boolean v) { dealtDamage = v; }
 
     private static byte loyaltyOf(ItemStack stack) { return (byte) Math.clamp(ItemTools.enchantmentLevel(stack, "minecraft:loyalty"), 0, 127); }
 
@@ -48,7 +61,7 @@ public class ThrownTrident extends AbstractArrow {
                     ie.setDefaultPickUpDelay();
                     level.addFreshEntity(ie);
                 }
-                discard();
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DROP);
             } else {
                 setNoPhysics(true);
                 double dx = owner.x() - x(), dy = owner.eyeY() - y(), dz = owner.z() - z();
@@ -131,9 +144,9 @@ public class ThrownTrident extends AbstractArrow {
         level.random().nextInt(1);
         var bolt = new LightningBolt(level, level.nextEntityId());
         bolt.moveTo(bx + 0.5, by, bz + 0.5, org.domi.furnace.server.entity.ai.control.Mth.wrapDegrees(level.random().nextFloat() * 360.0F), 0.0F);
-        level.addFreshEntity(bolt);
-        if (getOwner() instanceof Player op) bolt.setCause(op);   // SummonEntityEffect: 쏜 사람이 플레이어면 번개 원인(channeled_lightning)
-        bolt.moveTo(ox, oy, oz, bolt.yRot(), bolt.xRot());
+        if (getOwner() instanceof Player op) bolt.setCause(op);   // SummonEntityEffect: 쏜 사람이 플레이어면 번개 원인(channeled_lightning) — 넣기 전에
+        // 삼지창이 낸 것: TRIDENT(다른 아이템이면 ENCHANTMENT). 취소돼도 소리 효과는 따로라 그대로 난다
+        if (level.strikeLightning(bolt, org.domi.furnace.server.plugin.GameEvents.LIGHTNING_TRIDENT)) bolt.moveTo(ox, oy, oz, bolt.yRot(), bolt.xRot());
         if (!silent) level.playSound(null, ox, oy, oz, "item.trident.thunder", source, 5.0F, 1.0F);
     }
 

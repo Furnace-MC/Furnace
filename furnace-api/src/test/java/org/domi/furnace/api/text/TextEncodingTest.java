@@ -2,6 +2,7 @@
 // (정답 파일: 바닐라 ComponentSerialization.CODEC 을 JsonOps·NbtOps 로 인코딩한 결과). 번역 포맷·스타일 상속·색 파싱도 본다.
 package org.domi.furnace.api.text;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.BufferedReader;
@@ -50,7 +51,7 @@ class TextEncodingTest {
     @Test
     void jsonAndNbtMatchVanilla() throws Exception {
         List<String[]> golden = new ArrayList<>();
-        try (var r = new BufferedReader(new InputStreamReader(getClass().getResourceAsStream("/text/vanilla-1.21.1-golden.tsv"), StandardCharsets.UTF_8))) {
+        try (var r = new BufferedReader(new InputStreamReader(getClass().getResourceAsStream("/text/" + GameVersion.RESOURCE_TAG + "/vanilla-golden.tsv"), StandardCharsets.UTF_8))) {
             String line;
             while ((line = r.readLine()) != null) golden.add(line.split("\t"));
         }
@@ -70,6 +71,28 @@ class TextEncodingTest {
         assertEquals("{\"translate\":\"k\",\"fallback\":\"f\",\"with\":[\"a\"],\"extra\":[\"e\"],\"hoverEvent\":{\"contents\":\"h\",\"action\":\"show_text\"},"
                 + "\"insertion\":\"i\",\"font\":\"minecraft:default\",\"obfuscated\":true,\"clickEvent\":{\"action\":\"run_command\",\"value\":\"/x\"},"
                 + "\"italic\":true,\"underlined\":true,\"strikethrough\":true,\"color\":\"red\",\"bold\":true}", t.toJson());
+    }
+
+    /** HoverEvent.ItemStackInfo: 컴포넌트 패치가 있으면 contents.components 로 보낸다(빈 패치·개수 1 은 빠진다). */
+    @Test
+    void showItemCarriesComponents() {
+        Text t = Text.text("x").hoverEvent(new HoverEvent.ShowItem("minecraft:diamond_sword", 1,
+                "{\"minecraft:damage\":5,\"minecraft:enchantments\":{levels:{\"minecraft:sharpness\":2}}}"));
+        String json = t.toJson();
+        assertTrue(json.contains("\"contents\":{\"id\":\"minecraft:diamond_sword\",\"components\":{"), json);
+        assertTrue(json.contains("\"minecraft:damage\":5"), json);
+        assertTrue(json.contains("\"levels\":{\"minecraft:sharpness\":2}"), json);
+        var back = (HoverEvent.ShowItem) org.domi.furnace.api.text.serializer.JsonTextSerializer.json().deserialize(json).hoverEvent();
+        assertEquals(org.domi.furnace.api.nbt.Snbt.parse(t.hoverEvent() instanceof HoverEvent.ShowItem si ? si.components() : null),
+                org.domi.furnace.api.nbt.Snbt.parse(back.components()), "JSON 을 거쳐도 같은 패치");
+
+        String nbt = hex(t.networkNbt());
+        assertTrue(nbt.contains(hex("components".getBytes(StandardCharsets.UTF_8))), "NBT 에도 components 묶음");
+        assertTrue(nbt.contains("03" + "0010" + hex("minecraft:damage".getBytes(StandardCharsets.UTF_8)) + "00000005"), "damage 는 int 태그 5");
+
+        Text empty = Text.text("x").hoverEvent(new HoverEvent.ShowItem("minecraft:stone", 1, "{}"));
+        assertFalse(empty.toJson().contains("components"), "빈 패치는 빠진다");
+        assertFalse(hex(empty.networkNbt()).contains(hex("components".getBytes(StandardCharsets.UTF_8))));
     }
 
     @Test

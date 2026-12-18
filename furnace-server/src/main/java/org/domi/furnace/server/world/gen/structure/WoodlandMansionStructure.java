@@ -11,6 +11,7 @@ import org.domi.furnace.server.world.gen.structure.template.BlockStateTable;
 import org.domi.furnace.server.world.gen.structure.template.PlaceSettings;
 import org.domi.furnace.server.world.gen.structure.template.Processors;
 
+@org.domi.furnace.server.VanillaPort({"net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionStructure", "net.minecraft.world.level.levelgen.structure.structures.WoodlandMansionPieces"})
 public final class WoodlandMansionStructure extends StructureType {
 
     public WoodlandMansionStructure(StructureRegistry.Def def) {}
@@ -977,6 +978,17 @@ public final class WoodlandMansionStructure extends StructureType {
     // ------------------------------------------------------------------ 조각
 
     static final class Piece extends TemplatePiece {
+        @Override
+        public String pieceType() { return "wmp"; }
+
+        @Override
+        protected void saveAdditional(org.domi.furnace.server.net.io.nbt.NbtCompound t) {
+            super.saveAdditional(t);
+            t.putString("Template", shortTemplateName("woodland_mansion"));   // 바닐라 WoodlandMansionPiece: "entrance" 처럼 짧은 이름
+            t.putString("Rot", rotationName(settings.rotation));
+            t.putString("Mi", mirrorName(settings.mirror));
+        }
+
         Piece(StructureEngine e, String name, P pos, int rotation, int mirror) {
             super("minecraft:woodland_mansion/" + name, e.template("minecraft:woodland_mansion/" + name), makeSettings(rotation, mirror),
                 pos.x(), pos.y(), pos.z());
@@ -1021,11 +1033,9 @@ public final class WoodlandMansionStructure extends StructureType {
                         return;
                     }
                 }
-                for (String id : mobs) {
-                    NbtCompound nbt = c.view.addEntity(id, x + 0.5, y, z + 0.5, 0.0F, 0.0F);
-                    nbt.putByte("PersistenceRequired", (byte) 1);
-                    c.view.setBlock(x, y, z, 0);
-                }
+                // 모두 만든 뒤(create 마다 getLevel) 하나씩: setPersistenceRequired → moveTo → finalizeSpawn(STRUCTURE) → addFreshEntityWithPassengers → 공기
+                c.view.addStructureMobs(mobs, x + 0.5, y, z + 0.5, org.domi.furnace.server.entity.Mob::setPersistenceRequired, "DEFAULT",
+                        () -> c.view.setBlock(x, y, z, 0));
             }
         }
     }

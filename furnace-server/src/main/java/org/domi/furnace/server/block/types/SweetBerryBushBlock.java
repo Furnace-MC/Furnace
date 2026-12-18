@@ -1,6 +1,7 @@
 // 바닐라 SweetBerryBushBlock: 나이 0~3. 다 자라면(2 이상) 따서 열매를 떨구고 나이 1로. 뼛가루로 자란다.
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
 import org.domi.furnace.server.block.BlockLevel;
@@ -12,6 +13,7 @@ import org.domi.furnace.server.block.Prop;
 import org.domi.furnace.server.block.RandomSource;
 import org.domi.furnace.server.entity.ItemStack;
 
+@VanillaPort("net.minecraft.world.level.block.SweetBerryBushBlock")
 public class SweetBerryBushBlock extends BushBlock implements BonemealableBlock {
 
     private static final Prop AGE = B.prop("age");
@@ -24,7 +26,7 @@ public class SweetBerryBushBlock extends BushBlock implements BonemealableBlock 
     @Override
     public void randomTick(int state, BlockLevel level, Pos pos, RandomSource random) {
         int age = AGE.intValue(state);
-        if (age < 3 && random.nextInt(5) == 0 && level.getRawBrightness(pos.above(), 0) >= 9) {
+        if (age < 3 && random.nextFloat() < (100 / (100.0f * 5)) && level.getRawBrightness(pos.above(), 0) >= 9) {
             int s = AGE.withInt(state, age + 1);
             if (!B.grow(level, pos, s, 2)) return;
             level.gameEvent("minecraft:block_change", pos, null, s);
@@ -39,12 +41,14 @@ public class SweetBerryBushBlock extends BushBlock implements BonemealableBlock 
     public void entityInside(int state, BlockLevel level, Pos pos, org.domi.furnace.server.entity.Entity entity) {
         if (!(entity instanceof org.domi.furnace.server.entity.LivingEntity) || entity instanceof org.domi.furnace.server.entity.Fox
                 || entity instanceof org.domi.furnace.server.entity.Bee) return;
-        entity.makeStuckInBlock(0.8F, 0.75, 0.8F);
+        entity.makeStuckInBlock(STUCK_XZ, STUCK_Y, STUCK_XZ);
         if (AGE.intValue(state) > 0 && (entity.xOld != entity.x() || entity.zOld != entity.z())
                 && hurtsMoving(entity.x() - entity.xOld, entity.z() - entity.zOld)) {
             entity.hurt(org.domi.furnace.server.entity.Entity.Damage.SWEET_BERRY_BUSH, 1.0F);
         }
     }
+
+    public static final double STUCK_XZ = 0.8F, STUCK_Y = 0.75;
 
     /** 플레이어 쪽(Region): 나이 1 이상이고 이번 이동의 가로 변위가 0.003 이상이면 피해. 끼임은 클라이언트가 계산한다. */
     public static boolean hurtsPlayer(int state, double dx, double dz) { return AGE.intValue(state) > 0 && (dx != 0.0 || dz != 0.0) && hurtsMoving(dx, dz); }

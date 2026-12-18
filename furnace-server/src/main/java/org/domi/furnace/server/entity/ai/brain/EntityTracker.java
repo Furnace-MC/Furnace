@@ -6,6 +6,7 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.entity.Mob;
 import org.domi.furnace.server.entity.Targetable;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.behavior.EntityTracker")
 public final class EntityTracker implements PositionTracker {
     private final Targetable entity;
     private final boolean trackEyeHeight;
@@ -16,6 +17,9 @@ public final class EntityTracker implements PositionTracker {
     }
 
     public Targetable getEntity() { return entity; }
+
+    /** 눈높이를 따라가는가(호환 두뇌 다리가 NMS EntityTracker 를 같게 만든다). */
+    public boolean tracksEyeHeight() { return trackEyeHeight; }
 
     @Override
     public double[] currentPosition() { return new double[] {entity.x(), trackEyeHeight ? entity.eyeY() : entity.y(), entity.z()}; }

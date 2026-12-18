@@ -20,13 +20,14 @@ import org.domi.furnace.server.net.protocol.play.ParticleNbt;
 import org.domi.furnace.server.net.protocol.play.ParticleOptions;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.AreaEffectCloud")
 public class AreaEffectCloud extends Entity {
 
     /** getPistonPushReaction = IGNORE. */
     @Override
     public boolean ignoresPistonPush() { return true; }
 
-    public static final int DATA_RADIUS = 8, DATA_WAITING = 9, DATA_PARTICLE = 10;
+    public static final int DATA_RADIUS = EntityDataIds.AreaEffectCloud_DATA_RADIUS, DATA_WAITING = EntityDataIds.AreaEffectCloud_DATA_WAITING, DATA_PARTICLE = EntityDataIds.AreaEffectCloud_DATA_PARTICLE;
     public static final ParticleOptions DRAGON_BREATH_PARTICLE = ParticleOptions.simple("dragon_breath");
 
     /** PotionContents: 기본 물약 id(없으면 null) + 사용자 지정 효과 + 사용자 지정 색(없으면 null). */
@@ -54,8 +55,14 @@ public class AreaEffectCloud extends Entity {
     public float getRadius() { return (Float) entityData.get(DATA_RADIUS); }
 
     public void setRadius(float r) {
-        entityData.set(DATA_RADIUS, Math.max(0.0F, Math.min(32.0F, r)));
-        setDimensions(getRadius() * 2.0F, 0.5F, dimEye);
+        entityData.set(DATA_RADIUS, Math.max(0.0F, Math.min(32.0F, r)));   // 훅이 크기를 다시 잰다
+    }
+
+    /** AreaEffectCloud.onSyncedDataUpdated: 반지름 칸이 바뀌면 refreshDimensions. */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_RADIUS) setDimensions(getRadius() * 2.0F, 0.5F, dimEye);
+        super.onSyncedDataUpdated(index);
     }
 
     /** 사용자 지정 효과만 둔다(바닐라 addEffect: 지속 시간을 줄이지 않는다). */
@@ -69,6 +76,15 @@ public class AreaEffectCloud extends Entity {
         customColor = color;
         updateColor();
     }
+
+    /** 기본 물약 이름(minecraft:..., 없으면 null). */
+    public String potion() { return potion; }
+
+    /** 사용자 지정 효과의 복사본. */
+    public List<MobEffectInstance> customEffects() { return new ArrayList<>(effects); }
+
+    /** 사용자 지정 색(없으면 null). */
+    public Integer customColor() { return customColor; }
 
     private boolean contentsEmpty() { return potion == null && effects.isEmpty() && customColor == null; }
 
@@ -85,7 +101,7 @@ public class AreaEffectCloud extends Entity {
     }
 
     /** PotionContents.getColor: 사용자 지정 색, 없으면 효과 색 평균(효과가 없으면 물 색). 지속 시간과 무관해 1/4 전 효과로 센다. */
-    private int contentsColor() {
+    public int contentsColor() {
         if (customColor != null) return customColor;
         List<MobEffectInstance> all = new ArrayList<>(potion == null ? List.<MobEffectInstance>of() : Potions.effectsOf(potion));
         all.addAll(effects);
@@ -113,9 +129,43 @@ public class AreaEffectCloud extends Entity {
         ownerUUID = o == null ? null : NeutralMob.uuidOf(o);
     }
 
-    public Targetable getOwner() { return owner; }
+    /** 바닐라 getOwner: 이미 찾은 소유자, 없으면 UUID 로 레벨에서 찾는다. */
+    public Targetable getOwner() {
+        if (owner == null && ownerUUID != null) owner = level.getTargetableByUuid(ownerUUID);
+        return owner;
+    }
+
+    public UUID ownerUuid() { return ownerUUID; }
+
+    /** Paper setOwnerUniqueId: 소유자 객체는 비우고 UUID 만 둔다(다음에 getOwner 가 찾는다). */
+    public void setOwnerUuid(UUID uuid) {
+        owner = null;
+        ownerUUID = uuid;
+    }
 
     public void setDuration(int d) { duration = d; }
+
+    public int getDuration() { return duration; }
+
+    /** Paper World#spawn 처럼 새 객체의 기본값으로 되돌린다(빈 NBT 로 읽으면 0 이 되므로): 반경 3·지속 600·대기 20·재적용 20. */
+    public void applyNewObjectDefaults() {
+        setRadius(3.0F);
+        duration = 600;
+        waitTime = 20;
+        reapplicationDelay = 20;
+    }
+
+    public int getWaitTime() { return waitTime; }
+
+    public float getRadiusOnUse() { return radiusOnUse; }
+
+    public float getRadiusPerTick() { return radiusPerTick; }
+
+    public int getDurationOnUse() { return durationOnUse; }
+
+    public int getReapplicationDelay() { return reapplicationDelay; }
+
+    public void setReapplicationDelay(int d) { reapplicationDelay = d; }
 
     public void setWaitTime(int t) { waitTime = t; }
 
@@ -127,13 +177,20 @@ public class AreaEffectCloud extends Entity {
 
     private boolean isWaiting() { return (Boolean) entityData.get(DATA_WAITING); }
 
+    /** Spigot AreaEffectCloud.inactiveTick: 시간이 다 되면 사라진다. */
+    @Override
+    public void inactiveTick() {
+        super.inactiveTick();
+        if (tickCount >= waitTime + duration) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
+    }
+
     @Override
     public void tick() {
         double px = x(), py = y(), pz = z();
         super.tick();
         setPos(px, py, pz);
         if (tickCount >= waitTime + duration) {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
             return;
         }
         boolean waiting = tickCount < waitTime;
@@ -143,7 +200,7 @@ public class AreaEffectCloud extends Entity {
         if (radiusPerTick != 0.0F) {
             radius += radiusPerTick;
             if (radius < 0.5F) {
-                discard();
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                 return;
             }
             setRadius(radius);
@@ -170,15 +227,15 @@ public class AreaEffectCloud extends Entity {
                     if (t instanceof Player p) p.vitals().applyInstantaneousEffect(mi.effect(), mi.amplifier(), 0.5);
                     else mi.effect().applyInstantenousEffect(((LivingEntity) t).effectHost(), mi.amplifier(), 0.5);
                 } else if (t instanceof Player p) {
-                    p.vitals().addEffect(new MobEffectInstance(mi));
+                    p.vitals().addEffect(new MobEffectInstance(mi), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.AREA_EFFECT_CLOUD);
                 } else {
-                    ((LivingEntity) t).addEffect(new MobEffectInstance(mi));
+                    ((LivingEntity) t).addEffect(new MobEffectInstance(mi), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.AREA_EFFECT_CLOUD);
                 }
             }
             if (radiusOnUse != 0.0F) {
                 radius += radiusOnUse;
                 if (radius < 0.5F) {
-                    discard();
+                    discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                     return;
                 }
                 setRadius(radius);
@@ -186,7 +243,7 @@ public class AreaEffectCloud extends Entity {
             if (durationOnUse != 0) {
                 duration += durationOnUse;
                 if (duration <= 0) {
-                    discard();
+                    discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                     return;
                 }
             }

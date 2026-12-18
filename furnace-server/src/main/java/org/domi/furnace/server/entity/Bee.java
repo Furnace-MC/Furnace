@@ -3,6 +3,7 @@
 // 동기화: 17 = 플래그(2 구르기·4 쏨·8 꿀), 18 = 남은 분노 시간.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -36,8 +37,9 @@ import org.domi.furnace.server.net.protocol.play.SetEntityData;
 import org.domi.furnace.server.world.poi.PoiManager;
 import org.domi.furnace.server.world.poi.PoiTypes;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Bee")
 public class Bee extends Animal implements NeutralMob {
-    public static final int DATA_FLAGS_ID = 17, DATA_REMAINING_ANGER_TIME = 18;
+    public static final int DATA_FLAGS_ID = EntityDataIds.Bee_DATA_FLAGS_ID, DATA_REMAINING_ANGER_TIME = EntityDataIds.Bee_DATA_REMAINING_ANGER_TIME;
     public static final int TICKS_PER_FLAP = 2;   // Mth.ceil(1.4959966F)
     private static final int FLAG_ROLL = 2, FLAG_HAS_STUNG = 4, FLAG_HAS_NECTAR = 8;
     private static final int STING_DEATH_COUNTDOWN = 1200;
@@ -158,11 +160,11 @@ public class Bee extends Animal implements NeutralMob {
             EnchantEffects.thorns(level, t, this);   // doPostAttackEffects: 맞은 쪽 장비의 가시
             int seconds = level.difficulty() == 2 ? POISON_SECONDS_NORMAL : level.difficulty() == 3 ? POISON_SECONDS_HARD : 0;
             if (t instanceof LivingEntity le) {
-                le.entityData.set(DATA_STINGER_COUNT, (Integer) le.entityData.get(DATA_STINGER_COUNT) + 1);
-                if (seconds > 0) le.addEffect(new MobEffectInstance(MobEffect.POISON, seconds * 20, 0));
+                le.setStingerCount(le.getStingerCount() + 1);
+                if (seconds > 0) le.addEffect(new MobEffectInstance(MobEffect.POISON, seconds * 20, 0), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
             } else if (t instanceof Player p) {
-                // TODO(플레이어): 침 수(DATA_STINGER_COUNT) 동기화
-                if (seconds > 0) p.vitals().addEffect(new MobEffectInstance(MobEffect.POISON, seconds * 20, 0));
+                p.runOnOwner(() -> p.setStingerCount(p.stingerCount() + 1));   // 바닐라 setStingerCount(+1) — 플레이어는 소유 스레드에서
+                if (seconds > 0) p.vitals().addEffect(new MobEffectInstance(MobEffect.POISON, seconds * 20, 0), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
             }
             setHasStung(true);
             stopBeingAngry();
@@ -272,7 +274,13 @@ public class Bee extends Animal implements NeutralMob {
 
     private boolean doesHiveHaveSpace(Pos p) { return level.getBlockEntity(p) instanceof BeehiveBlockEntity hive && !hive.isFull(); }
 
-    int getCropsGrownSincePollination() { return numCropsGrownSincePollination; }
+    public int getCropsGrownSincePollination() { return numCropsGrownSincePollination; }
+
+    /** Paper Bee#setCropsGrownSincePollination(필드 직접). */
+    public void setCropsGrownSincePollination(int n) { numCropsGrownSincePollination = n; }
+
+    /** Paper Bee#setTicksSincePollination(필드 직접). */
+    public void setTicksWithoutNectarSinceExitingHive(int t) { ticksWithoutNectarSinceExitingHive = t; }
 
     private void resetNumCropsGrownSincePollination() { numCropsGrownSincePollination = 0; }
 
@@ -286,18 +294,29 @@ public class Bee extends Animal implements NeutralMob {
 
     public boolean hasNectar() { return getFlag(FLAG_HAS_NECTAR); }
 
-    void setHasNectar(boolean v) {
+    public void setHasNectar(boolean v) {
         if (v) resetTicksWithoutNectarSinceExitingHive();
         setFlag(FLAG_HAS_NECTAR, v);
     }
 
     public boolean hasStung() { return getFlag(FLAG_HAS_STUNG); }
 
-    private void setHasStung(boolean v) { setFlag(FLAG_HAS_STUNG, v); }
+    public void setHasStung(boolean v) { setFlag(FLAG_HAS_STUNG, v); }
 
-    private boolean isRolling() { return getFlag(FLAG_ROLL); }
+    public boolean isRolling() { return getFlag(FLAG_ROLL); }
 
-    private void setRolling(boolean v) { setFlag(FLAG_ROLL, v); }
+    /** Paper rollingOverride: null 이면 바닐라대로, 아니면 구르기 표시를 그 값으로 고정(저장하지 않는다). */
+    private Boolean rollingOverride;
+
+    public Boolean rollingOverride() { return rollingOverride; }
+
+    /** Paper CraftBee#setRollingOverride: 값을 바꾸고 지금 표시를 다시 맞춘다. */
+    public void setRollingOverride(Boolean v) {
+        rollingOverride = v;
+        setRolling(isRolling());
+    }
+
+    private void setRolling(boolean v) { setFlag(FLAG_ROLL, rollingOverride != null ? rollingOverride : v); }
 
     boolean isTooFarAway(Pos p) { return !closerThan(p, TOO_FAR_DISTANCE); }
 
@@ -627,7 +646,8 @@ public class Bee extends Animal implements NeutralMob {
                     } else if (B.is(s, "minecraft:cave_vines") || B.is(s, "minecraft:cave_vines_plant")) {
                         ((org.domi.furnace.server.block.types.BonemealableBlock) b).performBonemeal(level, random, p, s);
                     }
-                    if (grown != -1) {
+                    // CraftBukkit: EntityChangeBlockEvent 를 막으면 자라게 하지 않는다
+                    if (grown != -1 && B.entityChange(level, Bee.this, p, grown)) {
                         level.levelEvent(null, 2011, p, 15);
                         level.setBlockAndUpdate(p, grown);
                         incrementNumCropsGrownSincePollination();
@@ -644,7 +664,7 @@ public class Bee extends Animal implements NeutralMob {
 
         @Override
         protected void alertOther(Mob other, Targetable target) {
-            if (other instanceof Bee && mob.hasLineOfSight(target)) other.setTarget(target);
+            if (other instanceof Bee && mob.hasLineOfSight(target)) other.setTarget(target, TargetReason.TARGET_ATTACKED_ENTITY, true);
         }
     }
 

@@ -2,6 +2,7 @@
 // 데이터째 실리는지, 그리고 켜질 때 건 게임 규칙·마법부여 끄기·난이도 프로필이 플러그인이 꺼지면 정리되는지.
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
@@ -65,7 +66,7 @@ class GameRegistryApiTest {
 
     private DataPackManager start(PluginBootstrapper boot) {
         LevelData level = LevelData.create("world", 1L, true, false, GameMode.SURVIVAL, false, Difficulty.EASY, List.of(), List.of());
-        RegistrySet base = boot.collectGameRegistries(RegistrySet.load("registries/1.21.1.txt"));   // FurnaceMain 과 같은 순서
+        RegistrySet base = boot.collectGameRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt"));   // FurnaceMain 과 같은 순서
         packs = DataPackManager.start(null, tmp.resolve("world"), level, base,
                 true, List.of(), List.of(), boot.dataPackHooks());
         return packs;
@@ -120,6 +121,29 @@ class GameRegistryApiTest {
         assertEquals(wolves.indexOf("minecraft:woods"), org.domi.furnace.server.entity.Wolf.variantForBiome("minecraft:forest"));
         assertEquals(wolves.indexOf("minecraft:pale"), org.domi.furnace.server.entity.Wolf.paleIndex());
 
+        // 정의 보기(NMS 호환용): 플러그인 정의는 낸 값 그대로, 바닐라 항목은 바닐라 wolf_variant·painting_variant 와 같은 값
+        var api = new GameRegistriesImpl();
+        assertEquals(new org.domi.furnace.api.registry.WolfVariant("game:entity/wolf/moon", "game:entity/wolf/moon_tame",
+                "game:entity/wolf/moon_angry", List.of("minecraft:plains")), api.wolfVariant("game:moon").orElseThrow());
+        assertEquals(new org.domi.furnace.api.registry.WolfVariant("minecraft:entity/wolf/wolf", "minecraft:entity/wolf/wolf_tame",
+                "minecraft:entity/wolf/wolf_angry", List.of("minecraft:taiga")), api.wolfVariant("pale").orElseThrow());
+        assertEquals(List.of("#minecraft:is_savanna"), api.wolfVariant("minecraft:spotted").orElseThrow().biomes());
+        assertEquals("minecraft:entity/wolf/wolf_spotted_tame", api.wolfVariant("minecraft:spotted").orElseThrow().tameTexture());
+        assertTrue(api.wolfVariant("other:wolf").isEmpty());
+        assertEquals(new org.domi.furnace.api.registry.PaintingVariant(4, 3, "game:big"), api.paintingVariant("game:big").orElseThrow());
+        assertEquals(new org.domi.furnace.api.registry.PaintingVariant(4, 2, "minecraft:fighters"), api.paintingVariant("minecraft:fighters").orElseThrow());
+        assertTrue(api.paintingVariant("minecraft:nope").isEmpty());
+        // 마법부여 정의: 플러그인 정의를 JSON 으로 낸 것을 다시 읽으면 같은 값(효과 빼고). 이 시험엔 바닐라 팩이 없어 바닐라 항목은 정의가 없다
+        assertEquals(org.domi.furnace.api.registry.EnchantmentDefinition.builder(org.domi.furnace.api.text.Text.text("Zap"))
+                .supportedItems("#minecraft:enchantable/sword").weight(5).maxLevel(3)
+                .minCost(5, 8).maxCost(55, 8).anvilCost(2).slots("mainhand").build(), api.enchantment("game:zap").orElseThrow());
+        assertTrue(api.enchantment("minecraft:nope").isEmpty());
+        assertEquals("#minecraft:enchantable/sword", com.google.gson.JsonParser.parseString(api.definitionJson("enchantment", "game:zap").orElseThrow())
+                .getAsJsonObject().get("supported_items").getAsString());
+        assertTrue(api.definitionJson("minecraft:enchantment", "minecraft:nope").isEmpty());
+        for (String id : regs.entries("minecraft:wolf_variant")) assertTrue(api.wolfVariant(id).isPresent(), id);
+        for (String id : regs.entries("minecraft:painting_variant")) assertTrue(api.paintingVariant(id).isPresent(), id);
+
         packs.close();
         packs = null;
         assertEquals(List.of("minecraft:ashen", "minecraft:black", "minecraft:chestnut", "minecraft:pale", "minecraft:rusty",
@@ -146,6 +170,9 @@ class GameRegistryApiTest {
         host.gameRules().set(TestGameBoots.lives, 7);
         assertEquals(7, core.gameRules().getInt("game:lives"));
         assertTrue(host.gameRules().names().contains("game:lives"));
+        assertEquals(3, host.gameRules().defaultValue(TestGameBoots.lives), "등록 때 정한 기본값");
+        assertEquals(2, host.gameRules().defaultValue(org.domi.furnace.api.world.GameRule.integer("spawnChunkRadius")));
+        assertThrows(IllegalArgumentException.class, () -> host.gameRules().defaultValue(org.domi.furnace.api.world.GameRule.bool("nope")));
         assertThrows(IllegalArgumentException.class, () -> host.gameRules().registerBoolean(game, "other:x", false), "남의 namespace");
         assertThrows(IllegalArgumentException.class, () -> host.gameRules().registerBoolean(game, "pvpArena", false), "같은 이름 두 번");
 
@@ -183,9 +210,9 @@ class GameRegistryApiTest {
 
     @Test
     void dynamicRegistriesFallBackToBuiltinWithoutData() {
-        DynamicRegistries d = DynamicRegistries.load(RegistrySet.load("registries/1.21.1.txt"), null, List.of());
+        DynamicRegistries d = DynamicRegistries.load(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt"), null, List.of());
         for (String r : DynamicRegistries.DATA_DRIVEN) {
-            assertEquals(RegistrySet.load("registries/1.21.1.txt").entries(r), d.registries().entries(r), r);
+            assertEquals(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt").entries(r), d.registries().entries(r), r);
             assertFalse(d.registries().hasData(r));
         }
     }

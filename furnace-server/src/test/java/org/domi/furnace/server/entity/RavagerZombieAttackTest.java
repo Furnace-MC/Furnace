@@ -1,6 +1,7 @@
 // 파괴수의 방패 막힘(기절·밀치기)과 좀비 근접 공격 쿨다운(바닐라 MeleeAttackGoal) 결정적 시험.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.domi.furnace.server.entity.ai.goal.ZombieAttackGoal;
@@ -13,7 +14,7 @@ class RavagerZombieAttackTest {
     @BeforeAll
     static void install() {
         ItemContext.install(new org.domi.furnace.server.data.TagRegistries(
-                org.domi.furnace.server.net.registry.RegistrySet.load("registries/1.21.1.txt")));
+                org.domi.furnace.server.net.registry.RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     private static Ravager ravager(SkeletonCombatTest.ArenaLevel level, double x) {
@@ -122,7 +123,8 @@ class RavagerZombieAttackTest {
         var r = seeded(level, seedWhere(true));
         r.blockedByShield(p);
         assertEquals(40, r.getStunnedTick());
-        assertTrue(motionPackets(ch) >= 1, "플레이어가 밀렸다");
+        p.sendPendingKnockback();   // 바닐라 hurtMarked: 다음 틱 머리에서 보낸다
+        assertEquals(1, motionPackets(ch), "플레이어가 밀렸다");
         var ch2 = new org.domi.furnace.server.ConcurrentEmbeddedChannel();
         var sp = player(level, org.domi.furnace.server.world.GameMode.SPECTATOR, ch2);
         var r2 = seeded(level, seedWhere(true));

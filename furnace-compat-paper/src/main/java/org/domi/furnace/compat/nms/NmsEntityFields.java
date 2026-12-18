@@ -1,0 +1,333 @@
+package org.domi.furnace.compat.nms;
+
+import org.domi.furnace.api.internal.ChunkInternals.EntityField;
+
+/**
+ * 필드 리다이렉트 대상(설계 docs/roadmap/shell-refs-and-field-redirect-2026-11-27.md 4장, 명세 entity.spec 의 {@code =>} 줄): 플러그인 바이트코드의
+ * {@code zombie.hurtTime}·{@code entity.hurtMarked = true} 를 연결기가 생성 접근자({@code FieldRedirects})로 바꾸고, 접근자가 소유 검사 뒤 여기를 부른다.
+ * 값은 서버 엔티티의 바닐라 필드다(월드 밖 엔티티는 재생 상태 — 넣을 때 쓴 순서대로 재생).
+ */
+public final class NmsEntityFields {
+
+    private NmsEntityFields() {}
+
+    public static int hurtTime(net.minecraft.world.entity.LivingEntity self) {
+        return (Integer) self.furnaceField("LivingEntity#hurtTime", EntityField.HURT_TIME);
+    }
+
+    public static void hurtTime(net.minecraft.world.entity.LivingEntity self, int value) {
+        self.furnaceSetField("LivingEntity#hurtTime", EntityField.HURT_TIME, value);
+    }
+
+    public static int hurtDuration(net.minecraft.world.entity.LivingEntity self) {
+        return (Integer) self.furnaceField("LivingEntity#hurtDuration", EntityField.HURT_DURATION);
+    }
+
+    public static void hurtDuration(net.minecraft.world.entity.LivingEntity self, int value) {
+        self.furnaceSetField("LivingEntity#hurtDuration", EntityField.HURT_DURATION, value);
+    }
+
+    public static boolean hurtMarked(net.minecraft.world.entity.Entity self) {
+        return (Boolean) self.furnaceField("Entity#hurtMarked", EntityField.HURT_MARKED);
+    }
+
+    public static void hurtMarked(net.minecraft.world.entity.Entity self, boolean value) {
+        self.furnaceSetField("Entity#hurtMarked", EntityField.HURT_MARKED, value);
+    }
+
+    /** 명세 {@code 필드 => server} 줄의 읽기: 서버 엔티티 클래스의 같은 이름 원시형 필드(key {@code "단순클래스이름#필드"}). 상자 값. */
+    /** 바닐라 {@code Entity.random}: 서버 엔티티 난수를 그대로 돌리는 보기(엔티티마다 같은 객체). 호출마다 주인 스레드 검사. */
+    public static net.minecraft.util.RandomSource random(net.minecraft.world.entity.Entity self) { return self.furnaceRandomField(); }
+
+    /** 바닐라 {@code Mob.navigation}: 서버 몹 길찾기에 잇는 보기(손 getNavigation 과 같은 객체 — 탈것 조종 때는 다르다). */
+    public static net.minecraft.world.entity.ai.navigation.PathNavigation navigation(net.minecraft.world.entity.Mob self) { return self.furnaceNavigationField(); }
+
+    /** 바닐라 {@code Mob.moveControl}: 서버 몹 이동 제어에 묶인 보기(손 getMoveControl 과 같은 객체 — 탈것 조종 때는 다르다). */
+    public static net.minecraft.world.entity.ai.control.MoveControl moveControl(net.minecraft.world.entity.Mob self) {
+        return (net.minecraft.world.entity.ai.control.MoveControl) self.furnaceControlField(0);
+    }
+
+    /** 바닐라 {@code Mob.lookControl}: 서버 몹 시선 제어에 묶인 보기(손 getLookControl 과 같은 객체). */
+    public static net.minecraft.world.entity.ai.control.LookControl lookControl(net.minecraft.world.entity.Mob self) {
+        return (net.minecraft.world.entity.ai.control.LookControl) self.furnaceControlField(1);
+    }
+
+    /** 바닐라 {@code Mob.jumpControl}: 서버 몹 점프 제어에 묶인 보기(손 getJumpControl 과 같은 객체). */
+    public static net.minecraft.world.entity.ai.control.JumpControl jumpControl(net.minecraft.world.entity.Mob self) {
+        return (net.minecraft.world.entity.ai.control.JumpControl) self.furnaceControlField(2);
+    }
+
+    /** 바닐라 {@code Mob.bodyRotationControl}(private — 리플렉션으로만): 서버 몹 몸통 회전 제어에 묶인 보기. */
+    public static net.minecraft.world.entity.ai.control.BodyRotationControl bodyRotationControl(net.minecraft.world.entity.Mob self) {
+        return (net.minecraft.world.entity.ai.control.BodyRotationControl) self.furnaceControlField(3);
+    }
+
+    /** 바닐라 {@code LivingEntity.brain}: 몹은 서버 두뇌에 잇는 보기, 아니면 빈 두뇌(손 getBrain 과 같은 객체). */
+    public static net.minecraft.world.entity.ai.Brain<?> brain(net.minecraft.world.entity.LivingEntity self) { return self.furnaceBrainField(); }
+
+    /**
+     * Paper {@code Projectile.cachedOwner}: 주인 엔티티의 캐시. 서버 값이 곧 사실이라(주인 UUID 를 레벨에서 찾는다 — 바닐라 getOwner 의 갱신 식과 같다)
+     * 늘 지금 값을 돌려주고, 지워졌거나 못 찾으면 null. 월드 밖 발사체는 주인 UUID 를 읽을 수 없어 UnsupportedNmsCall.
+     */
+    public static net.minecraft.world.entity.Entity cachedOwner(net.minecraft.world.entity.projectile.Projectile self) {
+        java.util.UUID id = (java.util.UUID) self.furnaceNamedField("Projectile#cachedOwner", "Projectile#ownerUUID");
+        if (id == null) return null;
+        return self.level() instanceof net.minecraft.server.level.ServerLevel l ? l.getEntity(id) : null;
+    }
+
+    /**
+     * {@code cachedOwner} 쓰기: 캐시라 서버 값과 같거나 null(Paper getOwner 가 못 찾았을 때 비우는 대입)만 받는다 — 다른 엔티티를 넣는 것은
+     * 서버 주인을 바꾸는 일이라 UnsupportedNmsCall(주인은 setOwner 로).
+     */
+    public static void cachedOwner(net.minecraft.world.entity.projectile.Projectile self, net.minecraft.world.entity.Entity value) {
+        if (value == null || value == cachedOwner(self)) return;
+        throw new UnsupportedNmsCall("Projectile#cachedOwner", "assigning a different owner entity to the cache is not supported - use setOwner");
+    }
+
+    /**
+     * Paper {@code PrimedTnt.owner}: 켠 생물. 서버 값이 곧 사실이라(주인 UUID 를 레벨에서 찾는다) 늘 지금 값을 돌려주고, 지워졌거나 못 찾으면 null.
+     * 차이: Paper 는 지워진 주인 객체도 그대로 쥐고 있지만 여기서는 null(의도한 차이 — 지워진 엔티티를 되살리지 않는다).
+     */
+    public static net.minecraft.world.entity.LivingEntity owner(net.minecraft.world.entity.item.PrimedTnt self) {
+        java.util.UUID id = (java.util.UUID) self.furnaceNamedField("PrimedTnt#owner", "PrimedTnt#ownerUuid");
+        if (id == null) return null;
+        return self.level() instanceof net.minecraft.server.level.ServerLevel l && l.getEntity(id) instanceof net.minecraft.world.entity.LivingEntity le ? le : null;
+    }
+
+    /** {@code PrimedTnt.owner} 쓰기: 서버 값과 같거나 null 만 받는다 — 다른 생물을 넣는 것은 서버 주인을 바꾸는 일이라 UnsupportedNmsCall. */
+    public static void owner(net.minecraft.world.entity.item.PrimedTnt self, net.minecraft.world.entity.LivingEntity value) {
+        if (value == null || value == owner(self)) return;
+        throw new UnsupportedNmsCall("PrimedTnt#owner", "assigning a different owner to a primed TNT is not supported");
+    }
+
+    /** Paper {@code Warden.angerManagement}: 서버 워든 분노 관리에 묶인 보기(워든마다 같은 객체). */
+    public static net.minecraft.world.entity.monster.warden.AngerManagement angerManagement(net.minecraft.world.entity.monster.warden.Warden self) { return self.furnaceAngerField(); }
+
+    /** {@code angerManagement} 쓰기: 같은 객체나 null 아닌 보기 자신만 받는다 — 다른 관리 객체를 넣으면 서버 분노 표를 바꾸는 일이라 UnsupportedNmsCall. */
+    public static void angerManagement(net.minecraft.world.entity.monster.warden.Warden self, net.minecraft.world.entity.monster.warden.AngerManagement value) {
+        if (value == self.furnaceAngerField()) return;
+        throw new UnsupportedNmsCall("Warden#angerManagement", "the anger table follows the server warden and cannot be replaced");
+    }
+
+    /** Paper {@code AbstractVillager.tradingPlayer}: 거래 중인 플레이어(서버 거래 창이 정한다 — 같은 월드에서 UUID 로 찾는다, 없거나 나갔으면 null). */
+    public static net.minecraft.world.entity.player.Player tradingPlayer(net.minecraft.world.entity.npc.AbstractVillager self) {
+        java.util.UUID id = (java.util.UUID) self.furnaceField("AbstractVillager#tradingPlayer", EntityField.TRADING_PLAYER);
+        return id != null && self.level() instanceof net.minecraft.server.level.ServerLevel l ? l.getPlayerByUUID(id) : null;
+    }
+
+    /** {@code tradingPlayer} 쓰기: 거래 창이 정하는 값이라 지금 값과 같은 것만 받는다(다른 값은 UnsupportedNmsCall — 거래는 플레이어가 창을 열어야 시작한다). */
+    public static void tradingPlayer(net.minecraft.world.entity.npc.AbstractVillager self, net.minecraft.world.entity.player.Player value) {
+        if (value == tradingPlayer(self)) return;
+        throw new UnsupportedNmsCall("AbstractVillager#tradingPlayer", "the trading player follows the open trade window and cannot be assigned");
+    }
+
+    /** Paper {@code Raider.raid}: 속한 습격(서버 습격자의 현재 습격 — 레벨의 습격 보기에서 같은 객체, 없으면 null). */
+    public static net.minecraft.world.entity.raid.Raid raid(net.minecraft.world.entity.raid.Raider self) {
+        var info = self.furnaceRaidEdit("Raider#raid");
+        return info != null && self.level() instanceof net.minecraft.server.level.ServerLevel l ? l.furnaceRaids().furnaceViewOf(info) : null;
+    }
+
+    /** {@code raid} 쓰기: 속한 습격은 서버 습격이 정하는 값이라 지금 값과 같은 것만 받는다(다른 값은 UnsupportedNmsCall — {@code Raid.joinRaid} 가 한다). */
+    public static void raid(net.minecraft.world.entity.raid.Raider self, net.minecraft.world.entity.raid.Raid value) {
+        if (value == raid(self)) return;
+        throw new UnsupportedNmsCall("Raider#raid", "the raid follows the server raid membership and cannot be assigned");
+    }
+
+    /**
+     * Paper {@code Animal.breedItem}: 사랑 모드로 만든 먹이(없으면 null). 서버는 값(불변 스택)을 들고 있어 읽을 때마다 새 스택 객체를 돌려준다 —
+     * 차이: Paper 는 같은 객체를 쥐고 있어 고치면 그대로 보이지만 여기서는 쓰기({@code breedItem = 스택})로만 바꾼다.
+     */
+    public static net.minecraft.world.item.ItemStack breedItem(net.minecraft.world.entity.animal.Animal self) {
+        var v = (org.domi.furnace.api.item.ItemStack) self.furnaceField("Animal#breedItem", EntityField.BREED_ITEM);
+        return v == null ? null : net.minecraft.world.item.ItemStack.fromFurnace(v, v.amount());
+    }
+
+    /** {@code breedItem} 쓰기: 스택을 서버 값으로 기억한다(null 은 빈 스택으로 보내 서버가 지운다). */
+    public static void breedItem(net.minecraft.world.entity.animal.Animal self, net.minecraft.world.item.ItemStack value) {
+        self.furnaceSetField("Animal#breedItem", EntityField.BREED_ITEM, value == null ? org.domi.furnace.api.item.ItemStack.EMPTY : value.furnaceValue());
+    }
+
+    /** Paper {@code AbstractVillager.inventory}: 주민의 가방(8칸) — 서버 몹의 칸에 묶인 보기(몹마다 같은 객체). */
+    public static net.minecraft.world.SimpleContainer inventory(net.minecraft.world.entity.npc.AbstractVillager self) { return self.furnaceInventoryField(() -> 8); }
+
+    /** Paper {@code AbstractHorse.inventory}: 말의 칸(0 안장, 1 몸통 갑옷, 2.. 상자) — 서버 몹의 칸에 묶인 보기. 월드 밖이면 안장·갑옷 2칸짜리 제 칸(상자 칸은 서버가 만든 뒤에야 안다). */
+    public static net.minecraft.world.SimpleContainer inventory(net.minecraft.world.entity.animal.horse.AbstractHorse self) { return self.furnaceInventoryField(() -> 2); }
+
+    /** {@code inventory} 쓰기: 같은 보기만 받는다. */
+    public static void inventory(net.minecraft.world.entity.animal.horse.AbstractHorse self, net.minecraft.world.SimpleContainer value) {
+        if (value == inventory(self)) return;
+        throw new UnsupportedNmsCall("AbstractHorse#inventory", "the inventory follows the server horse and cannot be replaced");
+    }
+
+    /** Paper {@code AbstractArrow.pickupItemStack}: 줍는 아이템(서버가 저장한 값 그대로 — 읽을 때마다 새 스택 객체). */
+    public static net.minecraft.world.item.ItemStack pickupItemStack(net.minecraft.world.entity.projectile.AbstractArrow self) {
+        var v = (org.domi.furnace.api.item.ItemStack) self.furnaceField("AbstractArrow#pickupItemStack", EntityField.PICKUP_ITEM);
+        return net.minecraft.world.item.ItemStack.fromFurnace(v, v.amount());
+    }
+
+    /** {@code pickupItemStack} 쓰기: 서버 화살의 줍는 아이템으로 기억한다(null 은 NullPointerException — 바닐라 필드는 널 아님). */
+    public static void pickupItemStack(net.minecraft.world.entity.projectile.AbstractArrow self, net.minecraft.world.item.ItemStack value) {
+        self.furnaceSetField("AbstractArrow#pickupItemStack", EntityField.PICKUP_ITEM, java.util.Objects.requireNonNull(value, "pickupItemStack").furnaceValue());
+    }
+
+    /** Paper {@code Player.containerMenu}: 지금 열린 창 — 읽을 때마다 서버 창에 맞춘 보기(플러그인이 넣은 창은 서버 창이 바뀔 때까지 그대로). */
+    public static net.minecraft.world.inventory.AbstractContainerMenu containerMenu(net.minecraft.world.entity.player.Player self) {
+        if (self instanceof net.minecraft.server.level.ServerPlayer sp) sp.furnaceRefreshMenus();
+        return self.furnaceContainerMenuRaw();
+    }
+
+    /** {@code containerMenu} 쓰기: 보기 칸에만 넣는다 — 서버는 모른다(플러그인이 직접 만든 창은 서버 창이 아니다). */
+    public static void containerMenu(net.minecraft.world.entity.player.Player self, net.minecraft.world.inventory.AbstractContainerMenu value) {
+        self.furnaceSetContainerMenuRaw(value);
+    }
+
+    /** Paper {@code Player.inventoryMenu}(final): 인벤토리 창 — 읽을 때마다 서버 창에 맞춘 보기. */
+    public static net.minecraft.world.inventory.InventoryMenu inventoryMenu(net.minecraft.world.entity.player.Player self) {
+        if (self instanceof net.minecraft.server.level.ServerPlayer sp) sp.furnaceRefreshMenus();
+        return self.furnaceInventoryMenuRaw();
+    }
+
+    /** Paper {@code Entity.valid}: 월드에 들어가 지워지지 않았는가(핸들의 isValid). 월드 밖 엔티티는 거짓. */
+    public static boolean valid(net.minecraft.world.entity.Entity self) { return self.furnaceInWorld(); }
+
+    /** {@code valid} 쓰기: 서버가 정하는 값이라 같은 값만 받는다(다른 값은 UnsupportedNmsCall). */
+    public static void valid(net.minecraft.world.entity.Entity self, boolean value) {
+        if (value != self.furnaceInWorld()) throw new UnsupportedNmsCall("Entity#valid", "valid follows the entity being in a world and cannot be assigned");
+    }
+
+    /** Paper {@code Entity.inWorld}: 월드에 들어가 있는가(서버에서는 {@code valid} 와 같은 때 참). */
+    public static boolean inWorld(net.minecraft.world.entity.Entity self) { return self.furnaceInWorld(); }
+
+    public static void inWorld(net.minecraft.world.entity.Entity self, boolean value) {
+        if (value != self.furnaceInWorld()) throw new UnsupportedNmsCall("Entity#inWorld", "inWorld follows the entity being in a world and cannot be assigned");
+    }
+
+    /**
+     * 바닐라 {@code Entity.dimensions}: 지금 몸 크기. 종류 기본 크기와 같으면 그 객체(붙는 점 포함), 아기처럼 비율만 다르면 바닐라 getDimensions 처럼
+     * 종류 크기의 scale, 그 밖(자세별 크기)은 바닐라 POSES 표처럼 눈높이만 붙인 새 크기(붙는 점은 기본값).
+     * 차이: 바닐라는 refreshDimensions 가 정한 같은 객체를 쥐지만 여기서는 읽을 때마다 서버 값으로 맞춰 만든다.
+     */
+    public static net.minecraft.world.entity.EntityDimensions dimensions(net.minecraft.world.entity.Entity self) {
+        float[] d = self.furnaceDimsField();
+        net.minecraft.world.entity.EntityDimensions base = NmsEntityTypeFields.dimensions(self.getType());
+        if (d[0] == base.width() && d[1] == base.height() && d[2] == base.eyeHeight()) return base;
+        if (base.width() > 0.0F && base.height() > 0.0F) {
+            net.minecraft.world.entity.EntityDimensions s = base.scale(d[0] / base.width(), d[1] / base.height());
+            if (s.width() == d[0] && s.height() == d[1] && s.eyeHeight() == d[2]) return s;
+        }
+        net.minecraft.world.entity.EntityDimensions n = base.fixed()
+                ? net.minecraft.world.entity.EntityDimensions.fixed(d[0], d[1])
+                : net.minecraft.world.entity.EntityDimensions.scalable(d[0], d[1]);
+        return n.withEyeHeight(d[2]);
+    }
+
+    /** {@code dimensions} 쓰기: 몸 크기는 서버가 정하는 값이라 지금 값과 같은 크기만 받는다(다른 값은 UnsupportedNmsCall — 크기는 자세·크기 칸으로). */
+    public static void dimensions(net.minecraft.world.entity.Entity self, net.minecraft.world.entity.EntityDimensions value) {
+        float[] d = self.furnaceDimsField();
+        if (value != null && value.width() == d[0] && value.height() == d[1] && value.eyeHeight() == d[2]) return;
+        throw new UnsupportedNmsCall("Entity#dimensions", "the body size follows the server entity and cannot be assigned - change pose or size instead");
+    }
+
+    /** 바닐라 {@code Entity.mainSupportingBlockPos}: 발이 얹힌 블록 칸(없으면 비어 있음). 서버 이동 계산의 값이다. */
+    public static java.util.Optional<net.minecraft.core.BlockPos> mainSupportingBlockPos(net.minecraft.world.entity.Entity self) {
+        int[] p = (int[]) self.furnaceField("Entity#mainSupportingBlockPos", EntityField.SUPPORTING_BLOCK);
+        return p == null ? java.util.Optional.empty() : java.util.Optional.of(new net.minecraft.core.BlockPos(p[0], p[1], p[2]));
+    }
+
+    /** {@code mainSupportingBlockPos} 쓰기: 서버 이동 계산이 정하는 값이라 같은 값만 받는다(다른 값은 UnsupportedNmsCall). */
+    public static void mainSupportingBlockPos(net.minecraft.world.entity.Entity self, java.util.Optional<net.minecraft.core.BlockPos> value) {
+        if (value != null && value.equals(mainSupportingBlockPos(self))) return;
+        throw new UnsupportedNmsCall("Entity#mainSupportingBlockPos", "the supporting block follows the server movement and cannot be assigned");
+    }
+
+    /**
+     * 바닐라 {@code Entity.fluidHeight}: 걸친 유체(물·용암)의 높이 표. 서버 값을 읽는 때마다 새로 만든 <b>수정 불가</b> 표 —
+     * 값을 넣거나 비우는 것은 서버 유체 계산이 하는 일이라 UnsupportedOperationException(바닐라 refresh 는 호출 안 된다).
+     */
+    public static it.unimi.dsi.fastutil.objects.Object2DoubleMap fluidHeight(net.minecraft.world.entity.Entity self) {
+        double[] h = (double[]) self.furnaceField("Entity#fluidHeight", EntityField.FLUID_HEIGHT);
+        var m = new it.unimi.dsi.fastutil.objects.Object2DoubleArrayMap<net.minecraft.tags.TagKey<net.minecraft.world.level.material.Fluid>>(2);
+        m.put(net.minecraft.tags.FluidTags.WATER, h[0]);
+        m.put(net.minecraft.tags.FluidTags.LAVA, h[1]);
+        return it.unimi.dsi.fastutil.objects.Object2DoubleMaps.unmodifiable(m);
+    }
+
+    /** {@code fluidHeight} 쓰기: 서버가 정하는 값이라 같은 표만 받는다(다른 값은 UnsupportedNmsCall). */
+    public static void fluidHeight(net.minecraft.world.entity.Entity self, it.unimi.dsi.fastutil.objects.Object2DoubleMap value) {
+        if (value != null && value.equals(fluidHeight(self))) return;
+        throw new UnsupportedNmsCall("Entity#fluidHeight", "the fluid heights follow the server fluid calculation and cannot be assigned");
+    }
+
+    /** Paper {@code Entity.collisionLoadChunks}: 충돌 때 청크를 불러오는가 — Furnace 는 불러오지 않으므로 늘 거짓. */
+    public static boolean collisionLoadChunks(net.minecraft.world.entity.Entity self) { return false; }
+
+    /** {@code collisionLoadChunks} 쓰기: 거짓만 받는다(참은 청크 불러오기 충돌이 없어 UnsupportedNmsCall). */
+    public static void collisionLoadChunks(net.minecraft.world.entity.Entity self, boolean value) {
+        if (value) throw new UnsupportedNmsCall("Entity#collisionLoadChunks", "loading chunks on collision is not supported");
+    }
+
+    /** 바닐라 {@code BlockAttachedEntity.pos}: 걸이 엔티티(액자·그림)가 걸린 블록 칸. 서버 값(월드 밖은 불러온 태그를 재생한 값). */
+    public static net.minecraft.core.BlockPos attachedPos(net.minecraft.world.entity.decoration.BlockAttachedEntity self) {
+        int[] p = (int[]) self.furnaceField("BlockAttachedEntity#pos", EntityField.ATTACHED_POS);
+        return new net.minecraft.core.BlockPos(p[0], p[1], p[2]);
+    }
+
+    /** {@code pos} 쓰기: 걸린 칸은 서버가 정하는 값이라 같은 칸만 받는다(다른 값은 UnsupportedNmsCall). */
+    public static void attachedPos(net.minecraft.world.entity.decoration.BlockAttachedEntity self, net.minecraft.core.BlockPos value) {
+        if (value != null && value.equals(attachedPos(self))) return;
+        throw new UnsupportedNmsCall("BlockAttachedEntity#pos", "the attached block follows the server entity and cannot be assigned");
+    }
+
+    /** 바닐라 {@code LivingEntity.swingingArm}: 마지막으로 휘두른 손(서버 값). */
+    public static net.minecraft.world.InteractionHand swingingArm(net.minecraft.world.entity.LivingEntity self) {
+        int h = (Integer) self.furnaceField("LivingEntity#swingingArm", EntityField.SWINGING_ARM);
+        return h == 0 ? net.minecraft.world.InteractionHand.MAIN_HAND : net.minecraft.world.InteractionHand.OFF_HAND;
+    }
+
+    /** {@code swingingArm} 쓰기: 휘두른 손은 swing 이 정하는 값이라 같은 손만 받는다(다른 값은 UnsupportedNmsCall). */
+    public static void swingingArm(net.minecraft.world.entity.LivingEntity self, net.minecraft.world.InteractionHand value) {
+        if (value == swingingArm(self)) return;
+        throw new UnsupportedNmsCall("LivingEntity#swingingArm", "the swinging arm follows the swing and cannot be assigned - use swing(hand)");
+    }
+
+    /** Paper {@code LivingEntity.drops}: 죽음 전리품을 가로채 모으는 목록. 엔티티마다 같은 목록 객체(서버와 무관한 Paper 쪽 상태). */
+    public static java.util.ArrayList drops(net.minecraft.world.entity.LivingEntity self) { return self.furnaceDropsField(); }
+
+    /** {@code drops} 쓰기: 목록 통째 바꾸기. */
+    public static void drops(net.minecraft.world.entity.LivingEntity self, java.util.ArrayList value) { self.furnaceSetDropsField(value); }
+
+    /** 바닐라 {@code Entity.type}: 엔티티 종류(만들 때 정해져 안 바뀐다 — 손 getType 과 같은 값). */
+    public static net.minecraft.world.entity.EntityType<?> type(net.minecraft.world.entity.Entity self) { return self.getType(); }
+
+    /** 바닐라 {@code Entity.vehicle}: 탄 탈것(없으면 null). */
+    public static net.minecraft.world.entity.Entity vehicle(net.minecraft.world.entity.Entity self) { return self.getVehicle(); }
+
+    /** 바닐라 {@code Entity.passengers}: 지금 바로 탄 승객의 변경 불가 목록(읽을 때마다 새 사본). */
+    public static com.google.common.collect.ImmutableList passengers(net.minecraft.world.entity.Entity self) { return self.furnacePassengersField(); }
+
+    /** 바닐라 {@code Player.abilities}: 서버 값을 비춘 능력 보기(손 getAbilities 와 같은 객체). 접속한 플레이어(서버 플레이어)만. */
+    public static net.minecraft.world.entity.player.Abilities abilities(net.minecraft.world.entity.player.Player self) {
+        if (self instanceof net.minecraft.server.level.ServerPlayer sp) return sp.getAbilities();
+        throw new UnsupportedNmsCall("Player.abilities", "only server players have abilities here");
+    }
+
+    public static Object named(net.minecraft.world.entity.Entity self, String key) {
+        return self.furnaceNamedField(key, key);
+    }
+
+    /** 명세 {@code 열거형 필드 => server} 줄의 읽기: 서버 상수 이름 → 같은 이름의 바닐라 상수(null 이면 null). */
+    public static <E extends Enum<E>> E namedEnum(net.minecraft.world.entity.Entity self, String key, Class<E> type) {
+        Object v = self.furnaceNamedField(key, key);
+        return v == null ? null : Enum.valueOf(type, (String) v);
+    }
+
+    /** 명세 {@code 열거형 필드 => server ... write} 줄의 쓰기: 바닐라 상수 → 이름. */
+    public static void setNamedEnum(net.minecraft.world.entity.Entity self, String key, Enum<?> value) {
+        self.furnaceSetNamedField(key, key, value == null ? null : value.name());
+    }
+
+    /** 명세 {@code 필드 => server ... write} 줄의 쓰기. */
+    public static void setNamed(net.minecraft.world.entity.Entity self, String key, Object value) {
+        self.furnaceSetNamedField(key, key, value);
+    }
+}

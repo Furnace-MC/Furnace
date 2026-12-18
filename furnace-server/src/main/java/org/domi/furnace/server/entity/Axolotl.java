@@ -20,8 +20,9 @@ import org.domi.furnace.server.entity.ai.navigation.PathType;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.axolotl.Axolotl")
 public class Axolotl extends Animal implements Bucketable {
-    public static final int DATA_VARIANT = 17, DATA_PLAYING_DEAD = 18, FROM_BUCKET = 19;
+    public static final int DATA_VARIANT = EntityDataIds.Axolotl_DATA_VARIANT, DATA_PLAYING_DEAD = EntityDataIds.Axolotl_DATA_PLAYING_DEAD, FROM_BUCKET = EntityDataIds.Axolotl_FROM_BUCKET;
     public static final int PLAYDEAD_TICKS = 200;
     public static final int TOTAL_AIR_SUPPLY = 6000;
     public static final int REHYDRATE_AIR_SUPPLY = 1800;
@@ -137,6 +138,9 @@ public class Axolotl extends Animal implements Bucketable {
             setAirSupply(getMaxAirSupply());
         }
     }
+
+    /** Axolotl.rehydrate: 공기 +1800(최대 6000) — 물 물약이 닿을 때. */
+    public void rehydrate() { setAirSupply(Math.min(getAirSupply() + REHYDRATE_AIR_SUPPLY, TOTAL_AIR_SUPPLY)); }
 
     @Override
     protected int increaseAirSupply(int air) { return Math.min(air + REHYDRATE_AIR_SUPPLY, getMaxAirSupply()); }
@@ -280,9 +284,9 @@ public class Axolotl extends Animal implements Bucketable {
         if (existing == null || existing.duration() <= 2399) {
             int old = existing != null ? existing.duration() : 0;
             int d = Math.min(2400, 100 + old);
-            vitals.addEffect(new MobEffectInstance(MobEffect.REGENERATION, d, 0), KillCredit.lootOf(axolotl));   // source = 아홀로틀(kill_axolotl_target)
+            vitals.addEffect(new MobEffectInstance(MobEffect.REGENERATION, d, 0), KillCredit.lootOf(axolotl), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.AXOLOTL);   // source = 아홀로틀(kill_axolotl_target)
         }
-        vitals.removeEffect(MobEffect.MINING_FATIGUE);
+        vitals.removeEffect(MobEffect.MINING_FATIGUE, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.AXOLOTL);
     }
 
     @Override public String getAmbientSound() { return isInWater() ? "entity.axolotl.idle_water" : "entity.axolotl.idle_air"; }

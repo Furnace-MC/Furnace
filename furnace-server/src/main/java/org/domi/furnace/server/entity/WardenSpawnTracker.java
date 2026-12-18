@@ -9,6 +9,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.warden.WardenSpawnTracker")
 public final class WardenSpawnTracker {
     public static final int MAX_WARNING_LEVEL = 4;
     private static final double PLAYER_SEARCH_RADIUS = 16.0;
@@ -80,7 +81,8 @@ public final class WardenSpawnTracker {
         return out;
     }
 
-    private void increaseWarningLevel() {
+    /** 바닐라 increaseWarningLevel(Paper increaseWardenWarningLevel 이 부른다). */
+    public void increaseWarningLevel() {
         if (!onCooldown()) {
             ticksSinceLastWarning = 0;
             cooldownTicks = WARNING_LEVEL_INCREASE_COOLDOWN;
@@ -93,6 +95,14 @@ public final class WardenSpawnTracker {
     public void setWarningLevel(int v) { warningLevel = Math.clamp(v, 0, MAX_WARNING_LEVEL); }
 
     public int getWarningLevel() { return warningLevel; }
+
+    public int cooldownTicks() { return cooldownTicks; }
+
+    public void cooldownTicks(int v) { cooldownTicks = v; }
+
+    public int ticksSinceLastWarning() { return ticksSinceLastWarning; }
+
+    public void ticksSinceLastWarning(int v) { ticksSinceLastWarning = v; }
 
     private void copyData(WardenSpawnTracker o) {
         warningLevel = o.warningLevel;

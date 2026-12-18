@@ -5,8 +5,9 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.item.ItemContext;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.Arrow")
 public class Arrow extends AbstractArrow {
-    public static final int DATA_EFFECT_COLOR = 10;
+    public static final int DATA_EFFECT_COLOR = EntityDataIds.Arrow_ID_EFFECT_COLOR;
 
     public Arrow(ChunkLevel level, int id) { super(EntityType.ARROW, level, id); }
 
@@ -25,6 +26,35 @@ public class Arrow extends AbstractArrow {
     /** 물약(potion) 효과(맞히면 지속 시간 1/8)와 사용자 지정(custom) 효과(그대로). */
     private final java.util.List<org.domi.furnace.server.effect.MobEffectInstance> effects = new java.util.ArrayList<>(), custom = new java.util.ArrayList<>();
 
+    private String potion;
+    private Integer customColor;
+
+    public String potion() { return potion; }
+
+    public Integer customColor() { return customColor; }
+
+    public java.util.List<org.domi.furnace.server.effect.MobEffectInstance> customEffects() { return new java.util.ArrayList<>(custom); }
+
+    public int color() { return (Integer) entityData.get(DATA_EFFECT_COLOR); }
+
+    /** 바닐라 setPotionContents: 기본 물약 + 사용자 지정 효과 + 사용자 지정 색. 비면 색 -1, 아니면 PotionContents.getColor. */
+    public void setPotionContents(String potionId, java.util.List<org.domi.furnace.server.effect.MobEffectInstance> customList, Integer color) {
+        potion = potionId;
+        effects.clear();
+        if (potionId != null) for (var e : org.domi.furnace.server.effect.Potions.effectsOf(potionId)) effects.add(e.deepCopy());
+        custom.clear();
+        custom.addAll(customList);
+        customColor = color;
+        if (potion == null && custom.isEmpty() && color == null) {
+            entityData.set(DATA_EFFECT_COLOR, -1);
+            return;
+        }
+        if (color != null) { entityData.set(DATA_EFFECT_COLOR, color); return; }
+        java.util.List<org.domi.furnace.server.effect.MobEffectInstance> all = new java.util.ArrayList<>(effects);
+        all.addAll(custom);
+        entityData.set(DATA_EFFECT_COLOR, all.isEmpty() ? -13083194 : Creeper.effectsColor(all));
+    }
+
     /** Arrow.addEffect: 사용자 지정 효과를 더한다(색도 갱신: 첫 효과 색). */
     public void addEffect(org.domi.furnace.server.effect.MobEffectInstance e) {
         custom.add(e);
@@ -34,8 +64,12 @@ public class Arrow extends AbstractArrow {
     /** Arrow(level, owner, pickupItem, weapon): 줍는 아이템의 potion_contents(물부리 화살)를 싣고 색을 맞춘다. */
     public void setPotionFromItem(ItemStack pickup) {
         if (!(org.domi.furnace.server.item.ItemTools.component(pickup, "minecraft:potion_contents") instanceof java.util.Map<?, ?> pc)) return;
-        if (pc.get("potion") instanceof String id) for (var e : org.domi.furnace.server.effect.Potions.effectsOf(id)) effects.add(e.deepCopy());
+        if (pc.get("potion") instanceof String id) {
+            potion = id;
+            for (var e : org.domi.furnace.server.effect.Potions.effectsOf(id)) effects.add(e.deepCopy());
+        }
         if (pc.get("custom_effects") instanceof java.util.List<?> ce) for (Object o : ce) if (o instanceof java.util.Map<?, ?> m) custom.add(Consuming.fromMap(m));
+        if (pc.get("custom_color") instanceof Number cn) customColor = cn.intValue();
         int color = pc.get("custom_color") instanceof Number n ? n.intValue() : Consuming.potionColor(pickup);
         entityData.set(DATA_EFFECT_COLOR, color);
     }
@@ -46,6 +80,8 @@ public class Arrow extends AbstractArrow {
         super.setPickupItemStack(stack);
         effects.clear();
         custom.clear();
+        potion = null;
+        customColor = null;
         entityData.set(DATA_EFFECT_COLOR, -1);
         setPotionFromItem(getPickupItem());
     }
@@ -55,9 +91,9 @@ public class Arrow extends AbstractArrow {
         super.doPostHurtEffects(target);
         for (var e : effects) {
             int duration = e.isInfiniteDuration() ? e.duration() : Math.max(e.duration() / 8, 1);
-            target.addEffect(new org.domi.furnace.server.effect.MobEffectInstance(e.effect(), duration, e.amplifier(), e.ambient(), e.visible()));
+            target.addEffect(new org.domi.furnace.server.effect.MobEffectInstance(e.effect(), duration, e.amplifier(), e.ambient(), e.visible()), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ARROW);
         }
-        for (var e : custom) target.addEffect(e.deepCopy());
+        for (var e : custom) target.addEffect(e.deepCopy(), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ARROW);
     }
 
     @Override

@@ -2,6 +2,7 @@
 // 엔티티 스폰·조회, 블록·엔티티 칸 Inventory, 상인 거래, 왼쪽 클릭(LEFT_CLICK_BLOCK/AIR)·엔티티 우클릭 이벤트.
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -55,7 +56,7 @@ class PluginApiStage2Test {
 
     @BeforeAll
     static void install() {
-        ItemContext.install(new TagRegistries(RegistrySet.load("registries/1.21.1.txt")));
+        ItemContext.install(new TagRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     @BeforeEach
@@ -63,7 +64,7 @@ class PluginApiStage2Test {
         sched = new FurnaceSchedulerImpl(50_000_000L, 1);
         core = TestServers.core(tmp, sched);
         host = core.plugins();
-        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/1.21.1.txt"), org.domi.furnace.server.world.ItemRegistry.load("items/1.21.1.txt"));
+        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt"), org.domi.furnace.server.world.ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt"));
         plugin.setEnabled(true);
         core.world().submitAtChunk(C00, r -> r.chunkAtBlocking(C00)).get(30, TimeUnit.SECONDS);
     }
@@ -344,6 +345,33 @@ class PluginApiStage2Test {
         assertInstanceOf(IllegalStateException.class, gone.getCause(), "부서진 상자는 쓰지 못한다");
         assertEquals(Optional.empty(), await(w.inventoryAt(pos)), "용기가 아닌 블록");
         assertEquals(Optional.empty(), await(w.inventoryAt(new BlockPos(16 * 500, 0, 0))), "로드 안 된 청크");
+    }
+
+    @Test
+    void horseContainerSlotsFollowTheHorseInventoryMenu() throws Exception {
+        Object[] made = at(C00, r -> {
+            var level = r.level();
+            org.domi.furnace.server.entity.Horse horse = new org.domi.furnace.server.entity.Horse(level, level.nextEntityId());
+            horse.moveTo(14, -59, 14, 0, 0);
+            level.addFreshEntity(horse);
+            return new Object[] {EntityHandle.of(host, horse), horse};
+        });
+        var inv = await(((EntityHandle) made[0]).container()).orElseThrow();
+        assertEquals(2, inv.size(), "안장 + 몸통 갑옷");
+        var horse = (org.domi.furnace.server.entity.Horse) made[1];
+        var set = inv.set(0, new org.domi.furnace.api.item.ItemStack("minecraft:saddle", 1));
+        var setArmor = inv.set(1, new org.domi.furnace.api.item.ItemStack("minecraft:iron_horse_armor", 1));
+        tick(C00, 1);
+        await(set);
+        await(setArmor);
+        assertTrue(this.<Boolean>at(C00, r -> horse.isSaddled()), "칸을 쓰면 안장 상태가 맞춰진다");
+        var armor = inv.get(1);
+        var saddle = inv.get(0);
+        var outside = inv.get(2);
+        tick(C00, 1);
+        assertEquals("minecraft:iron_horse_armor", await(armor).type());
+        assertEquals("minecraft:saddle", await(saddle).type());
+        assertThrows(ExecutionException.class, () -> outside.get(30, TimeUnit.SECONDS));
     }
 
     @Test

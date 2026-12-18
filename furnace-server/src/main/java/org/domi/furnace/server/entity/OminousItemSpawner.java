@@ -6,13 +6,14 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.OminousItemSpawner")
 public class OminousItemSpawner extends Entity {
 
     /** getPistonPushReaction = IGNORE. */
     @Override
     public boolean ignoresPistonPush() { return true; }
 
-    public static final int DATA_ITEM = 8;
+    public static final int DATA_ITEM = EntityDataIds.OminousItemSpawner_DATA_ITEM;
     private long spawnItemAfterTicks;
 
     public OminousItemSpawner(ChunkLevel level, int id) {
@@ -35,7 +36,13 @@ public class OminousItemSpawner extends Entity {
 
     public ItemStack getItem() { return (ItemStack) entityData.get(DATA_ITEM); }
 
-    private void setItem(ItemStack s) { entityData.set(DATA_ITEM, s); }
+    /** Paper 가 공개로 연 setItem(바닐라는 private). */
+    public void setItem(ItemStack s) { entityData.set(DATA_ITEM, s); }
+
+    public long spawnItemAfterTicks() { return spawnItemAfterTicks; }
+
+    /** Paper 가 연 필드 spawnItemAfterTicks 쓰기. */
+    public void setSpawnItemAfterTicks(long v) { spawnItemAfterTicks = v; }
 
     @Override
     public void tick() {

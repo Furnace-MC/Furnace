@@ -15,6 +15,7 @@ import org.domi.furnace.server.net.io.nbt.NbtIo;
 import org.domi.furnace.server.net.io.nbt.NbtList;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.decoration.ArmorStand")
 public class ArmorStand extends LivingEntity {
 
     private static final String[] FALL_SOUNDS = {"minecraft:entity.armor_stand.fall", "minecraft:entity.armor_stand.fall"};
@@ -43,8 +44,8 @@ public class ArmorStand extends LivingEntity {
     @Override
     public void thunderHit(org.domi.furnace.server.block.ChunkLevel level, LightningBolt bolt) {}
 
-    public static final int DATA_CLIENT_FLAGS = 15, DATA_HEAD_POSE = 16, DATA_BODY_POSE = 17, DATA_LEFT_ARM_POSE = 18, DATA_RIGHT_ARM_POSE = 19,
-            DATA_LEFT_LEG_POSE = 20, DATA_RIGHT_LEG_POSE = 21;
+    public static final int DATA_CLIENT_FLAGS = EntityDataIds.ArmorStand_DATA_CLIENT_FLAGS, DATA_HEAD_POSE = EntityDataIds.ArmorStand_DATA_HEAD_POSE, DATA_BODY_POSE = EntityDataIds.ArmorStand_DATA_BODY_POSE, DATA_LEFT_ARM_POSE = EntityDataIds.ArmorStand_DATA_LEFT_ARM_POSE, DATA_RIGHT_ARM_POSE = EntityDataIds.ArmorStand_DATA_RIGHT_ARM_POSE,
+            DATA_LEFT_LEG_POSE = EntityDataIds.ArmorStand_DATA_LEFT_LEG_POSE, DATA_RIGHT_LEG_POSE = EntityDataIds.ArmorStand_DATA_RIGHT_LEG_POSE;
     public static final int FLAG_SMALL = 1, FLAG_SHOW_ARMS = 4, FLAG_NO_BASE_PLATE = 8, FLAG_MARKER = 16;
     private static final String[] POSE_NAMES = {"Head", "Body", "LeftArm", "RightArm", "LeftLeg", "RightLeg"};
     private static final int[] POSE_IDS = {DATA_HEAD_POSE, DATA_BODY_POSE, DATA_LEFT_ARM_POSE, DATA_RIGHT_ARM_POSE, DATA_LEFT_LEG_POSE, DATA_RIGHT_LEG_POSE};
@@ -53,7 +54,7 @@ public class ArmorStand extends LivingEntity {
     private final ItemStack[] handItems = {ItemStack.EMPTY, ItemStack.EMPTY};
     private final ItemStack[] armorItems = {ItemStack.EMPTY, ItemStack.EMPTY, ItemStack.EMPTY, ItemStack.EMPTY};
     private int disabledSlots;
-    private long lastHit = Long.MIN_VALUE / 2;
+    public long lastHit = Long.MIN_VALUE / 2;
 
     public ArmorStand(ChunkLevel level, int id) { super(EntityType.ARMOR_STAND, level, id); }
 
@@ -90,6 +91,7 @@ public class ArmorStand extends LivingEntity {
             case HUMANOID_ARMOR -> { old = armorItems[slot.index()]; armorItems[slot.index()] = stack; }
             default -> { return; }
         }
+        noTickEquipmentDirty = true;   // Paper setItemSlot
         onEquipItem(slot, old, stack);
     }
 
@@ -116,7 +118,7 @@ public class ArmorStand extends LivingEntity {
 
     public boolean isSmall() { return flag(FLAG_SMALL); }
 
-    public void setSmall(boolean v) { setFlag(FLAG_SMALL, v); refreshDims(); }
+    public void setSmall(boolean v) { setFlag(FLAG_SMALL, v); }
 
     public boolean showArms() { return flag(FLAG_SHOW_ARMS); }
 
@@ -135,7 +137,13 @@ public class ArmorStand extends LivingEntity {
     public void setMarker(boolean v) {
         setFlag(FLAG_MARKER, v);
         noPhysics = isMarker() || isNoGravity();
-        refreshDims();
+    }
+
+    /** ArmorStand.onSyncedDataUpdated: 깃발 칸이 바뀌면 refreshDimensions(blocksBuilding 은 서버에 아직 없음). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_CLIENT_FLAGS) refreshDims();
+        super.onSyncedDataUpdated(index);
     }
 
     private void refreshDims() {
@@ -148,12 +156,50 @@ public class ArmorStand extends LivingEntity {
 
     public void setPose(int index, float[] rot) { entityData.set(POSE_IDS[index], rot); }
 
+    /** 바닐라 Rotations 생성자: 무한·NaN 은 0, 나머지는 % 360. */
+    public static float[] rotations(float x, float y, float z) {
+        return new float[] {norm(x), norm(y), norm(z)};
+    }
+
+    private static float norm(float v) { return !Float.isInfinite(v) && !Float.isNaN(v) ? v % 360.0F : 0.0F; }
+
+    public int disabledSlots() { return disabledSlots; }
+
+    public void setDisabledSlots(int bits) { disabledSlots = bits; }
+
+    // Paper ArmorStand.canMove·canTick(설정 entities.armor-stands.tick 기본 참 — 서버에 그 설정이 없어 참)·canTickSetByAPI·noTickEquipmentDirty
+    public boolean canMove = true;
+    public boolean canTick = true, canTickSetByApi, noTickEquipmentDirty;
+
+    public boolean canTick() { return canTick; }
+
+    public void setCanTickByApi(boolean v) {
+        canTick = v;
+        canTickSetByApi = true;
+    }
+
+    /** Paper ArmorStand.move: canMove 가 거짓이면 움직이지 않는다. */
+    @Override
+    public void move(int mover, double dx, double dy, double dz) {
+        if (canMove) super.move(mover, dx, dy, dz);
+    }
+
     @Override public boolean isPickable() { return !isMarker(); }
+
+    /** ArmorStand.canBeSeenByAnyone: 투명하지 않고 마커가 아니다(살아 있는지는 보지 않는다). */
+    @Override public boolean canBeSeenByAnyone() { return !isInvisible() && !isMarker(); }
 
     // ------------------------------------------------------------------ 틱
 
     @Override
     public void tick() {
+        if (!canTick) {   // Paper: 틱을 건너뛰고 바뀐 장비만 알린다(자세는 동기 데이터라 따로 할 일 없음)
+            if (noTickEquipmentDirty) {
+                noTickEquipmentDirty = false;
+                detectEquipmentUpdates();
+            }
+            return;
+        }
         super.tick();
         yBodyRotO = yBodyRot = yRot();
         yHeadRotO = yHeadRot = yRot();
@@ -330,7 +376,7 @@ public class ArmorStand extends LivingEntity {
 
     @Override
     public void kill() {
-        remove(RemovalReason.KILLED);
+        remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DIE);
     }
 
@@ -360,6 +406,7 @@ public class ArmorStand extends LivingEntity {
             }
         }
         tag.putCompound("Pose", pose);
+        if (canTickSetByApi) tag.putBoolean("Paper.CanTickOverride", canTick);
     }
 
     @Override
@@ -375,6 +422,10 @@ public class ArmorStand extends LivingEntity {
         setSmall(tag.getBoolean("Small"));
         setShowArms(tag.getBoolean("ShowArms"));
         disabledSlots = tag.getIntOr0("DisabledSlots");
+        if (tag.tags().containsKey("Paper.CanTickOverride")) {
+            canTick = tag.getBoolean("Paper.CanTickOverride");
+            canTickSetByApi = true;
+        }
         setNoBasePlate(tag.getBoolean("NoBasePlate"));
         setMarker(tag.getBoolean("Marker"));
         if (tag.tags().get("Pose") instanceof NbtCompound pose) {

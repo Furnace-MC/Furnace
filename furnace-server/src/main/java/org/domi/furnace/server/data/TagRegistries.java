@@ -3,6 +3,7 @@
 //  - 동기화되는 동적 레지스트리: registries/1.21.1.txt (Furnace 가 보내는 순서)
 package org.domi.furnace.server.data;
 
+import org.domi.furnace.api.GameVersion;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,10 +25,12 @@ public final class TagRegistries {
         "minecraft:painting_variant", "minecraft:point_of_interest_type", "minecraft:worldgen/biome");
 
     private final Map<String, Map<ResourceId, Integer>> ids = new HashMap<>();
+    private final RegistrySet dynamic;
 
     public TagRegistries(RegistrySet dynamic) {
-        try (InputStream in = TagRegistries.class.getClassLoader().getResourceAsStream("registries/builtin-1.21.1.txt")) {
-            if (in == null) throw new IllegalStateException("registries/builtin-1.21.1.txt 없음");
+        this.dynamic = dynamic;
+        try (InputStream in = TagRegistries.class.getClassLoader().getResourceAsStream("registries/builtin-" + GameVersion.RESOURCE_TAG + ".txt")) {
+            if (in == null) throw new IllegalStateException("registries/builtin-" + GameVersion.RESOURCE_TAG + ".txt is missing");
             BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
             String line;
             while ((line = r.readLine()) != null) {
@@ -48,10 +51,20 @@ public final class TagRegistries {
         }
     }
 
-    /** 이름 → 숫자 id(없으면 null). */
+    /** 이름 → 숫자 id(없으면 null). 늦게 붙은 항목(RegistrySet 늦은 꼬리)은 동적 레지스트리에서 찾는다. */
     public Integer id(String registry, ResourceId element) {
         Map<ResourceId, Integer> m = ids.get(registry);
-        return m == null ? null : m.get(element);
+        Integer i = m == null ? null : m.get(element);
+        if (i == null && m != null && RegistrySet.LATE_REGISTRIES.contains(registry)) {
+            int late = dynamic.indexOf(registry, element.toString());
+            if (late >= m.size()) return late;
+        }
+        return i;
+    }
+
+    /** 늦게 붙을 수 있는 레지스트리의 살아 있는 이름 목록(그 밖이면 null). */
+    public List<String> liveEntries(String registry) {
+        return RegistrySet.LATE_REGISTRIES.contains(registry) && dynamic.registryKeys().contains(registry) ? dynamic.entries(registry) : null;
     }
 
     /** 숫자 id 순서의 엔트리 이름(없는 레지스트리면 빈 목록). */
@@ -61,9 +74,12 @@ public final class TagRegistries {
     }
 
     /** 켜진 팩들의 태그 전부(레지스트리 → 태그 → 숫자 id 배열). */
-    public Map<String, Map<String, int[]>> loadAll(ResourceManager rm) {
+    public Map<String, Map<String, int[]>> loadAll(ResourceManager rm) { return loadAll(rm, null, true); }
+
+    /** 위와 같고, 형식 어댑터(editor, 없으면 null)가 태그를 고칠 수 있다. initial: 서버 시작 때 처음 읽는가(아니면 /reload). */
+    public Map<String, Map<String, int[]>> loadAll(ResourceManager rm, org.domi.furnace.api.registry.RegistryEditor editor, boolean initial) {
         Map<String, Map<String, int[]>> out = new LinkedHashMap<>();
-        for (String reg : SYNCED) out.put(reg, TagLoader.load(rm, reg, e -> id(reg, e)));
+        for (String reg : SYNCED) out.put(reg, TagLoader.load(rm, reg, e -> id(reg, e), names(reg), editor, initial));
         return out;
     }
 }

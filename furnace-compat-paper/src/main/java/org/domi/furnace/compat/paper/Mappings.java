@@ -24,14 +24,54 @@ final class Mappings {
         registerWorld();
         registerOther();
         registerInventory();
+        PaperEventMappings.register();
+        InventoryResultMappings.register();
         registerEntityInteract();
         registerInteractAndBlocks();
         registerLogin();
+        WorldChangeMappings.register();
     }
 
     private static final java.util.Map<Object, String> FORMAT_BASE = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     private static Player p(org.domi.furnace.api.entity.Player f) { return Compat.player(f); }
+
+    private static boolean sameEntity(org.domi.furnace.api.entity.Entity a, org.domi.furnace.api.entity.Entity b) {
+        return a == null ? b == null : b != null && a.uniqueId().equals(b.uniqueId());
+    }
+
+    /** Bukkit 기본 채팅 서식(Paper ChatProcessor.DEFAULT_LEGACY_FORMAT). */
+    static final String DEFAULT_LEGACY_FORMAT = "<%1$s> %2$s";
+
+    /** 옛 서식으로 만든 Furnace 렌더러 → 그 서식(낡은 동기 PlayerChatEvent 가 이어받는다). */
+    private static final java.util.Map<org.domi.furnace.api.event.player.ChatRenderer, String> LEGACY_FORMATS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    /** 옛 서식을 채팅 이벤트 렌더러로(Paper modernRenderer: 기본 서식이면 기본 렌더러). */
+    static void applyLegacyFormat(org.domi.furnace.api.event.player.AsyncChatEvent f, String fmt) {
+        if (DEFAULT_LEGACY_FORMAT.equals(fmt)) {
+            f.renderer(null);
+            return;
+        }
+        org.domi.furnace.api.event.player.ChatRenderer r =
+                (source, name, message, viewer) -> Compat.text(String.format(fmt, p(source).getDisplayName(), Compat.legacy(message)));
+        LEGACY_FORMATS.put(r, fmt);
+        f.renderer(r);
+    }
+
+    /** 지금 채팅 이벤트의 옛 서식: 렌더러가 없으면 기본, 옛 서식으로 만든 것이면 그 서식, 다른 렌더러(Furnace·Paper 플러그인)면 null. */
+    static String legacyFormat(org.domi.furnace.api.event.player.AsyncChatEvent f) {
+        var r = f.renderer();
+        return r == null ? DEFAULT_LEGACY_FORMAT : LEGACY_FORMATS.get(r);
+    }
+
+    /** 채팅 받는 사람을 Bukkit Player 로 보이는 변경 가능한 뷰(옛 비동기 이벤트와 같은 것). */
+    static Set<Player> chatRecipients(org.domi.furnace.api.event.player.AsyncChatEvent f) { return new MappedPlayers(f::recipients); }
+
+    /** 옛 문자열 내용이 바뀌었을 때만 채팅 내용을 바꾼다(그대로면 원래 글 모양 유지 — Paper readLegacyModifications). */
+    static void pushChatMessage(org.domi.furnace.api.event.player.AsyncChatEvent f, String legacy) {
+        pushText(legacy, f.message(), t -> f.message(t == null ? Text.empty() : t));
+    }
 
     /** 전달 직전: Furnace 의 현재 문구가 Bukkit 이벤트의 것과 다르면 Bukkit 쪽을 맞춘다. */
     private static void pullText(Text current, String bukkitLegacy, Consumer<String> setter) {
@@ -54,6 +94,11 @@ final class Mappings {
                             : new org.bukkit.event.player.PlayerUnregisterChannelEvent(p(f.player()), name);
                 },
                 (f, b) -> {});
+        // Paper handleResourcePackResponse: 응답마다(중간 상태 포함). 상태 이름은 바닐라 Action 과 같다
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerResourcePackStatusEvent.class, org.bukkit.event.player.PlayerResourcePackStatusEvent.class,
+                f -> new org.bukkit.event.player.PlayerResourcePackStatusEvent(p(f.player()), f.id(),
+                        org.bukkit.event.player.PlayerResourcePackStatusEvent.Status.valueOf(f.status().name())),
+                (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerJoinEvent.class, org.bukkit.event.player.PlayerJoinEvent.class,
                 f -> new org.bukkit.event.player.PlayerJoinEvent(p(f.player()), Compat.legacy(f.joinMessage())),
                 (f, b) -> pushText(b.getJoinMessage(), f.joinMessage(), t -> f.joinMessage(t)),
@@ -63,7 +108,8 @@ final class Mappings {
                 (f, b) -> pushText(b.getQuitMessage(), f.quitMessage(), t -> f.quitMessage(t)),
                 (f, b) -> pullText(f.quitMessage(), b.getQuitMessage(), b::setQuitMessage));
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerKickEvent.class, org.bukkit.event.player.PlayerKickEvent.class,
-                f -> new org.bukkit.event.player.PlayerKickEvent(p(f.player()), Compat.legacy(f.reason()), defaultLeaveMessage(f.player())),
+                f -> new org.bukkit.event.player.PlayerKickEvent(p(f.player()), Compat.legacy(f.reason()), defaultLeaveMessage(f.player()),
+                        org.bukkit.event.player.PlayerKickEvent.Cause.valueOf(f.cause().name())),
                 (f, b) -> {
                     pushText(b.getReason(), f.reason(), t -> f.setReason(t == null ? Text.empty() : t));
                     // Paper 1.21.1: Fix-kick-event-leave-message-not-being-sent — 바뀐 퇴장 문구는 이어지는 PlayerQuitEvent 의 처음 메시지가 된다(null·빈 문자열 = 알림 없음)
@@ -77,17 +123,150 @@ final class Mappings {
                 (f, b) -> {
                     pushText(b.getMessage(), f.message(), t -> f.message(t == null ? Text.empty() : t));
                     String fmt = b.getFormat();
-                    if (!Objects.equals(fmt, FORMAT_BASE.get(b))) {
-                        f.renderer((source, name, message, viewer) -> Compat.text(String.format(fmt, p(source).getDisplayName(), Compat.legacy(message))));
-                    }
+                    if (!Objects.equals(fmt, FORMAT_BASE.get(b))) applyLegacyFormat(f, fmt);
                 }, (f, b) -> {
                     pullText(f.message(), b.getMessage(), b::setMessage);
                     FORMAT_BASE.put(b, b.getFormat());   // 이 전달에서 서식이 바뀌었는지는 이 값과 견준다(다른 처리기가 정한 renderer 를 낡은 서식으로 덮지 않게)
                 });
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerMoveEvent.class, org.bukkit.event.player.PlayerMoveEvent.class,
                 f -> new org.bukkit.event.player.PlayerMoveEvent(p(f.player()), Compat.location(f.from()), Compat.location(f.to())), (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerJumpEvent.class, com.destroystokyo.paper.event.player.PlayerJumpEvent.class,
+                f -> new com.destroystokyo.paper.event.player.PlayerJumpEvent(p(f.player()), Compat.location(f.from()), Compat.location(f.to())),
+                (f, b) -> {   // 처리기가 setFrom 으로 바꾼 자리는 취소 때 되돌아갈 곳, setTo 는 값만 저장
+                    f.from(Compat.location(b.getFrom()));
+                    f.to(Compat.location(b.getTo()));
+                });
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerVelocityEvent.class, org.bukkit.event.player.PlayerVelocityEvent.class,
+                f -> new org.bukkit.event.player.PlayerVelocityEvent(p(f.player()), new org.bukkit.util.Vector(f.vx(), f.vy(), f.vz())),
+                (f, b) -> {
+                    var v = b.getVelocity();
+                    if (v.getX() != f.vx() || v.getY() != f.vy() || v.getZ() != f.vz()) f.setVelocity(v.getX(), v.getY(), v.getZ());
+                });
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerTeleportEvent.class, org.bukkit.event.player.PlayerTeleportEvent.class,
-                f -> new org.bukkit.event.player.PlayerTeleportEvent(p(f.player()), Compat.location(f.from()), Compat.location(f.to())), (f, b) -> {});
+                f -> new org.bukkit.event.player.PlayerTeleportEvent(p(f.player()), Compat.location(f.from()), Compat.location(f.to()), teleportCause(f.cause())), (f, b) -> {});
+        // Paper CraftEntity#teleport: 플레이어가 아닌 엔티티의 텔레포트. 처리기가 to 를 바꾸거나 비우면 Furnace 로 돌려준다(null 은 취소와 같다)
+        // 엔드 관문으로 건너는 엔티티는 Paper EntityTeleportEndGatewayEvent(EntityTeleportEvent 의 처리기 목록을 같이 쓴다)
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityTeleportEvent.class, org.bukkit.event.entity.EntityTeleportEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    if (e == null) return null;
+                    var gateway = f.gateway() == null ? null : endGateway(f.from().world(), f.gateway());
+                    return gateway != null
+                            ? new com.destroystokyo.paper.event.entity.EntityTeleportEndGatewayEvent(e, Compat.location(f.from()), Compat.location(f.to()), gateway)
+                            : new org.bukkit.event.entity.EntityTeleportEvent(e, Compat.location(f.from()), Compat.location(f.to()));
+                },
+                (f, b) -> {
+                    var to = b.getTo() == null ? null : Compat.location(b.getTo());
+                    if (!java.util.Objects.equals(to, f.to())) f.to(to);
+                }, (f, b) -> {
+                    var cur = Compat.location(f.to());
+                    if (!java.util.Objects.equals(cur, b.getTo() == null ? null : Compat.location(b.getTo()))) b.setTo(cur);
+                });
+        // Paper Mob#setTarget(target, reason, fireEvent) 의 EntityTargetLivingEntityEvent: 취소·바꾼 대상(살아 있는 것·null)을 돌려준다
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityTargetEvent.class, org.bukkit.event.entity.EntityTargetEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    if (e == null) return null;
+                    var t = f.target() == null ? null : Compat.entity(f.target());
+                    return new org.bukkit.event.entity.EntityTargetLivingEntityEvent(e, t instanceof org.bukkit.entity.LivingEntity l ? l : null,
+                            org.bukkit.event.entity.EntityTargetEvent.TargetReason.valueOf(f.reason().name()));
+                },
+                (f, b) -> {
+                    var now = b.getTarget() instanceof org.bukkit.craftbukkit.entity.CraftEntity c ? c.furnaceHandle() : null;
+                    if (!sameEntity(now, f.target())) f.target(now);
+                }, (f, b) -> {
+                    if (!sameEntity(b.getTarget() instanceof org.bukkit.craftbukkit.entity.CraftEntity c ? c.furnaceHandle() : null, f.target())) {
+                        b.setTarget(f.target() == null ? null : Compat.entity(f.target()));
+                    }
+                });
+        // Paper LivingEntity.heal 의 EntityRegainHealthEvent: 취소와 바꾼 양을 돌려준다
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityRegainHealthEvent.class, org.bukkit.event.entity.EntityRegainHealthEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new org.bukkit.event.entity.EntityRegainHealthEvent(e, f.amount(),
+                            f.reason() == null ? null : org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason.valueOf(f.reason().name()), f.fastRegen());
+                },
+                (f, b) -> { if (Double.compare(b.getAmount(), f.amount()) != 0) f.amount(b.getAmount()); },
+                (f, b) -> { if (Double.compare(b.getAmount(), f.amount()) != 0) b.setAmount(f.amount()); });
+        // Paper 크리퍼·TNT·불덩이·위더·엔드 수정의 ExplosionPrimeEvent: 취소와 바꾼 세기·불을 돌려준다
+        EventBridge.reg(org.domi.furnace.api.event.entity.ExplosionPrimeEvent.class, org.bukkit.event.entity.ExplosionPrimeEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new org.bukkit.event.entity.ExplosionPrimeEvent(e, f.radius(), f.fire());
+                },
+                (f, b) -> {
+                    if (Float.compare(b.getRadius(), f.radius()) != 0) f.radius(b.getRadius());
+                    if (b.getFire() != f.fire()) f.fire(b.getFire());
+                }, (f, b) -> {
+                    if (Float.compare(b.getRadius(), f.radius()) != 0) b.setRadius(f.radius());
+                    if (b.getFire() != f.fire()) b.setFire(f.fire());
+                });
+        // Paper Creeper#thunderHit·CraftCreeper#setPowered 의 CreeperPowerEvent: 취소만 돌려준다
+        EventBridge.reg(org.domi.furnace.api.event.entity.CreeperPowerEvent.class, org.bukkit.event.entity.CreeperPowerEvent.class,
+                f -> {
+                    if (!(Compat.entity(f.entity()) instanceof org.bukkit.entity.Creeper c)) return null;
+                    var cause = org.bukkit.event.entity.CreeperPowerEvent.PowerCause.valueOf(f.cause().name());
+                    return f.lightning() != null && Compat.entity(f.lightning()) instanceof org.bukkit.entity.LightningStrike bolt
+                            ? new org.bukkit.event.entity.CreeperPowerEvent(c, bolt, cause) : new org.bukkit.event.entity.CreeperPowerEvent(c, cause);
+                }, (f, b) -> {});
+        // Paper Creeper#setIgnited 의 CreeperIgniteEvent: 취소와 바꾼 점화 값을 돌려준다
+        EventBridge.reg(org.domi.furnace.api.event.entity.CreeperIgniteEvent.class, com.destroystokyo.paper.event.entity.CreeperIgniteEvent.class,
+                f -> Compat.entity(f.entity()) instanceof org.bukkit.entity.Creeper c ? new com.destroystokyo.paper.event.entity.CreeperIgniteEvent(c, f.ignited()) : null,
+                (f, b) -> { if (b.isIgnited() != f.ignited()) f.ignited(b.isIgnited()); },
+                (f, b) -> { if (f.ignited() != b.isIgnited()) b.setIgnited(f.ignited()); });
+        // Paper ZombifiedPiglin#startPersistentAngerTimer 의 PigZombieAngerEvent: 취소와 바꾼 화남 시간을 돌려준다
+        EventBridge.reg(org.domi.furnace.api.event.entity.PigZombieAngerEvent.class, org.bukkit.event.entity.PigZombieAngerEvent.class,
+                f -> Compat.entity(f.entity()) instanceof org.bukkit.entity.PigZombie z
+                        ? new org.bukkit.event.entity.PigZombieAngerEvent(z, f.target() == null ? null : Compat.entity(f.target()), f.newAnger()) : null,
+                (f, b) -> { if (b.getNewAnger() != f.newAnger()) f.newAnger(b.getNewAnger()); },
+                (f, b) -> { if (f.newAnger() != b.getNewAnger()) b.setNewAnger(f.newAnger()); });
+        // Paper Entity#setPose 의 EntityPoseChangeEvent(취소 없음)
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityPoseChangeEvent.class, org.bukkit.event.entity.EntityPoseChangeEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new org.bukkit.event.entity.EntityPoseChangeEvent(e, org.bukkit.entity.Pose.values()[f.pose().id()]);
+                }, (f, b) -> {});
+        // Paper TamableAnimal#setInSittingPose·Fox#setSitting 의 EntityToggleSitEvent: 취소만 돌려준다
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityToggleSitEvent.class, io.papermc.paper.event.entity.EntityToggleSitEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new io.papermc.paper.event.entity.EntityToggleSitEvent(e, f.sitting());
+                }, (f, b) -> {});
+        // Paper LivingEntity 효과 변경(CraftEventFactory.callEntityPotionEffectChangeEvent)의 EntityPotionEffectEvent: 취소와 덮기(override)를 되돌려 쓴다
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityPotionEffectEvent.class, org.bukkit.event.entity.EntityPotionEffectEvent.class,
+                f -> Compat.entity(f.entity()) instanceof org.bukkit.entity.LivingEntity le
+                        ? new org.bukkit.event.entity.EntityPotionEffectEvent(le,
+                                f.oldEffect() == null ? null : org.bukkit.craftbukkit.entity.CraftLivingEntity.toBukkit(f.oldEffect()),
+                                f.newEffect() == null ? null : org.bukkit.craftbukkit.entity.CraftLivingEntity.toBukkit(f.newEffect()),
+                                org.bukkit.event.entity.EntityPotionEffectEvent.Cause.valueOf(f.cause().name()),
+                                org.bukkit.event.entity.EntityPotionEffectEvent.Action.valueOf(f.action().name()), f.override())
+                        : null,
+                (f, b) -> { if (b.isOverride() != f.override()) f.override(b.isOverride()); },
+                (f, b) -> { if (f.override() != b.isOverride()) b.setOverride(f.override()); });
+        // Paper Entity#setRemoved(이유, 원인) 의 EntityRemoveEvent: 알림만(취소 없음)
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityRemoveEvent.class, org.bukkit.event.entity.EntityRemoveEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new org.bukkit.event.entity.EntityRemoveEvent(e, org.bukkit.event.entity.EntityRemoveEvent.Cause.valueOf(f.cause().name()));
+                }, (f, b) -> {});
+        // Paper Entity#changeDimension 의 EntityPortalExitEvent: 도착 위치·도착 속도(after)를 되돌려 쓴다
+        EventBridge.reg(org.domi.furnace.api.event.entity.EntityPortalExitEvent.class, org.bukkit.event.entity.EntityPortalExitEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new org.bukkit.event.entity.EntityPortalExitEvent(e, Compat.location(f.from()),
+                            f.to() == null ? null : Compat.location(f.to()), vector(f.before()), vector(f.after()));
+                },
+                (f, b) -> {
+                    var to = b.getTo() == null ? null : Compat.location(b.getTo());
+                    if (!java.util.Objects.equals(to, f.to())) f.to(to);
+                    var after = b.getAfter();
+                    if (!after.equals(vector(f.after()))) f.after(new org.domi.furnace.api.math.Vector3d(after.getX(), after.getY(), after.getZ()));
+                }, (f, b) -> {
+                    var cur = f.to();
+                    if (!java.util.Objects.equals(cur, b.getTo() == null ? null : Compat.location(b.getTo()))) b.setTo(cur == null ? null : Compat.location(cur));
+                    var after = vector(f.after());
+                    if (!after.equals(b.getAfter())) b.setAfter(after);
+                });
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerRespawnEvent.class, org.bukkit.event.player.PlayerRespawnEvent.class,
                 f -> new org.bukkit.event.player.PlayerRespawnEvent(p(f.player()), Compat.location(f.respawnLocation()), !f.isWorldSpawn()),
                 (f, b) -> {
@@ -101,6 +280,16 @@ final class Mappings {
                 f -> {
                     var from = Compat.world(f.from());
                     return from == null ? null : new org.bukkit.event.player.PlayerChangedWorldEvent(p(f.player()), from);
+                }, (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerShowEntityEvent.class, org.bukkit.event.player.PlayerShowEntityEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new org.bukkit.event.player.PlayerShowEntityEvent(p(f.player()), e);
+                }, (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerHideEntityEvent.class, org.bukkit.event.player.PlayerHideEntityEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new org.bukkit.event.player.PlayerHideEntityEvent(p(f.player()), e);
                 }, (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerGameModeChangeEvent.class, org.bukkit.event.player.PlayerGameModeChangeEvent.class,
                 f -> new org.bukkit.event.player.PlayerGameModeChangeEvent(p(f.player()), GameMode.valueOf(f.newGameMode().name())), (f, b) -> {});
@@ -120,8 +309,60 @@ final class Mappings {
                 }, (f, b) -> {
                     if (!b.getMessage().equals(f.message())) b.setMessage(f.message());
                 });
+        // 리스폰 지점 바뀜(Paper ServerPlayer.setRespawnPosition): Bukkit PlayerSpawnChangeEvent 가 다 돈 뒤 Paper PlayerSetSpawnEvent — 서버가 두 이벤트를 차례로 낸다
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerSpawnChangeEvent.class, org.bukkit.event.player.PlayerSpawnChangeEvent.class,
+                f -> new org.bukkit.event.player.PlayerSpawnChangeEvent(p(f.player()), Compat.location(f.newSpawn()), f.isForced(),
+                        org.bukkit.event.player.PlayerSpawnChangeEvent.Cause.valueOf(f.cause().name())),
+                (f, b) -> {
+                    var l = spawnLocation(b.getNewSpawn(), f.newSpawn());
+                    if (!java.util.Objects.equals(l, f.newSpawn())) f.setNewSpawn(l);
+                    if (b.isForced() != f.isForced()) f.setForced(b.isForced());
+                }, (f, b) -> {
+                    if (!java.util.Objects.equals(spawnLocation(b.getNewSpawn(), f.newSpawn()), f.newSpawn())) b.setNewSpawn(Compat.location(f.newSpawn()));
+                    if (b.isForced() != f.isForced()) b.setForced(f.isForced());
+                });
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerSetSpawnEvent.class, com.destroystokyo.paper.event.player.PlayerSetSpawnEvent.class,
+                f -> new com.destroystokyo.paper.event.player.PlayerSetSpawnEvent(p(f.player()),
+                        com.destroystokyo.paper.event.player.PlayerSetSpawnEvent.Cause.valueOf(f.cause().name()), Compat.location(f.location()), f.isForced(),
+                        f.notifyPlayer(), f.notification() == null ? null : AdventureBridge.component(f.notification())),
+                (f, b) -> {
+                    var l = spawnLocation(b.getLocation(), f.location());
+                    if (!java.util.Objects.equals(l, f.location())) f.setLocation(l);
+                    if (b.isForced() != f.isForced()) f.setForced(b.isForced());
+                    if (b.willNotifyPlayer() != f.notifyPlayer()) f.setNotifyPlayer(b.willNotifyPlayer());
+                    var n = b.getNotification() == null ? null : AdventureBridge.text(b.getNotification());
+                    if (!java.util.Objects.equals(n, f.notification())) f.setNotification(n);
+                }, (f, b) -> {
+                    if (!java.util.Objects.equals(spawnLocation(b.getLocation(), f.location()), f.location())) b.setLocation(Compat.location(f.location()));
+                    if (b.isForced() != f.isForced()) b.setForced(f.isForced());
+                    if (b.willNotifyPlayer() != f.notifyPlayer()) b.setNotifyPlayer(f.notifyPlayer());
+                    var n = b.getNotification() == null ? null : AdventureBridge.text(b.getNotification());
+                    if (!java.util.Objects.equals(n, f.notification())) b.setNotification(f.notification() == null ? null : AdventureBridge.component(f.notification()));
+                });
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerLevelChangeEvent.class, org.bukkit.event.player.PlayerLevelChangeEvent.class,
                 f -> new org.bukkit.event.player.PlayerLevelChangeEvent(p(f.player()), f.oldLevel(), f.newLevel()), (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerStartSpectatingEntityEvent.class, com.destroystokyo.paper.event.player.PlayerStartSpectatingEntityEvent.class,
+                f -> new com.destroystokyo.paper.event.player.PlayerStartSpectatingEntityEvent(p(f.player()), Compat.entity(f.current()), Compat.entity(f.target())), (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerStopSpectatingEntityEvent.class, com.destroystokyo.paper.event.player.PlayerStopSpectatingEntityEvent.class,
+                f -> new com.destroystokyo.paper.event.player.PlayerStopSpectatingEntityEvent(p(f.player()), Compat.entity(f.target())), (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerExpCooldownChangeEvent.class, org.bukkit.event.player.PlayerExpCooldownChangeEvent.class,
+                f -> new org.bukkit.event.player.PlayerExpCooldownChangeEvent(p(f.player()), f.newCooldown(), org.bukkit.event.player.PlayerExpCooldownChangeEvent.ChangeReason.valueOf(f.reason().name())),
+                (f, b) -> {
+                    if (b.getNewCooldown() != f.newCooldown()) f.setNewCooldown(b.getNewCooldown());
+                }, (f, b) -> {
+                    if (b.getNewCooldown() != f.newCooldown()) b.setNewCooldown(f.newCooldown());
+                });
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerItemMendEvent.class, org.bukkit.event.player.PlayerItemMendEvent.class,
+                f -> new org.bukkit.event.player.PlayerItemMendEvent(p(f.player()), CompatItems.copyOf(f.item()),
+                        org.bukkit.inventory.EquipmentSlot.values()[f.slot().ordinal()],
+                        (org.bukkit.entity.ExperienceOrb) Compat.entity(f.orb()), f.repairAmount(), f.consumedExperience()),
+                (f, b) -> {
+                    var e = (org.bukkit.event.player.PlayerItemMendEvent) b;
+                    if (e.getRepairAmount() != f.repairAmount()) f.setRepairAmount(e.getRepairAmount());
+                }, (f, b) -> {
+                    var e = (org.bukkit.event.player.PlayerItemMendEvent) b;
+                    if (e.getRepairAmount() != f.repairAmount()) e.setRepairAmount(f.repairAmount());
+                });
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerExpChangeEvent.class, org.bukkit.event.player.PlayerExpChangeEvent.class,
                 f -> new org.bukkit.event.player.PlayerExpChangeEvent(p(f.player()), f.amount()),
                 (f, b) -> {
@@ -131,23 +372,122 @@ final class Mappings {
                 });
     }
 
+    /** 리스폰 지점 Bukkit 위치 → Furnace 위치. 월드가 없으면 Paper 처럼 원래 차원에 그 좌표. null 이면 null. */
+    private static org.domi.furnace.api.world.Location spawnLocation(org.bukkit.Location b, org.domi.furnace.api.world.Location before) {
+        if (b == null) return null;
+        if (b.getWorld() != null) return Compat.location(b);
+        String dim = before != null ? before.world() : "minecraft:overworld";
+        return new org.domi.furnace.api.world.Location(dim, b.getX(), b.getY(), b.getZ(), b.getYaw(), b.getPitch());
+    }
+
     private static void registerWorld() {
         EventBridge.reg(org.domi.furnace.api.event.block.BlockBreakEvent.class, org.bukkit.event.block.BlockBreakEvent.class,
                 f -> f.player() == null ? null : new org.bukkit.event.block.BlockBreakEvent(Compat.block(f.world(), f.pos()), p(f.player())), (f, b) -> {});
+        // Paper LootTable.fillInventory 의 LootGenerateEvent: 표를 굴린 뒤 칸에 나누기 전. 취소하면 채우지 않고, setLoot 로 바꾼 목록이 칸에 나뉜다.
+        EventBridge.reg(org.domi.furnace.api.event.world.LootGenerateEvent.class, org.bukkit.event.world.LootGenerateEvent.class,
+                f -> {
+                    var world = Compat.world(f.world());
+                    if (world == null) return null;
+                    var entity = f.entity() == null ? null : Compat.entity(f.entity());
+                    org.bukkit.inventory.InventoryHolder holder = null;
+                    if (f.holderToken() instanceof java.util.function.Supplier<?> sup) {
+                        holder = (org.bukkit.inventory.InventoryHolder) sup.get();
+                    } else if (f.containerBlock() != null) {
+                        holder = Compat.block(f.world(), f.containerBlock()).getState() instanceof org.bukkit.inventory.InventoryHolder ih ? ih : null;
+                    } else if (f.containerEntity() != null) {
+                        holder = Compat.entity(f.containerEntity()) instanceof org.bukkit.inventory.InventoryHolder ih ? ih : null;
+                    }
+                    // 바닐라 CraftLootTable.convertContext(NMS): 위치는 origin, 없으면 this_entity 위치
+                    org.bukkit.Location where = f.origin() != null ? new org.bukkit.Location(world, f.origin()[0], f.origin()[1], f.origin()[2])
+                            : entity != null ? entity.getLocation() : null;
+                    if (where == null) return null;
+                    var ctx = new org.bukkit.loot.LootContext.Builder(where);
+                    if (f.killer() != null && Compat.entity(f.killer()) instanceof org.bukkit.entity.HumanEntity he) ctx.killer(he);
+                    if (f.lootedEntity() != null) ctx.lootedEntity(Compat.entity(f.lootedEntity()));
+                    ctx.luck(f.luck());
+                    var table = org.bukkit.craftbukkit.CraftLootTable.ofKey(org.bukkit.craftbukkit.util.CraftNamespacedKey.fromString(f.lootTable()));
+                    var items = new java.util.ArrayList<org.bukkit.inventory.ItemStack>(f.loot().size());
+                    for (var it : f.loot()) items.add(it.isEmpty() ? new org.bukkit.inventory.ItemStack(org.bukkit.Material.AIR) : CompatItems.copyOf(it));
+                    return new org.bukkit.event.world.LootGenerateEvent(world, entity, holder, table, ctx.build(), items, f.plugin());
+                },
+                (f, b) -> {   // Bukkit 처리기가 바꾼 전리품을 Furnace 이벤트로(Paper 는 빈 칸·null 도 빈 스택으로 둔다)
+                    f.loot().clear();
+                    for (var it : b.getLoot()) f.loot().add(it == null ? org.domi.furnace.api.item.ItemStack.EMPTY : CompatItems.toFurnace(it));
+                });
+        // Paper PaperLootableInventoryData.shouldReplenish: 다시 채우기 직전, 털 수 없으면 취소된 채로. 용기는 블록 상태(Paper getState(false))·엔티티.
+        EventBridge.reg(org.domi.furnace.api.event.world.LootableReplenishEvent.class, com.destroystokyo.paper.loottable.LootableInventoryReplenishEvent.class,
+                f -> {
+                    if (f.player() == null) return null;
+                    com.destroystokyo.paper.loottable.LootableInventory inv = null;
+                    if (f.containerBlock() != null) {
+                        inv = Compat.block(f.world(), f.containerBlock()).getState() instanceof com.destroystokyo.paper.loottable.LootableInventory li ? li : null;
+                    } else if (f.containerEntity() != null) {
+                        inv = Compat.entity(f.containerEntity()) instanceof com.destroystokyo.paper.loottable.LootableInventory li ? li : null;
+                    }
+                    if (inv == null) return null;
+                    var ev = new com.destroystokyo.paper.loottable.LootableInventoryReplenishEvent(p(f.player()), inv);
+                    ev.setCancelled(f.isCancelled());
+                    return ev;
+                }, (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.world.WorldLoadEvent.class, org.bukkit.event.world.WorldLoadEvent.class,
                 f -> {
+                    // 플러그인 onLoad·STARTUP 단계에 올라온 추가 월드는 Bukkit 에 아직 안 보인다 — 드러낼 때 한 번 보낸다(Compat.revealWorldsAfterStartup)
+                    if (!Compat.worldVisible(f.world())) return null;
                     var w = Compat.world(f.world());
                     return w == null ? null : new org.bukkit.event.world.WorldLoadEvent(w);
                 }, (f, b) -> {});
+        // Paper initWorld: 추가 월드가 목록에 들어간 뒤 WorldLoadEvent 바로 앞(서버 시작의 기본 월드 몫은 Compat.revealWorldsAfterStartup)
+        EventBridge.reg(org.domi.furnace.api.event.world.WorldInitEvent.class, org.bukkit.event.world.WorldInitEvent.class,
+                f -> {
+                    if (!Compat.worldVisible(f.world())) return null;
+                    var w = Compat.world(f.world());
+                    return w == null ? null : new org.bukkit.event.world.WorldInitEvent(w);
+                }, (f, b) -> org.domi.furnace.compat.nms.NmsGeneratorSwap.afterWorldInit(b.getWorld()));   // 생성 문맥을 바꿔 끼웠으면 서버 생성에 잇는다
         EventBridge.reg(org.domi.furnace.api.event.world.WorldUnloadEvent.class, org.bukkit.event.world.WorldUnloadEvent.class,
                 f -> {
                     var w = Compat.world(f.world());
                     return w == null ? null : new org.bukkit.event.world.WorldUnloadEvent(w);
                 }, (f, b) -> {});
+        // Paper WorldGameRuleChangeEvent(/gamerule): 바닐라 규칙만 Bukkit 에 보인다(플러그인 규칙 "ns:이름"은 GameRule 상수가 없어 보내지 않는다).
+        EventBridge.reg(org.domi.furnace.api.event.world.GameRuleChangeEvent.class, io.papermc.paper.event.world.WorldGameRuleChangeEvent.class,
+                f -> {
+                    var rule = org.bukkit.GameRule.getByName(f.rule());
+                    var w = rule == null ? null : Compat.world(f.world());
+                    return w == null ? null : new io.papermc.paper.event.world.WorldGameRuleChangeEvent(w, Compat.sender(f.sender()), rule, f.value());
+                },
+                (f, b) -> {
+                    if (!Objects.equals(b.getValue(), f.value())) f.value(b.getValue());
+                }, (f, b) -> {
+                    if (!Objects.equals(b.getValue(), f.value())) b.setValue(f.value());
+                });
+        // Paper WorldBorder*Event: 서버 경계 설정자에서 불린다(바꾸기 직전·보간이 끝날 때). 새 중심·새 크기·시간은 처리기가 고친 값을 서버가 쓴다.
+        EventBridge.reg(org.domi.furnace.api.event.world.WorldBorderCenterChangeEvent.class, io.papermc.paper.event.world.border.WorldBorderCenterChangeEvent.class,
+                f -> {
+                    var w = Compat.world(f.world());
+                    return w == null ? null : new io.papermc.paper.event.world.border.WorldBorderCenterChangeEvent(w, w.getWorldBorder(),
+                            new org.bukkit.Location(w, f.oldX(), 0, f.oldZ()), new org.bukkit.Location(w, f.newX(), 0, f.newZ()));
+                },
+                (f, b) -> f.newCenter(b.getNewCenter().getX(), b.getNewCenter().getZ()));
+        EventBridge.reg(org.domi.furnace.api.event.world.WorldBorderBoundsChangeEvent.class, io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent.class,
+                f -> {
+                    var w = Compat.world(f.world());
+                    return w == null ? null : new io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent(w, w.getWorldBorder(),
+                            f.started() ? io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent.Type.STARTED_MOVE
+                                    : io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent.Type.INSTANT_MOVE, f.oldSize(), f.newSize(), f.duration());
+                },
+                (f, b) -> {
+                    f.newSize(b.getNewSize());
+                    f.duration(b.getDuration());
+                });
+        EventBridge.reg(org.domi.furnace.api.event.world.WorldBorderBoundsChangeFinishEvent.class, io.papermc.paper.event.world.border.WorldBorderBoundsChangeFinishEvent.class,
+                f -> {
+                    var w = Compat.world(f.world());
+                    return w == null ? null : new io.papermc.paper.event.world.border.WorldBorderBoundsChangeFinishEvent(w, w.getWorldBorder(), f.oldSize(), f.newSize(), f.duration());
+                }, (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.world.ChunkLoadEvent.class, org.bukkit.event.world.ChunkLoadEvent.class,
-                f -> new org.bukkit.event.world.ChunkLoadEvent(new CompatChunk(f.world(), f.chunkX(), f.chunkZ())), (f, b) -> {});
+                f -> new org.bukkit.event.world.ChunkLoadEvent(new org.bukkit.craftbukkit.CraftChunk(f.world(), f.chunkX(), f.chunkZ()), f.newChunk()), (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.world.ChunkUnloadEvent.class, org.bukkit.event.world.ChunkUnloadEvent.class,
-                f -> new org.bukkit.event.world.ChunkUnloadEvent(new CompatChunk(f.world(), f.chunkX(), f.chunkZ())), (f, b) -> {});
+                f -> new org.bukkit.event.world.ChunkUnloadEvent(new org.bukkit.craftbukkit.CraftChunk(f.world(), f.chunkX(), f.chunkZ())), (f, b) -> {});
     }
 
     private static void registerOther() {
@@ -170,6 +510,50 @@ final class Mappings {
                 });
         EventBridge.reg(org.domi.furnace.api.event.server.ServerLoadEvent.class, org.bukkit.event.server.ServerLoadEvent.class,
                 f -> new org.bukkit.event.server.ServerLoadEvent(org.bukkit.event.server.ServerLoadEvent.LoadType.STARTUP), (f, b) -> {});
+        // 지도 데이터가 처음 올라올 때(Paper ServerLevel#getMapData·setMapData) — 플러그인이 그리기 도구를 붙이는 자리
+        EventBridge.reg(org.domi.furnace.api.event.server.MapInitializeEvent.class, org.bukkit.event.server.MapInitializeEvent.class,
+                f -> new org.bukkit.event.server.MapInitializeEvent(org.bukkit.Bukkit.getMap(f.mapId())), (f, b) -> {});
+        // Paper 1.21.1: Commands.sendCommands — 이벤트에는 쓸 수 있는 최상위 이름의 사본(LinkedHashSet)이 가고, 처리기가 뺀 이름이 트리에서 빠진다(더한 이름은 무시).
+        EventBridge.reg(org.domi.furnace.api.event.player.PlayerCommandSendEvent.class, org.bukkit.event.player.PlayerCommandSendEvent.class,
+                f -> new org.bukkit.event.player.PlayerCommandSendEvent(p(f.player()), new java.util.LinkedHashSet<>(f.commands())),
+                (f, b) -> f.commands().retainAll(b.getCommands()),
+                (f, b) -> b.getCommands().retainAll(f.commands()));
+        // Paper AsyncPlayerSendCommandsEvent·AsyncPlayerSendSuggestionsEvent: Brigadier 타입을 쓰는 몸통은 BrigadierEvents 에 두어 이 클래스가 Brigadier 없이도 링크되게 한다.
+        regBrigadier(org.domi.furnace.api.event.player.AsyncPlayerSendCommandsEvent.class, com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent.class,
+                org.domi.furnace.compat.command.BrigadierEvents::commandsCreate, org.domi.furnace.compat.command.BrigadierEvents::commandsPush, (f, b) -> {});
+        regBrigadier(org.domi.furnace.api.event.player.AsyncPlayerSendSuggestionsEvent.class, com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent.class,
+                org.domi.furnace.compat.command.BrigadierEvents::suggestionsCreate, org.domi.furnace.compat.command.BrigadierEvents::suggestionsPush,
+                org.domi.furnace.compat.command.BrigadierEvents::suggestionsPull);
+        // Paper AsyncTabCompleteEvent: 후보(문자열·설명 글)·handled 표시를 두 이벤트가 맞춘다.
+        EventBridge.reg(org.domi.furnace.api.event.server.AsyncTabCompleteEvent.class, com.destroystokyo.paper.event.server.AsyncTabCompleteEvent.class,
+                f -> new com.destroystokyo.paper.event.server.AsyncTabCompleteEvent(Compat.sender(f.sender()), f.buffer(), f.isCommand(), null),
+                (f, b) -> {
+                    var next = new java.util.ArrayList<org.domi.furnace.api.event.server.AsyncTabCompleteEvent.Completion>(b.completions().size());
+                    for (var c : b.completions()) {
+                        next.add(new org.domi.furnace.api.event.server.AsyncTabCompleteEvent.Completion(c.suggestion(), c.tooltip() == null ? null : AdventureBridge.text(c.tooltip())));
+                    }
+                    if (!next.equals(f.completions())) {
+                        f.completions().clear();
+                        f.completions().addAll(next);
+                    }
+                    if (f.handledFlag() != b.handledFlag()) f.setHandled(b.handledFlag());
+                }, (f, b) -> {
+                    var next = new java.util.ArrayList<com.destroystokyo.paper.event.server.AsyncTabCompleteEvent.Completion>(f.completions().size());
+                    for (var c : f.completions()) {
+                        next.add(com.destroystokyo.paper.event.server.AsyncTabCompleteEvent.Completion.completion(c.suggestion(),
+                                c.tooltip() == null ? null : AdventureBridge.component(c.tooltip())));
+                    }
+                    if (!next.equals(b.completions())) b.completions(next);
+                    if (f.handledFlag() != b.handledFlag()) b.setHandled(f.handledFlag());
+                });
+    }
+
+    /** Brigadier 타입이 낀 이벤트 짝 등록: Bukkit 이벤트는 Event 로만 다룬다(타입 소거) — 클래스 링크가 Brigadier 에 안 묶인다. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static <F extends org.domi.furnace.api.event.Event> void regBrigadier(Class<F> furnace, Class<? extends org.bukkit.event.Event> bukkit,
+            java.util.function.Function<F, org.bukkit.event.Event> create, java.util.function.BiConsumer<F, org.bukkit.event.Event> push,
+            java.util.function.BiConsumer<F, org.bukkit.event.Event> pull) {
+        EventBridge.reg(furnace, (Class) bukkit, (java.util.function.Function) create, (java.util.function.BiConsumer) push, (java.util.function.BiConsumer) pull);
     }
 
     /**
@@ -185,12 +569,16 @@ final class Mappings {
     }
 
     private static void registerInventory() {
-        // 클릭: 끌어 나누기(quick_craft)는 InventoryDragEvent 로, 제작 결과 칸 꺼내기(Furnace CraftItemEvent)는 Bukkit 에서 CraftItemEvent 자기
-        // 처리기 목록으로 가므로 InventoryClickEvent 처리기에는 오지 않는다(Bukkit 과 같다 — CraftItemEvent 는 아직 없다)
+        // 클릭: 끌어 나누기(quick_craft)는 InventoryDragEvent 로. 제작 결과 칸 꺼내기(Furnace CraftItemEvent)는 Bukkit CraftItemEvent 인데, Bukkit 에서
+        // CraftItemEvent 는 자기 처리기 목록이 없어 InventoryClickEvent 목록으로 간다 — InventoryClickEvent 처리기도 받는다(Paper 와 같다).
+        // 레시피를 모르면(Furnace recipe()==null) Paper 처럼 보통 InventoryClickEvent 다.
         EventBridge.reg(org.domi.furnace.api.event.inventory.InventoryClickEvent.class, org.bukkit.event.inventory.InventoryClickEvent.class,
                 f -> {
-                    if (f instanceof org.domi.furnace.api.event.inventory.CraftItemEvent || CompatInventories.isDrag(f.clickType())) return null;
-                    CompatInventoryView view = CompatInventories.view(f.player(), f.inventory(), f.menu(), f.cursor());
+                    if (CompatInventories.isDrag(f.clickType())) return null;
+                    EventInventories.CompatRecipe recipe = f instanceof org.domi.furnace.api.event.inventory.CraftItemEvent ce
+                            ? EventInventories.CompatRecipe.of(ce.recipe(), ce.result()) : null;
+                    org.bukkit.craftbukkit.inventory.CraftInventoryView view = CompatInventories.view(f.player(), f.inventory(), f.menu(), f.cursor(),
+                            recipe == null ? CompatInventories.Extras.NONE : new CompatInventories.Extras(recipe, false, null, null, null));
                     int raw = f.slot();
                     var ct = CompatInventories.click(f.clickType(), raw, f.button());
                     org.domi.furnace.api.item.ItemStack hotbar = org.domi.furnace.api.item.ItemStack.EMPTY;
@@ -199,9 +587,16 @@ final class Mappings {
                         hotbar = hr >= 0 ? f.inventory().get(hr) : CompatItems.toFurnace(view.getBottomInventory().getItem(40));
                     }
                     boolean creative = f.player().gameMode() == org.domi.furnace.api.entity.GameMode.CREATIVE;
-                    var action = CompatInventories.action(f.clickType(), raw, f.button(), raw >= 0 ? f.current() : org.domi.furnace.api.item.ItemStack.EMPTY,
-                            f.cursor(), hotbar, creative, f.clickType().equals("pickup_all") && sameTypeIn(f.inventory(), f.cursor()));
+                    var action = recipe != null
+                            ? CompatInventories.resultAction(f.clickType(), raw, f.button(), f.current(), f.cursor(), hotbar, creative)
+                            : CompatInventories.action(f.clickType(), raw, f.button(), raw >= 0 ? f.current() : org.domi.furnace.api.item.ItemStack.EMPTY,
+                                    f.cursor(), hotbar, creative, f.clickType().equals("pickup_all") && sameTypeIn(f.inventory(), f.cursor()));
                     var st = raw < 0 || raw >= view.countSlots() ? org.bukkit.event.inventory.InventoryType.SlotType.OUTSIDE : view.getSlotType(raw);
+                    if (recipe != null) {
+                        return ct == org.bukkit.event.inventory.ClickType.NUMBER_KEY
+                                ? new org.bukkit.event.inventory.CraftItemEvent(recipe, view, st, raw, ct, action, f.button())
+                                : new org.bukkit.event.inventory.CraftItemEvent(recipe, view, st, raw, ct, action);
+                    }
                     return ct == org.bukkit.event.inventory.ClickType.NUMBER_KEY || ct == org.bukkit.event.inventory.ClickType.SWAP_OFFHAND
                             ? new org.bukkit.event.inventory.InventoryClickEvent(view, st, raw, ct, action, f.button())
                             : new org.bukkit.event.inventory.InventoryClickEvent(view, st, raw, ct, action);
@@ -212,7 +607,7 @@ final class Mappings {
                     boolean creative = f.player().gameMode() == org.domi.furnace.api.entity.GameMode.CREATIVE;
                     var r = CompatInventories.dragStep(f.player().uniqueId(), f.slot(), f.button(), f.inventory(), f.cursor(), creative);
                     if (r == null) return null;
-                    CompatInventoryView view = CompatInventories.view(f.player(), f.inventory(), f.menu(), r.oldCursor());
+                    org.bukkit.craftbukkit.inventory.CraftInventoryView view = CompatInventories.view(f.player(), f.inventory(), f.menu(), r.oldCursor());
                     java.util.Map<Integer, org.bukkit.inventory.ItemStack> placed = new java.util.LinkedHashMap<>();
                     for (var e : r.placed().entrySet()) placed.put(e.getKey(), CompatItems.copyOf(e.getValue()));
                     return new org.bukkit.event.inventory.InventoryDragEvent(view, r.newCursor().isEmpty() ? null : CompatItems.copyOf(r.newCursor()),
@@ -221,8 +616,12 @@ final class Mappings {
         EventBridge.reg(org.domi.furnace.api.event.inventory.InventoryOpenEvent.class, org.bukkit.event.inventory.InventoryOpenEvent.class,
                 f -> new org.bukkit.event.inventory.InventoryOpenEvent(CompatInventories.view(f.player(), f.inventory(), f.menu(),
                         org.domi.furnace.api.item.ItemStack.EMPTY)), (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.inventory.TradeSelectEvent.class, org.bukkit.event.inventory.TradeSelectEvent.class,
+                f -> new org.bukkit.event.inventory.TradeSelectEvent((org.bukkit.inventory.view.MerchantView) CompatInventories.view(f.player(), f.inventory(), null,
+                        org.domi.furnace.api.item.ItemStack.EMPTY), f.index()), (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.inventory.InventoryCloseEvent.class, org.bukkit.event.inventory.InventoryCloseEvent.class,
-                f -> new org.bukkit.event.inventory.InventoryCloseEvent(CompatInventories.view(f.player(), f.inventory(), f.menu(), null)), (f, b) -> {});
+                f -> new org.bukkit.event.inventory.InventoryCloseEvent(CompatInventories.view(f.player(), f.inventory(), f.menu(), null),
+                        org.bukkit.event.inventory.InventoryCloseEvent.Reason.valueOf(f.reason().name())), (f, b) -> {});
 
         // 사망: 플레이어는 Furnace PlayerDeathEvent(메시지·유지 여부·드롭·경험치를 되돌려 쓴다), 몹은 Furnace EntityDeathEvent. Bukkit 은 둘 다 EntityDeathEvent 목록이다.
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerDeathEvent.class, org.bukkit.event.entity.EntityDeathEvent.class,
@@ -407,7 +806,7 @@ final class Mappings {
         private static org.domi.furnace.api.entity.Player handle(Player p) {
             Objects.requireNonNull(p, "player");
             if (p instanceof org.bukkit.craftbukkit.entity.CraftPlayer c) return c.furnaceHandle();
-            throw new IllegalArgumentException("Furnace 가 모르는 Player 구현이다: " + p.getClass().getName());
+            throw new IllegalArgumentException("Player implementation unknown to Furnace: " + p.getClass().getName());
         }
     }
 
@@ -436,7 +835,15 @@ final class Mappings {
 
     // ------------------------------------------------------------------ 블록 클릭·단축 칸·블록 갱신·화로 (FAWE 묶음)
 
-    private static org.bukkit.block.BlockFace face(String f) {
+    static org.bukkit.event.player.PlayerTeleportEvent.TeleportCause teleportCause(String name) {
+        try {
+            return org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.valueOf(name);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.UNKNOWN;
+        }
+    }
+
+    static org.bukkit.block.BlockFace face(String f) {
         return f == null ? null : org.bukkit.block.BlockFace.valueOf(f.toUpperCase(java.util.Locale.ROOT));
     }
 
@@ -471,6 +878,27 @@ final class Mappings {
         if (b.hasBlock() && b.useInteractedBlock() == deny) b.setUseInteractedBlock(org.bukkit.event.Event.Result.DEFAULT);
     }
 
+    private static void lockCheckToFurnace(org.domi.furnace.api.event.block.BlockLockCheckEvent f, io.papermc.paper.event.block.BlockLockCheckEvent b) {
+        var r = org.domi.furnace.api.event.block.BlockLockCheckEvent.Result.valueOf(b.getResult().name());
+        if (r != f.result()) f.setResult(r);
+        if (b.isUsingCustomKeyItemStack()) {
+            var key = CompatItems.toFurnace(b.getKeyItem());
+            if (!f.isUsingCustomKeyItem() || !Objects.equals(key, f.keyItem())) f.setKeyItem(key);
+        } else if (f.isUsingCustomKeyItem()) {
+            f.resetKeyItem();
+        }
+    }
+
+    private static void lockCheckToBukkit(org.domi.furnace.api.event.block.BlockLockCheckEvent f, io.papermc.paper.event.block.BlockLockCheckEvent b) {
+        var r = org.bukkit.event.Event.Result.valueOf(f.result().name());
+        if (r != b.getResult()) b.setResult(r);
+        if (f.isUsingCustomKeyItem()) {
+            if (!b.isUsingCustomKeyItemStack() || !Objects.equals(f.keyItem(), CompatItems.toFurnace(b.getKeyItem()))) b.setKeyItem(CompatItems.copyOf(f.keyItem()));
+        } else if (b.isUsingCustomKeyItemStack()) {
+            b.resetKeyItem();
+        }
+    }
+
     private static void registerInteractAndBlocks() {
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerInteractEvent.class, org.bukkit.event.player.PlayerInteractEvent.class,
                 f -> {
@@ -486,7 +914,8 @@ final class Mappings {
         EventBridge.reg(org.domi.furnace.api.event.player.PlayerItemHeldEvent.class, org.bukkit.event.player.PlayerItemHeldEvent.class,
                 f -> new org.bukkit.event.player.PlayerItemHeldEvent(p(f.player()), f.previousSlot(), f.newSlot()), (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.block.BlockPhysicsEvent.class, org.bukkit.event.block.BlockPhysicsEvent.class,
-                f -> new org.bukkit.event.block.BlockPhysicsEvent(Compat.block(f.world(), f.pos()), CompatBlockData.of(f.block()),
+                f -> new org.bukkit.event.block.BlockPhysicsEvent(Compat.block(f.world(), f.pos()),
+                        org.domi.furnace.api.event.LazyValue.of(f, e -> CompatBlockData.of(e.block())),
                         Compat.block(f.world(), f.sourcePos())), (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.block.BlockFromToEvent.class, org.bukkit.event.block.BlockFromToEvent.class,
                 // CraftBukkit 흐름처럼 (출발 칸, 방향) — 도착 칸은 출발 칸의 그 방향 이웃이다. 방향이 없으면 (출발, 도착) 꼴(면 SELF)
@@ -509,6 +938,14 @@ final class Mappings {
                 }, (f, b) -> {
                     if (b.getNewCurrent() != f.newCurrent()) b.setNewCurrent(f.newCurrent());
                 });
+        // Paper BlockLockCheckEvent: 결과(ALLOW·DEFAULT·DENY)와 따로 정한 열쇠를 주고받는다. 알림 글·소리(Adventure)는 Furnace 이벤트에서만
+        EventBridge.reg(org.domi.furnace.api.event.block.BlockLockCheckEvent.class, io.papermc.paper.event.block.BlockLockCheckEvent.class,
+                f -> {
+                    var b = new io.papermc.paper.event.block.BlockLockCheckEvent(Compat.block(f.world(), f.pos()), p(f.player()), CompatItems.copyOf(f.heldItem()));
+                    lockCheckToBukkit(f, b);
+                    return b;
+                },
+                Mappings::lockCheckToFurnace, Mappings::lockCheckToBukkit);
         EventBridge.reg(org.domi.furnace.api.event.block.LeavesDecayEvent.class, org.bukkit.event.block.LeavesDecayEvent.class,
                 f -> new org.bukkit.event.block.LeavesDecayEvent(Compat.block(f.world(), f.pos())), (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.inventory.FurnaceBurnEvent.class, org.bukkit.event.inventory.FurnaceBurnEvent.class,
@@ -598,5 +1035,18 @@ final class Mappings {
                 }, (f, b) -> {
                     if (!Objects.equals(b.getCommand(), f.command())) b.setCommand(f.command());
                 });
+    }
+
+    /** 이벤트용 관문 블록 상태(그 칸이 관문이 아니게 됐으면 null — 보통 EntityTeleportEvent 로). 엔티티의 region 스레드에서. */
+    private static org.bukkit.block.EndGateway endGateway(String world, org.domi.furnace.api.world.BlockPos pos) {
+        try {
+            return Compat.block(world, pos).getState() instanceof org.bukkit.block.EndGateway g ? g : null;
+        } catch (RuntimeException notReadable) {
+            return null;
+        }
+    }
+
+    private static org.bukkit.util.Vector vector(org.domi.furnace.api.math.Vector3d v) {
+        return v == null ? new org.bukkit.util.Vector(0, 0, 0) : new org.bukkit.util.Vector(v.x(), v.y(), v.z());
     }
 }

@@ -11,8 +11,28 @@ import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.AbstractArrow")
 public abstract class AbstractArrow extends Projectile {
-    public static final int DATA_ID_FLAGS = 8, DATA_PIERCE_LEVEL = 9;
+
+    /**
+     * Paper AbstractArrow.preHitTargetOrDeflectSelf: 지난 적중을 플러그인이 취소했고 관통 화살이면 이번 대상 엔티티를 관통 제외에 넣고 묻는다
+     * (취소된 엔티티를 한 번 더 묻고 다음 엔티티로 넘어간다 — 같은 엔티티를 끝없이 다시 찾지 않는다).
+     */
+    @Override
+    protected boolean hitTargetOrDeflectSelf(Hit hit) {
+        if (hit.isEntity() && hitCancelled && getPierceLevel() > 0) {
+            if (piercedEntities == null) piercedEntities = new java.util.HashSet<>(5);
+            piercedEntities.add(hit.target().id());
+        }
+        return super.hitTargetOrDeflectSelf(hit);
+    }
+
+    /** 바닐라 AbstractArrow.canHitEntity: 이번에 이미 꿰뚫은 엔티티(piercingIgnoreEntityIds)는 다시 맞히지 않는다. */
+    @Override
+    protected boolean canHit(Object t) {
+        return super.canHit(t) && (piercedEntities == null || !piercedEntities.contains(t instanceof Targetable tt ? tt.id() : ((Rider) t).id()));
+    }
+    public static final int DATA_ID_FLAGS = EntityDataIds.AbstractArrow_ID_FLAGS, DATA_PIERCE_LEVEL = EntityDataIds.AbstractArrow_PIERCE_LEVEL;
     public enum Pickup { DISALLOWED, ALLOWED, CREATIVE_ONLY }
 
     protected boolean inGround;
@@ -39,6 +59,15 @@ public abstract class AbstractArrow extends Projectile {
         entityData.define(DATA_PIERCE_LEVEL, SetEntityData.SERIALIZER_BYTE, (byte) 0);
     }
 
+    /**
+     * Paper AbstractArrow.setOwner(entity, resetPickup)(javap 확인): 주인을 바꾸고, resetPickup 이면 플레이어 주인이고 줍기가 DISALLOWED 일 때만 ALLOWED 로
+     * 바꾼다(그 밖에는 그대로). resetPickup 이 거짓이면 줍기 규칙을 건드리지 않는다.
+     */
+    public void setOwner(Targetable o, boolean resetPickup) {
+        super.setOwner(o);
+        if (resetPickup && o instanceof Player && pickup == Pickup.DISALLOWED) pickup = Pickup.ALLOWED;
+    }
+
     @Override
     public void setOwner(Targetable o) {
         super.setOwner(o);
@@ -49,9 +78,14 @@ public abstract class AbstractArrow extends Projectile {
 
     public void setCritArrow(boolean v) { setFlag(1, v); }
 
-    public boolean isNoPhysics() { return level == null ? false : ((Byte) entityData.get(DATA_ID_FLAGS) & 2) != 0; }
+    /** 바닐라 서버 쪽은 noPhysics 필드(깃발 비트는 클라이언트 동기화용 사본). */
+    public boolean isNoPhysics() { return noPhysics; }
 
-    public void setNoPhysics(boolean v) { setFlag(2, v); }
+    /** 바닐라 setNoPhysics: 필드와 깃발 비트를 함께 쓴다(다른 엔티티와의 밀침·충돌이 필드를 본다). */
+    public void setNoPhysics(boolean v) {
+        noPhysics = v;
+        setFlag(2, v);
+    }
 
     private void setFlag(int f, boolean v) {
         byte b = (Byte) entityData.get(DATA_ID_FLAGS);
@@ -72,6 +106,17 @@ public abstract class AbstractArrow extends Projectile {
     protected double defaultGravity() { return 0.05; }
 
     public ItemStack getWeaponItem() { return firedFromWeapon; }
+
+    /** Paper CraftAbstractArrow 가 쓰는 칸: 사라짐 시계(life)·소리 이름·쏜 무기·박힘 여부. */
+    public int life() { return life; }
+
+    public void setLife(int v) { life = v; }
+
+    public String soundEvent() { return soundEvent; }
+
+    public void setFiredFromWeapon(ItemStack w) { firedFromWeapon = w; }
+
+    public boolean inGround() { return inGround; }
 
     /** 쇠뇌로 쏜 화살인가(바닐라 shotFromCrossbow 플래그 — 쇠뇌가 만든 발사체에만 켜진다). */
     public boolean isShotFromCrossbow() {
@@ -165,7 +210,7 @@ public abstract class AbstractArrow extends Projectile {
         inGroundTime = 0;
         double sx = x(), sy = y(), sz = z();
         double ex = sx + dmx, ey = sy + dmy, ez = sz + dmz;
-        var br = org.domi.furnace.server.block.Clip.clipCollider(level, sx, sy, sz, ex, ey, ez);
+        var br = org.domi.furnace.server.block.Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(this), sx, sy, sz, ex, ey, ez);
         if (!br.miss()) {
             ex = br.x();
             ey = br.y();
@@ -183,9 +228,9 @@ public abstract class AbstractArrow extends Projectile {
                 }
             }
             if (hit != null && !noPhysics) {
-                hitTargetOrDeflectSelf(hit);
+                boolean deflected = hitTargetOrDeflectSelf(hit);
                 hasImpulse = true;
-                break;
+                if (deflected) break;   // 바닐라: 튕겨 나갈 때만 멈추고, 관통 화살은 꿰뚫은 엔티티를 빼고 다음 엔티티를 찾는다
             }
             if (eh == null || getPierceLevel() <= 0) break;
             hit = null;
@@ -227,6 +272,7 @@ public abstract class AbstractArrow extends Projectile {
         @Override public Pos blockPosition() { return cart.blockPosition(); }
         @Override public boolean isAlive() { return !cart.isRemoved(); }
         @Override public boolean canBeSeenAsEnemy() { return false; }
+        @Override public boolean canBeSeenByAnyone() { return false; }   // LivingEntity 가 아니라 대상 조건에 들 수 없다
         @Override public double visibilityPercent(Entity looker) { return 1.0; }
         @Override public boolean isPlayer() { return false; }
         @Override public boolean hurtByMob(Entity.Damage source, float amount, Mob attacker) { return cart.hurtBy(source, amount, attacker); }
@@ -265,7 +311,7 @@ public abstract class AbstractArrow extends Projectile {
     }
 
     private boolean shouldFall() {
-        return inGround && level.noCollision(boundingBox().inflate(0.06));
+        return inGround && level.noCollision(new AABB(x(), y(), z(), x(), y(), z()).inflate(0.06));   // 바닐라: 위치 점을 0.06 넓힌 상자(몸 상자 아님)
     }
 
     private void startFalling() {
@@ -274,9 +320,16 @@ public abstract class AbstractArrow extends Projectile {
         life = 0;
     }
 
+    /** Spigot AbstractArrow.inactiveTick: 박혀 있으면 사라짐 시계(life)만 센다(사라짐 판정은 다시 활성일 때). */
+    @Override
+    public void inactiveTick() {
+        if (inGround) life += 1;
+        super.inactiveTick();
+    }
+
     protected void tickDespawn() {
         life++;
-        if (life >= 1200) discard();
+        if (life >= 1200) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
     }
 
     @Override
@@ -290,7 +343,7 @@ public abstract class AbstractArrow extends Projectile {
             if (piercedEntities == null) piercedEntities = new java.util.HashSet<>(5);
             if (piercedAndKilled == null) piercedAndKilled = new java.util.ArrayList<>(5);
             if (piercedEntities.size() >= getPierceLevel() + 1) {
-                discard();
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
                 return;
             }
             piercedEntities.add(target.id());
@@ -335,7 +388,7 @@ public abstract class AbstractArrow extends Projectile {
             }
             if (target instanceof Player pl && getPierceLevel() <= 0) pl.runOnOwner(() -> pl.setArrowCount(pl.arrowCount() + 1));   // 다른 region 의 플레이어일 수 있다
             playSound(soundEvent, 1.0F, 1.2F / (random.nextFloat() * 0.2F + 0.9F));
-            if (getPierceLevel() <= 0) discard();
+            if (getPierceLevel() <= 0) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
         } else {
             if (burnTarget != null) burnTarget.setRemainingFireTicks(oldFire);
             if (burnPlayer != null) burnPlayer.runOnOwner(() -> burnPlayer.setRemainingFireTicks(oldPlayerFire));
@@ -352,7 +405,7 @@ public abstract class AbstractArrow extends Projectile {
                         level.addFreshEntity(ie);
                     }
                 }
-                discard();
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
             }
         }
     }
@@ -393,7 +446,7 @@ public abstract class AbstractArrow extends Projectile {
         if ((inGround || isNoPhysics()) && shakeTime <= 0) {
             if (tryPickup(player)) {
                 player.take(this, 1);
-                discard();
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
             }
         }
     }
@@ -411,6 +464,9 @@ public abstract class AbstractArrow extends Projectile {
 
     /** /item replace entity ... contents(0) 의 읽기: 바닐라 getPickupItem. */
     public ItemStack pickupItemStack() { return getPickupItem(); }
+
+    /** 저장된 줍는 아이템 그대로(Paper 의 공개 필드 pickupItemStack — getPickupItem 처럼 빈 값을 기본으로 바꾸지 않는다). */
+    public ItemStack pickupItemRaw() { return pickupItem; }
 
     /** 바닐라 setPickupItemStack(/item 칸 0 의 쓰기): 빈 스택이면 기본 줍는 아이템으로 되돌린다(getPickupItem 이 빈 값을 기본으로 읽는다). */
     public void setPickupItemStack(ItemStack stack) { pickupItem = stack; }

@@ -5,7 +5,9 @@ import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.trade.ItemCost;
 import org.domi.furnace.server.trade.Merchant;
 import org.domi.furnace.server.trade.MerchantOffer;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.MerchantMenu")
 public class MerchantMenu extends AbstractContainerMenu {
 
     public static final int PAYMENT1_SLOT = 0, PAYMENT2_SLOT = 1, RESULT_SLOT = 2, INV_SLOT_START = 3, INV_SLOT_END = 30, USE_ROW_START = 30, USE_ROW_END = 39;
@@ -13,6 +15,10 @@ public class MerchantMenu extends AbstractContainerMenu {
     private final Merchant trader;
     private final TradeContainer tradeContainer;
     private final MenuPlayer owner;
+    // 바닐라처럼 서버 쪽 창은 이 셋을 직접 쓰지 않는다(클라이언트 표시용 — 플러그인이 설정자로만 바꾼다). 처음 값은 바닐라와 같은 0·false.
+    private volatile int merchantLevel;
+    private volatile boolean showProgressBar;
+    private volatile boolean canRestock;
 
     public MerchantMenu(int containerId, Container playerInventory, MenuPlayer owner, Merchant trader) {
         super("minecraft:merchant", containerId);
@@ -28,9 +34,19 @@ public class MerchantMenu extends AbstractContainerMenu {
 
     public TradeContainer tradeContainer() { return tradeContainer; }
 
+    /** 이 창의 상대 상인(주민·떠돌이 상인 엔티티거나 플러그인 상인). */
+    public Merchant trader() { return trader; }
+
     @Override public boolean canTakeItemForPickAll(ItemStack stack, Slot slot) { return false; }
 
-    @Override public boolean stillValid(MenuPlayer player) { return trader.tradingPlayer() == player; }
+    @Override public boolean stillValid(MenuPlayer player) {
+        // Paper 의 ServerLevel 엔티티 제거 훅은 거래 상대를 놓지 못한 채(플러그인 remove·변환·청크 내림) 지워진 상인의 창도 닫는다
+        return trader.tradingPlayer() == player && !(trader instanceof org.domi.furnace.server.entity.Entity e && e.isRemoved());
+    }
+
+    @Override public org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason invalidCloseReason() {
+        return trader instanceof org.domi.furnace.server.entity.Entity e ? reasonForEntity(e) : super.invalidCloseReason();
+    }
 
     @Override
     public void slotsChanged(Container container) {
@@ -150,6 +166,9 @@ public class MerchantMenu extends AbstractContainerMenu {
         @Override public ItemStack get(int i) { return items[i]; }
 
         public MerchantOffer activeOffer() { return activeOffer; }
+
+        /** 바닐라 selectionHint: 마지막으로 고른 거래 번호(고르기 전은 0). */
+        public int selectionHint() { return selectionHint; }
 
         public int futureXp() { return futureXp; }
 
@@ -282,4 +301,31 @@ public class MerchantMenu extends AbstractContainerMenu {
 
         private static ItemStack[] swap(ItemStack[] t) { return t == null ? null : new ItemStack[]{t[1], t[0]}; }
     }
+
+    /** 바닐라 {@code MerchantMenu#getTraderLevel}. */
+    public int getTraderLevel() { return merchantLevel; }
+
+    /** 바닐라 {@code MerchantMenu#setMerchantLevel}. */
+    public void setMerchantLevel(int level) { this.merchantLevel = level; }
+
+    /** 바닐라 {@code MerchantMenu#showProgressBar}. */
+    public boolean showProgressBar() { return showProgressBar; }
+
+    /** 바닐라 {@code MerchantMenu#setShowProgressBar}. */
+    public void setShowProgressBar(boolean show) { this.showProgressBar = show; }
+
+    /** 바닐라 {@code MerchantMenu#canRestock}. */
+    public boolean canRestock() { return canRestock; }
+
+    /** 바닐라 {@code MerchantMenu#setCanRestock}. */
+    public void setCanRestock(boolean canRestock) { this.canRestock = canRestock; }
+
+    /** 바닐라 {@code MerchantMenu#getTraderXp}: 상대 상인의 경험치. */
+    public int getTraderXp() { return trader.villagerXp(); }
+
+    /** 바닐라 {@code MerchantMenu#setXp}: 상대 상인의 경험치를 덮어쓴다. */
+    public void setXp(int xp) { trader.overrideXp(xp); }
+
+    /** 바닐라 {@code MerchantMenu#getFutureTraderXp}: 지금 고른 거래가 주게 될 경험치. */
+    public int getFutureTraderXp() { return tradeContainer.futureXp(); }
 }

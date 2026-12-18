@@ -11,6 +11,7 @@ import org.domi.furnace.server.entity.Mob;
 import org.domi.furnace.server.entity.Player;
 import org.domi.furnace.server.world.GameMode;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.levelgen.PhantomSpawner")
 public final class PhantomSpawner {
     private int nextTick;
 
@@ -60,6 +61,7 @@ public final class PhantomSpawner {
             if (!(Entities.create(level, "minecraft:phantom") instanceof Mob phantom)) continue;
             phantom.moveTo(spawnPos.x() + 0.5, spawnPos.y(), spawnPos.z() + 0.5, 0.0F, 0.0F);
             phantom.finalizeSpawn(random, difficulty);
+            if (phantom instanceof org.domi.furnace.server.entity.Phantom p) p.setSpawningEntity(player.uuid());   // Paper
             level.addFreshEntity(phantom.spawnReason("NATURAL"));
             count++;
         }

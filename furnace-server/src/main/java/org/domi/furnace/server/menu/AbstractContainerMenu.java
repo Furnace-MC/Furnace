@@ -10,7 +10,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.domi.furnace.server.entity.ItemStack;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.world.inventory.AbstractContainerMenu")
 public abstract class AbstractContainerMenu {
 
     public static final int SLOT_CLICKED_OUTSIDE = -999;
@@ -77,6 +79,12 @@ public abstract class AbstractContainerMenu {
         return data;
     }
 
+    /** 데이터 칸 {@code i} 의 지금 값(바닐라 창의 {@code ContainerData.get(i)} 를 읽는 getter 들이 쓴다). */
+    protected final int dataValue(int i) { return dataSlots.get(i).get(); }
+
+    /** 데이터 칸 {@code i} 에 값을 쓴다(바닐라 {@code ContainerData.set(i, v)}). */
+    protected final void setDataValue(int i, int value) { dataSlots.get(i).set(value); }
+
     /** 이 메뉴가 블록에 매인 컨테이너면 그 블록 좌표 {x,y,z}, 아니면 null — 클릭을 그 블록의 region 에서 처리하고 블록이 사라지면 닫는다. */
     public int[] containerBlockPos() { return null; }
 
@@ -86,7 +94,25 @@ public abstract class AbstractContainerMenu {
 
     public void setCarried(ItemStack stack) { carried = stack == null ? ItemStack.EMPTY : stack; }
 
+    /** CraftBukkit AbstractContainerMenu.checkReachable: false 면 stillValid 가 늘 참(플러그인이 force 로 연 블록 창 — 거리·블록을 보지 않는다). */
+    public boolean checkReachable = true;
+
+    /** 블록 창을 열 때 보낸 제목의 번역 키(container.crafting 등) — Paper 의 InventoryView#getTitle 이 그 키를 낸다. 모르면 null. */
+    public String titleKey;
+
+    /** CraftBukkit AbstractContainerMenu.broadcastCarriedItem: 지금 커서를 클라이언트가 안다고 적고 바로 보낸다(같아도 보낸다). */
+    public void broadcastCarriedItem() {
+        remoteCarried = carried;
+        if (synchronizer != null) synchronizer.sendCarriedChange(this, remoteCarried);
+    }
+
     public int getStateId() { return stateId; }
+
+    /** 바닐라 {@code AbstractContainerMenu#setItem}: 그 칸에 스택을 놓고 상태 번호를 맞춘다. */
+    public void setItem(int slot, int stateId, ItemStack stack) {
+        getSlot(slot).set(stack);
+        this.stateId = stateId;
+    }
 
     public int incrementStateId() {
         stateId = stateId + 1 & 32767;
@@ -237,7 +263,7 @@ public abstract class AbstractContainerMenu {
         return type == 1 || type == 2 && player.isCreative();
     }
 
-    protected void resetQuickCraft() {
+    public void resetQuickCraft() {
         quickcraftStatus = 0;
         quickcraftSlots.clear();
     }
@@ -573,6 +599,16 @@ public abstract class AbstractContainerMenu {
     public boolean clickMenuButton(MenuPlayer player, int id) { return false; }
 
     public abstract boolean stillValid(MenuPlayer player);
+
+    /**
+     * stillValid 가 거짓이라 창을 닫을 때의 까닭. 창이 매인 엔티티(상자 수레·말·상인)가 지워졌으면 Paper 는 UNLOADED
+     * (ServerLevel 의 엔티티 제거 훅이 보는 사람을 닫는다), 그 밖(멀어짐·블록 사라짐·거래 끝)은 CANT_USE.
+     */
+    public org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason invalidCloseReason() { return org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason.CANT_USE; }
+
+    protected static org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason reasonForEntity(org.domi.furnace.server.entity.Entity e) {
+        return e != null && e.isRemoved() ? org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason.UNLOADED : org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason.CANT_USE;
+    }
 
     /** 메뉴가 닫힐 때(removed): 커서에 든 것을 인벤토리로 돌려주거나(죽었으면 던진다) 비운다. */
     public void removed(MenuPlayer player) {

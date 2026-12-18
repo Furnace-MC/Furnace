@@ -13,11 +13,26 @@ import org.domi.furnace.server.world.gen.NoiseWorldSource;
  * @param infiniburn     영원히 타는 블록 태그(# 없이)
  * @param monsterSpawnLightMin monster_spawn_light_level 균등 범위의 아래(같으면 고정값 — 난수를 쓰지 않는다)
  */
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.dimension.DimensionType")
 public record DimensionType(String levelKey, String typeKey, int minY, int height, int logicalHeight, boolean hasSkyLight,
                             boolean hasCeiling, boolean ultraWarm, boolean natural, double coordinateScale, long fixedTime,
                             boolean bedWorks, boolean respawnAnchorWorks, boolean piglinSafe, NoiseWorldSource.Dimension gen,
                             String infiniburn, boolean hasRaids, int monsterSpawnLightMin, int monsterSpawnLightMax,
-                            int monsterSpawnBlockLightLimit) {
+                            int monsterSpawnBlockLightLimit, float ambientLight) {
+
+    /**
+     * ambient_light 를 따로 받지 않는 호출(시험·기존 코드)용 — 바닐라 내장 차원 타입 JSON 의 값(네더 0.1, 오버월드·엔드·동굴 0.0)으로 채운다.
+     * 플러그인 정의 타입은 {@link #fromDefinition} 이 정의의 값을 그대로 넘긴다.
+     */
+    public DimensionType(String levelKey, String typeKey, int minY, int height, int logicalHeight, boolean hasSkyLight,
+                         boolean hasCeiling, boolean ultraWarm, boolean natural, double coordinateScale, long fixedTime,
+                         boolean bedWorks, boolean respawnAnchorWorks, boolean piglinSafe, NoiseWorldSource.Dimension gen,
+                         String infiniburn, boolean hasRaids, int monsterSpawnLightMin, int monsterSpawnLightMax,
+                         int monsterSpawnBlockLightLimit) {
+        this(levelKey, typeKey, minY, height, logicalHeight, hasSkyLight, hasCeiling, ultraWarm, natural, coordinateScale, fixedTime,
+                bedWorks, respawnAnchorWorks, piglinSafe, gen, infiniburn, hasRaids, monsterSpawnLightMin, monsterSpawnLightMax,
+                monsterSpawnBlockLightLimit, "minecraft:the_nether".equals(typeKey) ? 0.1F : 0.0F);
+    }
 
     /** 바닐라 세 타입의 나머지 값은 typeKey 로 채운다(네더: 습격 없음·몬스터 빛 7 고정·블록 빛 15, 그 밖: 습격·0~7·0). */
     public DimensionType(String levelKey, String typeKey, int minY, int height, int logicalHeight, boolean hasSkyLight,
@@ -34,6 +49,42 @@ public record DimensionType(String levelKey, String typeKey, int minY, int heigh
                 "minecraft:the_nether".equals(typeKey) ? 7 : 0, 7,
                 "minecraft:the_nether".equals(typeKey) ? 15 : 0);
     }
+
+    // 이식 줄(value:v2, check=any)이 부르는 읽기 — 불변 레코드라 어느 스레드에서든 안전(PortAnyThread)
+    @org.domi.furnace.server.port.PortAnyThread
+    public boolean natural() { return natural; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public double coordinateScale() { return coordinateScale; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public boolean bedWorks() { return bedWorks; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public boolean respawnAnchorWorks() { return respawnAnchorWorks; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public boolean piglinSafe() { return piglinSafe; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public boolean hasRaids() { return hasRaids; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public int logicalHeight() { return logicalHeight; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public int monsterSpawnBlockLightLimit() { return monsterSpawnBlockLightLimit; }
+
+    @org.domi.furnace.server.port.PortAnyThread
+    public float ambientLight() { return ambientLight; }
+
+    /** DimensionType.hasFixedTime. */
+    @org.domi.furnace.server.port.PortAnyThread
+    public boolean hasFixedTime() { return fixedTime >= 0L; }
+
+    /** DimensionType.timeOfDay(dayTime) — 고정 시각이 있으면 그 값(바닐라 Level.getTimeOfDay 와 같은 식). */
+    @org.domi.furnace.server.port.PortAnyThread
+    public float timeOfDay(long dayTime) { return org.domi.furnace.server.block.B.timeOfDay(fixedTime, dayTime); }
 
     public static final DimensionType OVERWORLD = new DimensionType("minecraft:overworld", "minecraft:overworld", -64, 384, 384,
             true, false, false, true, 1.0, -1L, true, false, false, NoiseWorldSource.Dimension.OVERWORLD);
@@ -64,7 +115,7 @@ public record DimensionType(String levelKey, String typeKey, int minY, int heigh
     public DimensionType forLevel(String levelKey, NoiseWorldSource.Dimension gen) {
         return new DimensionType(levelKey, typeKey, minY, height, logicalHeight, hasSkyLight, hasCeiling, ultraWarm, natural, coordinateScale,
                 fixedTime, bedWorks, respawnAnchorWorks, piglinSafe, gen, infiniburn, hasRaids, monsterSpawnLightMin, monsterSpawnLightMax,
-                monsterSpawnBlockLightLimit);
+                monsterSpawnBlockLightLimit, ambientLight);
     }
 
     /** 플러그인이 등록한 차원 타입 정의(W2)로 서버 값을 만든다. */
@@ -72,7 +123,7 @@ public record DimensionType(String levelKey, String typeKey, int minY, int heigh
                                                NoiseWorldSource.Dimension gen) {
         return new DimensionType(levelKey, typeKey, d.minY(), d.height(), d.logicalHeight(), d.hasSkyLight(), d.hasCeiling(), d.ultraWarm(),
                 d.natural(), d.coordinateScale(), d.fixedTime().orElse(-1L), d.bedWorks(), d.respawnAnchorWorks(), d.piglinSafe(), gen,
-                d.infiniburn(), d.hasRaids(), d.monsterSpawnLightMin(), d.monsterSpawnLightMax(), d.monsterSpawnBlockLightLimit());
+                d.infiniburn(), d.hasRaids(), d.monsterSpawnLightMin(), d.monsterSpawnLightMax(), d.monsterSpawnBlockLightLimit(), d.ambientLight());
     }
 
     /** 습격 파일 이름(바닐라 Raids.getFileId: 엔드 타입이면 raids_end). */

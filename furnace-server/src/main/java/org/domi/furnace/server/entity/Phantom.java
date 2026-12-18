@@ -1,6 +1,7 @@
 // 바닐라 Phantom: 밤에 하늘에서 나타나는 날아다니는 몹. 기준점 위를 맴돌다가 플레이어를 향해 급강하해 공격한다. 크기(size)에 따라 몸집과 공격력이 커진다. 낮에 불탄다. 고양이를 무서워한다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -18,12 +19,13 @@ import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Phantom")
 public class Phantom extends FlyingMob implements Enemy {
 
     @Override
     protected boolean shouldDespawnInPeaceful() { return true; }
 
-    public static final int DATA_ID_SIZE = 16;
+    public static final int DATA_ID_SIZE = EntityDataIds.Phantom_ID_SIZE;
     private static final TargetingConditions DEFAULT_TARGETING = TargetingConditions.forCombat();
     private double[] moveTargetPoint = {0.0, 0.0, 0.0};
     private Pos anchorPoint = new Pos(0, 0, 0);
@@ -59,9 +61,31 @@ public class Phantom extends FlyingMob implements Enemy {
         entityData.define(DATA_ID_SIZE, SetEntityData.SERIALIZER_INT, 0);
     }
 
+    /** Paper Phantom.spawningEntity: 이 팬텀을 낸 플레이어(PhantomSpawner)의 UUID. */
+    private java.util.UUID spawningEntity;
+    private boolean shouldBurnInDay = true;
+
+    public java.util.UUID spawningEntity() { return spawningEntity; }
+
+    public void setSpawningEntity(java.util.UUID id) { spawningEntity = id; }
+
+    public boolean shouldBurnInDay() { return shouldBurnInDay; }
+
+    public void setShouldBurnInDay(boolean v) { shouldBurnInDay = v; }
+
+    public Pos anchorPoint() { return anchorPoint; }
+
+    public void setAnchorPoint(Pos p) { anchorPoint = p; }
+
     public void setPhantomSize(int size) {
-        entityData.set(DATA_ID_SIZE, Math.clamp(size, 0, 64));
-        updateAttributes();
+        entityData.set(DATA_ID_SIZE, Math.clamp(size, 0, 64));   // 훅이 크기·공격력을 맞춘다
+    }
+
+    /** Phantom.onSyncedDataUpdated: 크기 칸이 바뀌면 updatePhantomSizeInfo(크기 다시 재기 + 공격력). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_ID_SIZE) updateAttributes();
+        super.onSyncedDataUpdated(index);
     }
 
     private void updateAttributes() {
@@ -75,7 +99,7 @@ public class Phantom extends FlyingMob implements Enemy {
 
     @Override
     protected void aiStep() {
-        if (isAlive() && isSunBurnTick()) igniteForSeconds(8.0F);
+        if (shouldBurnInDay && isAlive() && isSunBurnTick()) igniteForSeconds(8.0F);
         super.aiStep();
     }
 
@@ -91,6 +115,8 @@ public class Phantom extends FlyingMob implements Enemy {
         super.readAdditionalSaveData(tag);
         if (tag.contains("AX")) anchorPoint = new Pos(tag.getIntOr0("AX"), tag.getIntOr0("AY"), tag.getIntOr0("AZ"));
         setPhantomSize(tag.getIntOr0("Size"));
+        if (tag.contains("Paper.SpawningEntity")) if (tag.tags().get("Paper.SpawningEntity") instanceof int[] a && a.length == 4) spawningEntity = org.domi.furnace.server.bossbar.CustomBossEvents.uuidFromInts(a);
+        if (tag.contains("Paper.ShouldBurnInDay")) shouldBurnInDay = tag.getBoolean("Paper.ShouldBurnInDay");
     }
 
     @Override
@@ -100,6 +126,8 @@ public class Phantom extends FlyingMob implements Enemy {
         tag.putInt("AY", anchorPoint.y());
         tag.putInt("AZ", anchorPoint.z());
         tag.putInt("Size", getPhantomSize());
+        if (spawningEntity != null) tag.putIntArray("Paper.SpawningEntity", org.domi.furnace.server.bossbar.CustomBossEvents.uuidToInts(spawningEntity));
+        if (!shouldBurnInDay) tag.putBoolean("Paper.ShouldBurnInDay", false);   // 기본값이면 쓰지 않는다
     }
 
     @Override
@@ -351,7 +379,7 @@ public class Phantom extends FlyingMob implements Enemy {
                 players.sort(Comparator.comparingDouble(Player::y).reversed());
                 for (Player p : players) {
                     if (canAttack(p, DEFAULT_TARGETING)) {
-                        setTarget(p);
+                        setTarget(p, TargetReason.CLOSEST_PLAYER, true);
                         return true;
                     }
                 }

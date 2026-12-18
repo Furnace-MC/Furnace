@@ -3,6 +3,7 @@
 // 클라이언트는 평소 칸 개수·블록·능력·위치를 먼저 바꿔 보므로(예측), "되돌려 보내는 패킷"이 나가야 화면이 어긋나지 않는다.
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.netty.buffer.ByteBuf;
@@ -87,7 +88,7 @@ class CancelResyncE2ETest {
 
     @BeforeAll
     static void install() {
-        ItemContext.install(new TagRegistries(RegistrySet.load("registries/1.21.1.txt")));
+        ItemContext.install(new TagRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     @BeforeEach
@@ -95,7 +96,7 @@ class CancelResyncE2ETest {
         sched = new FurnaceSchedulerImpl(50_000_000L, 1);
         core = TestServers.core(tmp, sched);
         host = core.plugins();
-        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/1.21.1.txt"), org.domi.furnace.server.world.ItemRegistry.load("items/1.21.1.txt"));
+        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt"), org.domi.furnace.server.world.ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt"));
         plugin.setEnabled(true);
         core.world().submitAtChunk(C00, r -> r.chunkAtBlocking(C00)).get(30, TimeUnit.SECONDS);
         join();
@@ -298,6 +299,46 @@ class CancelResyncE2ETest {
         await(BlockChangedAck.ID, k -> true, "ack");
         assertEquals(B.defaultState("minecraft:stone"), blockAt(gx, GY + 1, gz));
         assertEquals(4, count(HOT0));
+    }
+
+    @Test
+    void blockPlaceEventCarriesPlacedStateReplacedBlockItemAndHand() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        on(BlockPlaceEvent.class, e -> log.add(e.placedData().type() + "|" + e.replacedData().type() + "|" + e.item().type() + "x" + e.item().amount()
+                + "|" + e.isMainHand() + "|" + e.against().y()));
+        give(HOT0, "minecraft:stone", 5);
+        useItemOn(0, gx, GY, gz, 1, 7);
+        await(BlockChangedAck.ID, k -> true, "ack");
+        assertEquals(List.of("minecraft:stone|minecraft:air|minecraft:stonex5|true|" + GY), log, "놓일 상태·교체될 블록·손 아이템·손·맞닿은 칸");
+        // 왼손(오프핸드 칸 45)으로 놓으면 손이 거짓이다
+        log.clear();
+        give(45, "minecraft:dirt", 3);
+        useItemOn(1, gx, GY, gz + 1, 1, 8);   // 이미 stone 이 놓인 칸이 아닌 옆 바닥 윗면
+        await(BlockChangedAck.ID, k -> true, "ack 2");
+        assertEquals(1, log.size(), log.toString());
+        assertTrue(log.get(0).startsWith("minecraft:dirt|") && log.get(0).contains("dirtx3|false|"), log.get(0));
+    }
+
+    @Test
+    void dropEventCarriesTheNotYetSpawnedItemEntity() throws Exception {
+        give(HOT0, "minecraft:stick", 3);
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        on(PlayerDropItemEvent.class, e -> {
+            var it = e.entity();
+            log.add(it.type() + "|" + it.droppedItem().type() + "x" + it.droppedItem().amount() + "|" + it.pickupDelay() + "|" + e.item().amount());
+        });
+        playerAction(4, 0, 0, 0, 0, 0);   // DROP_ITEM(Q)
+        until(() -> !log.isEmpty(), "드롭 이벤트");
+        assertEquals(List.of("minecraft:item|minecraft:stickx1|40|1"), log, "이벤트가 던질 아이템 엔티티(줍기 지연 40)를 보인다");
+        until(() -> {
+            try {
+                return !at(r -> r.level().getEntities(null, new org.domi.furnace.server.entity.AABB(p.x() - 5, p.y() - 5, p.z() - 5, p.x() + 5, p.y() + 5, p.z() + 5),
+                        e -> e instanceof ItemEntity)).isEmpty();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }, "허용하면 그 엔티티가 월드에 들어간다");
+        assertEquals(2, count(HOT0));
     }
 
     // ------------------------------------------------------------------ 도우미(조건 기다리기)
@@ -632,6 +673,30 @@ class CancelResyncE2ETest {
         assertEquals(GameMode.SURVIVAL, p.gameMode());
     }
 
+    @Test
+    void spawnChangeCancelKeepsRespawnPoint() throws Exception {
+        int[] before = p.vitals().respawnPos();
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.player.PlayerSpawnChangeEvent.class, e -> log.add("change"));
+        on(org.domi.furnace.api.event.player.PlayerSetSpawnEvent.class, e -> { log.add("set"); e.setCancelled(true); });
+        assertFalse(p.vitals().setRespawnPosition("minecraft:overworld", new int[] {gx, GY + 1, gz}, 0f, true, false,
+                org.domi.furnace.api.event.player.PlayerSetSpawnEvent.Cause.PLUGIN));
+        assertEquals(List.of("change", "set"), log, "Paper: 바뀜 이벤트 먼저, 그다음 정함 이벤트");
+        assertArrayEquals(before, p.vitals().respawnPos(), "취소하면 리스폰 지점이 그대로");
+    }
+
+    @Test
+    void spawnChangeEventCancelKeepsRespawnPoint() throws Exception {
+        int[] before = p.vitals().respawnPos();
+        on(org.domi.furnace.api.event.player.PlayerSpawnChangeEvent.class, e -> e.setCancelled(true));
+        List<Boolean> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.player.PlayerSetSpawnEvent.class, e -> seen.add(e.isCancelled()));
+        assertFalse(p.vitals().setRespawnPosition("minecraft:overworld", new int[] {gx, GY + 2, gz}, 0f, true, false,
+                org.domi.furnace.api.event.player.PlayerSetSpawnEvent.Cause.PLUGIN));
+        assertEquals(List.of(true), seen, "Paper: 앞 이벤트의 취소가 정함 이벤트에 옮겨 간다");
+        assertArrayEquals(before, p.vitals().respawnPos());
+    }
+
     // ------------------------------------------------------------------ 불 붙이기·창 열기·채팅·명령
 
     @Test
@@ -662,6 +727,21 @@ class CancelResyncE2ETest {
     }
 
     @Test
+    void tradeSelectCancelKeepsSelectionAndResendsWindow() throws Exception {
+        var merchant = new org.domi.furnace.server.trade.PluginMerchant(org.domi.furnace.api.text.Text.text("Shop"));
+        p.inventoryHost().openMerchant(merchant, org.domi.furnace.api.text.Text.text("Shop"), 1);
+        until(() -> p.containerMenu() instanceof org.domi.furnace.server.menu.MerchantMenu, "거래 창 열림");
+        List<Integer> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.inventory.TradeSelectEvent.class, e -> { log.add(e.index()); e.setCancelled(true); });
+        drain();
+        out.clear();
+        send(frame(org.domi.furnace.server.net.protocol.PacketIds.PLAY_SERVERBOUND_SELECT_TRADE, b -> Types.writeVarInt(b, 1)));
+        await(ContainerSetContent.ID, k -> true, "거래 창 전체 재전송");
+        assertEquals(List.of(1), log);
+        assertEquals(0, ((org.domi.furnace.server.menu.MerchantMenu) p.containerMenu()).tradeContainer().selectionHint(), "취소하면 고른 거래 번호가 그대로");
+    }
+
+    @Test
     void commandPreprocessCancelRunsNothing() throws Exception {
         List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
         on(org.domi.furnace.api.event.player.PlayerCommandPreprocessEvent.class, e -> { log.add(e.message()); e.setCancelled(true); });
@@ -669,6 +749,19 @@ class CancelResyncE2ETest {
         until(() -> !log.isEmpty(), "명령 사전 처리 이벤트");
         assertEquals(List.of("/me waves"), log);
         assertTrue(none(org.domi.furnace.server.net.protocol.play.SystemChat.ID, k -> true), "취소하면 명령이 실행되지 않는다(/me 의 알림이 없다)");
+    }
+
+    @Test
+    void sendSuggestionsCancelSendsNoResponse() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.player.AsyncPlayerSendSuggestionsEvent.class, e -> { log.add(e.buffer()); e.setCancelled(true); });
+        send(frame(org.domi.furnace.server.net.protocol.PacketIds.PLAY_SERVERBOUND_COMMAND_SUGGESTION, b -> {
+            Types.writeVarInt(b, 7);
+            Types.writeString(b, "/ti");
+        }));
+        until(() -> !log.isEmpty(), "자동완성 응답 이벤트");
+        assertEquals(List.of("/ti"), log);
+        assertTrue(none(org.domi.furnace.server.net.protocol.play.CommandSuggestionsResponse.ID, k -> true), "취소하면 자동완성 응답이 가지 않는다");
     }
 
     @Test

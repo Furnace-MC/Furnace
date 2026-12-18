@@ -16,11 +16,12 @@ import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.vehicle.AbstractMinecart")
 public abstract class AbstractMinecart extends Entity {
 
     /** VehicleEntity: 8 맞은 시간, 9 맞은 방향, 10 피해. AbstractMinecart: 11 표시 블록(상태 번호), 12 표시 높이, 13 사용자 표시 블록 여부. */
-    public static final int DATA_ID_HURT = 8, DATA_ID_HURTDIR = 9, DATA_ID_DAMAGE = 10, DATA_ID_DISPLAY_BLOCK = 11, DATA_ID_DISPLAY_OFFSET = 12,
-            DATA_ID_CUSTOM_DISPLAY = 13;
+    public static final int DATA_ID_HURT = EntityDataIds.VehicleEntity_DATA_ID_HURT, DATA_ID_HURTDIR = EntityDataIds.VehicleEntity_DATA_ID_HURTDIR, DATA_ID_DAMAGE = EntityDataIds.VehicleEntity_DATA_ID_DAMAGE, DATA_ID_DISPLAY_BLOCK = EntityDataIds.AbstractMinecart_DATA_ID_DISPLAY_BLOCK, DATA_ID_DISPLAY_OFFSET = EntityDataIds.AbstractMinecart_DATA_ID_DISPLAY_OFFSET,
+            DATA_ID_CUSTOM_DISPLAY = EntityDataIds.AbstractMinecart_DATA_ID_CUSTOM_DISPLAY;
 
     /** AbstractMinecart.Type: 순번 그대로. */
     public enum Type { RIDEABLE, CHEST, FURNACE, TNT, SPAWNER, HOPPER, COMMAND_BLOCK }
@@ -139,12 +140,22 @@ public abstract class AbstractMinecart extends Entity {
     @Override public boolean isPickable() { return !isRemoved(); }
 
     /** canCollideWith = Boat.canVehicleCollide. */
-    public boolean canCollideWith(Entity e) { return (e.canBeCollidedWith() || e.isPushable()) && !isPassengerOfSameVehicle(e); }
+    @Override public boolean canCollideWith(Entity e) { return (e.canBeCollidedWith() || e.isPushable()) && !isPassengerOfSameVehicle(e); }
+
+    @Override public boolean canCollideWithPlayer(Player p) { return p.isPushableByEntities() && !isPassengerOfSameVehicle(p); }
+
+    @Override public boolean collidesOnlyWithHardColliders() { return false; }
 
     @Override protected double defaultGravity() { return isInWater() ? 0.005 : 0.04; }
 
     /** getMaxSpeed: 물속 4, 아니면 8 블록/초. */
-    protected double getMaxSpeed() { return (isInWater() ? 4.0 : 8.0) / 20.0; }
+    protected double getMaxSpeed() { return isInWater() ? maxSpeed / 2.0 : maxSpeed; }
+
+    /** Paper 필드: 최고 속도(기본 0.4 = 바닐라 8 블록/초)·빈 수레 감속·탈선 속도 배율(기본 0.5)·비행 속도 배율(기본 0.95). */
+    public double maxSpeed = 0.4;
+    public boolean slowWhenEmpty = true;
+    public double derailedX = 0.5, derailedY = 0.5, derailedZ = 0.5;
+    public double flyingX = 0.95, flyingY = 0.95, flyingZ = 0.95;
 
     /** getBlockSpeedFactor: 레일 위면 1. */
     @Override
@@ -177,7 +188,7 @@ public abstract class AbstractMinecart extends Entity {
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, attacker);   // VehicleEntity.hurt: source.getEntity()
         boolean creative = attacker instanceof Player p && p.vitals().isCreative();
         if ((creative || !(getDamage() > 40.0F)) && !shouldSourceDestroy(source)) {
-            if (creative) discard();
+            if (creative) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         } else {
             destroy(source, attacker);
         }
@@ -290,9 +301,9 @@ public abstract class AbstractMinecart extends Entity {
     protected void comeOffTrack() {
         double d = getMaxSpeed();
         setDeltaMovement(Math.clamp(vx(), -d, d), vy(), Math.clamp(vz(), -d, d));
-        if (onGround()) setDeltaMovement(vx() * 0.5, vy() * 0.5, vz() * 0.5);
+        if (onGround()) setDeltaMovement(vx() * derailedX, vy() * derailedY, vz() * derailedZ);
         move(MOVER_SELF, vx(), vy(), vz());
-        if (!onGround()) setDeltaMovement(vx() * 0.95, vy() * 0.95, vz() * 0.95);
+        if (!onGround()) setDeltaMovement(vx() * flyingX, vy() * flyingY, vz() * flyingZ);
     }
 
     /** moveAlongTrack(pos, state): 바닐라 1.21.1 그대로. */
@@ -429,7 +440,7 @@ public abstract class AbstractMinecart extends Entity {
 
     /** applyNaturalSlowdown: 탔으면 0.997, 아니면 0.96(세로는 0), 물속이면 0.95 배 더. */
     protected void applyNaturalSlowdown() {
-        double d = isVehicle() ? 0.997 : 0.96;
+        double d = isVehicle() || !slowWhenEmpty ? 0.997 : 0.96;
         double x = vx() * d, y = vy() * 0.0, z = vz() * d;
         if (isInWater()) {
             x *= 0.95F;
@@ -571,7 +582,7 @@ public abstract class AbstractMinecart extends Entity {
                     if (DismountHelper.isBlockFloorValid(h)) {
                         double vx = m.x() + 0.5, vy = m.y() + h, vz = m.z() + 0.5;
                         AABB box = new AABB(vx - hw, vy, vz - hw, vx + hw, vy + poses[pi][1], vz + hw);
-                        if (DismountHelper.canDismountTo(level, box)) return new Vec3(vx, vy, vz);   // TODO(자세): 고른 자세로 승객 자세 바꾸기
+                        if (DismountHelper.canDismountTo(level, r, box)) return new Vec3(vx, vy, vz);   // TODO(자세): 고른 자세로 승객 자세 바꾸기
                     }
                 }
             }

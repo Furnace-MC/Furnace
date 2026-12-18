@@ -4,6 +4,7 @@
 // 그 항목이 서버 쪽에 켜 둔 상태(날씨 성질·스폰 목록)는 걷어 낸다. 핫 리로드로 다시 켜지면 같은 키가 다시 활성이 된다.
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.server.i18n.Lang;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,6 +73,23 @@ public final class GameRegistryStore {
         return base.withExtras(extras);
     }
 
+    /**
+     * 시작 뒤 늦은 바이옴 등록(Paper 에서 플러그인이 바이옴 레지스트리 얼림을 풀고 넣는 길 — Terra 등). 세트의 늦은 꼬리 끝에 붙이고
+     * 서버 쪽 상태(날씨 성질·스폰 목록)를 켠다. 번호를 돌려준다. 꼬리가 닫혔으면(첫 접속 뒤) 바닐라처럼 IllegalStateException.
+     * 키 이름공간은 묻지 않는다(Paper 도 묻지 않는다).
+     */
+    public synchronized int registerLateBiome(RegistrySet set, String owner, String key, BiomeDefinition definition) {
+        if (definition == null) throw new NullPointerException("definition");
+        if (key == null || !KEY.matcher(key).matches()) throw new IllegalArgumentException("invalid key format (namespace:path): " + key);
+        GameRegistryCodec.validate(definition);
+        if (biomes.containsKey(key)) throw new IllegalArgumentException("biome key already exists: " + key);
+        int id = set.appendLate(BIOME_REGISTRY, key, GameRegistryCodec.biome(definition));
+        Entry<BiomeDefinition> e = new Entry<>(key, owner, definition);
+        biomes.put(key, e);
+        activate(e);
+        return id;
+    }
+
     public synchronized Entry<BiomeDefinition> biome(String key) { return biomes.get(key); }
 
     public synchronized Entry<DimensionTypeDefinition> dimensionType(String key) { return dimensionTypes.get(key); }
@@ -119,9 +137,9 @@ public final class GameRegistryStore {
         }
 
         private GameRegistryHooks.DataRegistrar data() {
-            if (!open) throw new IllegalStateException("게임 레지스트리 등록기는 훅이 도는 동안만 쓸 수 있다");
+            if (!open) throw new IllegalStateException("the game registry registrar can only be used while the hook runs");
             GameRegistryHooks.DataRegistrar d = data;
-            if (d == null) throw new IllegalStateException("데이터 주도 레지스트리 항목은 서버 시작 때만 더할 수 있다");
+            if (d == null) throw new IllegalStateException("data-driven registry entries can only be added during server start");
             return d;
         }
 
@@ -143,9 +161,9 @@ public final class GameRegistryStore {
         private String fullKey(String key) {
             if (key == null) throw new NullPointerException("key");
             String full = key.indexOf(':') < 0 ? namespace + ":" + key : key;
-            if (!KEY.matcher(full).matches()) throw new IllegalArgumentException("키 형식이 잘못됐다(namespace:path): " + key);
+            if (!KEY.matcher(full).matches()) throw new IllegalArgumentException("invalid key format (namespace:path): " + key);
             if (!full.startsWith(namespace + ":")) {
-                throw new IllegalArgumentException("키의 namespace 는 이 플러그인의 '" + namespace + "' 여야 한다: " + key);
+                throw new IllegalArgumentException("the key namespace must be this plugin's '" + namespace + "': " + key);
             }
             return full;
         }
@@ -153,21 +171,21 @@ public final class GameRegistryStore {
         @Override
         public String registerBiome(String key, BiomeDefinition definition) {
             if (definition == null) throw new NullPointerException("definition");
-            if (!open) throw new IllegalStateException("게임 레지스트리 등록기는 훅이 도는 동안만 쓸 수 있다");
+            if (!open) throw new IllegalStateException("the game registry registrar can only be used while the hook runs");
             String full = fullKey(key);
             GameRegistryCodec.validate(definition);
             synchronized (GameRegistryStore.this) {
                 Entry<BiomeDefinition> old = biomes.get(full);
                 if (!frozen) {
-                    if (old != null || vanilla.indexOf(BIOME_REGISTRY, full) >= 0) throw new IllegalArgumentException("이미 있는 바이옴 키: " + full);
+                    if (old != null || vanilla.indexOf(BIOME_REGISTRY, full) >= 0) throw new IllegalArgumentException("biome key already exists: " + full);
                     old = new Entry<>(full, owner, definition);
                     biomes.put(full, old);
                 } else {
                     if (old == null || !old.owner.equals(owner)) {
-                        throw new IllegalStateException("레지스트리가 고정돼 새 바이옴 '" + full + "' 을 더할 수 없다 — 서버를 다시 시작해야 한다");
+                        throw new IllegalStateException("the registry is frozen; cannot add the new biome '" + full + "' - restart the server");
                     }
                     if (!old.definition.equals(definition)) {
-                        logger.warning("바이옴 '" + full + "' 정의가 바뀌었다 — 서버 쪽은 지금부터 새 정의를 쓰지만 이미 접속한 클라이언트는 다시 접속해야 바뀐 색·소리를 받는다");
+                        logger.warning(Lang.t("registry.biome-changed", full));
                     }
                     old.definition = definition;
                     old.active = true;
@@ -180,19 +198,19 @@ public final class GameRegistryStore {
         @Override
         public String registerDimensionType(String key, DimensionTypeDefinition definition) {
             if (definition == null) throw new NullPointerException("definition");
-            if (!open) throw new IllegalStateException("게임 레지스트리 등록기는 훅이 도는 동안만 쓸 수 있다");
+            if (!open) throw new IllegalStateException("the game registry registrar can only be used while the hook runs");
             String full = fullKey(key);
             synchronized (GameRegistryStore.this) {
                 Entry<DimensionTypeDefinition> old = dimensionTypes.get(full);
                 if (!frozen) {
-                    if (old != null || vanilla.indexOf(DIMENSION_TYPE_REGISTRY, full) >= 0) throw new IllegalArgumentException("이미 있는 차원 타입 키: " + full);
+                    if (old != null || vanilla.indexOf(DIMENSION_TYPE_REGISTRY, full) >= 0) throw new IllegalArgumentException("dimension type key already exists: " + full);
                     dimensionTypes.put(full, new Entry<>(full, owner, definition));
                 } else {
                     if (old == null || !old.owner.equals(owner)) {
-                        throw new IllegalStateException("레지스트리가 고정돼 새 차원 타입 '" + full + "' 을 더할 수 없다 — 서버를 다시 시작해야 한다");
+                        throw new IllegalStateException("the registry is frozen; cannot add the new dimension type '" + full + "' - restart the server");
                     }
                     if (!old.definition.equals(definition)) {
-                        logger.warning("차원 타입 '" + full + "' 정의가 바뀌었다 — 이미 접속한 클라이언트는 다시 접속해야 받는다");
+                        logger.warning(Lang.t("registry.dimension-type-changed", full));
                     }
                     old.definition = definition;
                     old.active = true;
@@ -220,7 +238,7 @@ public final class GameRegistryStore {
     private static void activate(Entry<BiomeDefinition> e) {
         BiomeDefinition d = e.definition;
         BiomeWeather.putCustom(e.key, new BiomeWeather.Climate(d.temperature(),
-                d.temperatureModifier() == BiomeDefinition.TemperatureModifier.FROZEN, d.hasPrecipitation()));
+                d.temperatureModifier() == BiomeDefinition.TemperatureModifier.FROZEN, d.hasPrecipitation(), d.downfall()));
         Map<MobCategory, List<BiomeSpawns.SpawnerData>> spawners = new java.util.EnumMap<>(MobCategory.class);
         for (var c : d.spawners().entrySet()) {
             List<BiomeSpawns.SpawnerData> list = new ArrayList<>();

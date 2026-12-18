@@ -37,7 +37,9 @@ import org.domi.furnace.server.entity.Rider;
 import org.domi.furnace.server.loot.LootFunction;
 import org.domi.furnace.server.loot.LootParams;
 import org.domi.furnace.server.world.RegionLevel;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.server.commands.ItemCommands")
 public final class ItemSlotCommands {
     private ItemSlotCommands() {}
 
@@ -129,7 +131,7 @@ public final class ItemSlotCommands {
             return EntityArgument.findRiders(c, "source", true).thenCompose(list -> {
                 Rider r = list.get(0);
                 if (r instanceof Player p) {
-                    synchronized (p.menuLock()) {
+                    try (var menuHeld = p.menuLock().hold()) {
                         return getEntityItem(r, slot);
                     }
                 }
@@ -219,7 +221,7 @@ public final class ItemSlotCommands {
             List<CompletableFuture<ItemStack>> fs = new ArrayList<>(targets.size());
             for (Rider r : targets) {
                 if (r instanceof Player p) {
-                    synchronized (p.menuLock()) {
+                    try (var menuHeld = p.menuLock().hold()) {
                         var access = ItemSlots.of(p, slot);
                         ItemStack res = access == null ? null : work.apply(access);
                         if (res != null) ItemSlots.afterPlayerChange(p);

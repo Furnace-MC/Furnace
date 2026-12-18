@@ -6,6 +6,7 @@ package org.domi.furnace.server.entity;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause;
 import org.domi.furnace.server.entity.damage.CombatRules;
 import org.domi.furnace.server.entity.damage.CombatTracker;
 import org.domi.furnace.server.entity.damage.DamageSource;
@@ -36,10 +37,19 @@ public final class PlayerVitals {
     public interface Env {
         Difficulty difficulty();
 
+        /** 그 차원 월드의 난이도(Paper: 플레이어가 있는 레벨의 level.dat). */
+        default Difficulty difficulty(String dimension) { return difficulty(); }
+
         boolean gameRule(String name);
 
         /** 서버 설정 pvp(전용 서버에서 스폰 무적이 낙하 피해를 막지 않는 조건). */
         boolean pvp();
+
+        /** 그 차원 월드의 pvp(플러그인이 월드별로 바꿀 수 있다, Paper Level.pvpMode). */
+        default boolean pvp(String dimension) { return pvp(); }
+
+        /** 그 차원 월드의 플러그인 켬·끔 값(허공 피해). */
+        default org.domi.furnace.server.world.WorldToggles toggles(String dimension) { return org.domi.furnace.server.world.WorldToggles.NONE; }
 
         /** 접속자 전원에게 시스템 메시지(콘솔 기록 포함) — 바닐라 PlayerList.broadcastSystemMessage. */
         void broadcastSystemMessage(Text message);
@@ -152,10 +162,20 @@ public final class PlayerVitals {
     private double[] impulsePos;
     /** 지금 처리 중인 이동 표본의 y(위치 패킷이 쌓여 있어도 그 시점 높이로 비교). NaN 이면 플레이어 현재 y. */
     private double moveY = Double.NaN;
-    private int invulnerableTime, hurtTime, deathTime, tickCount;
+    private int invulnerableTime, hurtTime, hurtDuration, deathTime, tickCount;
 
     /** 틱마다 올라가는 시계(같은 틱 안의 밀침을 쌓는 기준). */
     public synchronized int tickCount() { return tickCount; }
+
+    /** 바닐라 LivingEntity.hurtTime(플러그인 필드 리다이렉트 — 어느 스레드에서든, 이 잠금으로). */
+    public synchronized int hurtTime() { return hurtTime; }
+
+    public synchronized void hurtTime(int v) { hurtTime = v; }
+
+    /** 바닐라 LivingEntity.hurtDuration: 맞을 때 10(저장하지 않는다). */
+    public synchronized int hurtDuration() { return hurtDuration; }
+
+    public synchronized void hurtDuration(int v) { hurtDuration = v; }
     private int spawnInvulnerableTime = SPAWN_INVULNERABLE_TICKS;
     private float lastHurt;
     private boolean invulnerableFlag;          // 엔티티 NBT "Invulnerable"
@@ -244,6 +264,19 @@ public final class PlayerVitals {
         if (tag.containsNumber("Air")) air = tag.getShort("Air");
         ticksFrozen = tag.getIntOr0("TicksFrozen");
         fallDistance = tag.getFloat("FallDistance");
+        visualFire = tag.getBoolean("HasVisualFire");
+        persist = !tag.contains("Bukkit.persist") || tag.getBoolean("Bukkit.persist");
+        if (tag.contains("Bukkit.invisible")) persistentInvisibility = tag.getBoolean("Bukkit.invisible");
+        if (tag.contains("Paper.FreezeLock")) freezeLocked = tag.getBoolean("Paper.FreezeLock");
+        if (tag.tags().get("Paper.Origin") instanceof org.domi.furnace.server.net.io.nbt.NbtList o && o.size() == 3 && o.get(0) instanceof Double && o.get(1) instanceof Double && o.get(2) instanceof Double) {
+            spawnOrigin = new double[] {(Double) o.get(0), (Double) o.get(1), (Double) o.get(2)};
+            spawnOriginWorld = OriginWorld.read(tag);
+        }
+        if (tag.contains("Paper.FrictionState")) {
+            frictionState = java.util.Arrays.asList(LivingEntity.FRICTION_NAMES).indexOf(tag.getString("Paper.FrictionState"));
+            if (frictionState < 0) frictionState = 0;
+        }
+        if (tag.contains("Bukkit.MaxAirSupply")) maxAir = tag.getIntOr0("Bukkit.MaxAirSupply");
         ignoreFallFromImpulse = tag.getBoolean("ignore_fall_damage_from_current_explosion");
         impulseGrace = tag.getIntOr0("current_impulse_context_reset_grace_time");
         spawnExtraParticlesOnFall = tag.getBoolean("spawn_extra_particles_on_fall");
@@ -290,6 +323,22 @@ public final class PlayerVitals {
     }
 
     /**
+     * Paper loadData(살아 있는 플레이어에 파일 다시 입히기): {@link #load} 와 같되 바닐라 readAdditionalSaveData 처럼 파일에 없는 지금 효과는
+     * 남긴다(activeEffects 를 비우지 않는다). 읽은 효과는 클라이언트에 알리고, 체력·허기·경험치는 다음 틱에 다시 보낸다.
+     */
+    public synchronized void reload(NbtCompound tag) {
+        var before = new java.util.LinkedHashMap<>(effects);
+        load(tag);
+        for (MobEffectInstance e : effects.values()) {
+            pendingEffectPackets.add(org.domi.furnace.server.net.protocol.play.UpdateMobEffect.of(player.entityId(), e, false));
+        }
+        before.forEach(effects::putIfAbsent);
+        lastSentHealth = -1.0e8f;
+        lastSentFood = -99999999;
+        lastSentExp = -1;
+    }
+
+    /**
      * 바닐라 ServerPlayer.loadGameTypes + calculateGameModeForNewPlayer: force-gamemode 면 서버 기본값, 아니면 저장값,
      * 저장값이 없으면 서버 기본값. 이전 모드는 저장값 그대로.
      */
@@ -321,6 +370,21 @@ public final class PlayerVitals {
         if (ticksFrozen > 0) tag.putInt("TicksFrozen", ticksFrozen);
         else tag.tags().remove("TicksFrozen");
         tag.putFloat("FallDistance", fallDistance);
+        flag(tag, "HasVisualFire", visualFire);
+        if (!persist) tag.putBoolean("Bukkit.persist", false);
+        else tag.tags().remove("Bukkit.persist");
+        flag(tag, "Bukkit.invisible", persistentInvisibility);
+        flag(tag, "Paper.FreezeLock", freezeLocked);
+        if (spawnOrigin != null) {   // Paper Entity#getOrigin (엔티티와 같은 키)
+            var o = new org.domi.furnace.server.net.io.nbt.NbtList(org.domi.furnace.server.net.io.nbt.NbtIo.TAG_DOUBLE);
+            for (double d : spawnOrigin) o.add(d);
+            tag.putList("Paper.Origin", o);
+            OriginWorld.write(tag, spawnOriginWorld);
+        }
+        if (frictionState != 0) tag.putString("Paper.FrictionState", LivingEntity.FRICTION_NAMES[frictionState]);
+        else tag.tags().remove("Paper.FrictionState");
+        if (maxAir != MAX_AIR) tag.putInt("Bukkit.MaxAirSupply", maxAir);
+        else tag.tags().remove("Bukkit.MaxAirSupply");
         tag.putBoolean("ignore_fall_damage_from_current_explosion", ignoreFallFromImpulse);
         tag.putInt("current_impulse_context_reset_grace_time", impulseGrace);
         tag.putBoolean("spawn_extra_particles_on_fall", spawnExtraParticlesOnFall);
@@ -392,6 +456,23 @@ public final class PlayerVitals {
 
     public synchronized org.domi.furnace.server.net.protocol.play.PlayerAbilities abilitiesPacket() { return abilities.packet(); }
 
+    /** 능력의 사본(NMS shim 의 getAbilities). 아무 스레드. */
+    public synchronized Abilities abilitiesCopy() {
+        Abilities a = new Abilities();
+        a.copyFrom(abilities);
+        return a;
+    }
+
+    /** 능력을 통째로 바꾼다(NMS shim — 바닐라는 같은 객체의 필드를 고친다). send 면 바닐라 onUpdateAbilities 처럼 능력 패킷을 보낸다. 아무 스레드. */
+    public void setAbilities(Abilities values, boolean send) {
+        Packet pkt;
+        synchronized (this) {
+            abilities.copyFrom(values);
+            pkt = abilities.packet();
+        }
+        if (send) player.send(pkt);
+    }
+
     /**
      * 바닐라 ServerPlayer.setGameMode: 같으면 false. 바꾸면 능력 → 탭 목록(전원) → 게임 이벤트 3 → 능력 순으로 알린다.
      */
@@ -421,9 +502,38 @@ public final class PlayerVitals {
         abilities.flying = flying && abilities.mayfly;
     }
 
+    /**
+     * 플러그인이 비행 상태를 바꾼다(Paper CraftPlayer.setFlying): 날 수 없는데 true 면 IllegalArgumentException,
+     * 값이 실제로 바뀔 때만 능력 패킷을 보낸다.
+     */
+    public void setFlyingByPlugin(boolean value) {
+        Packet pkt;
+        synchronized (this) {
+            if (!abilities.mayfly && value) throw new IllegalArgumentException("Player is not allowed to fly (check #getAllowFlight())");
+            if (abilities.flying == value) return;
+            abilities.flying = value;
+            pkt = abilities.packet();
+        }
+        player.send(pkt);
+    }
+
+    /** 플러그인이 비행 허가를 바꾼다(Paper CraftPlayer.setAllowFlight): 허가를 끄면 비행도 끝낸다. 값이 같아도 능력 패킷을 보낸다. */
+    public void setMayfly(boolean value) {
+        Packet pkt;
+        synchronized (this) {
+            if (abilities.flying && !value) abilities.flying = false;
+            abilities.mayfly = value;
+            pkt = abilities.packet();
+        }
+        player.send(pkt);
+    }
+
     // ------------------------------------------------------------------ 체력·피해
 
     public synchronized float health() { return health; }
+
+    /** 지금 체력·허기·포화를 그대로 담은 SetHealth(Paper CraftPlayer.sendHealthUpdate — 마지막 보낸 값 기록은 건드리지 않는다). */
+    public synchronized SetHealth currentHealthPacket() { return new SetHealth(health, food.foodLevel(), food.saturationLevel()); }
 
     public boolean isDeadOrDying() { return health <= 0.0f; }
 
@@ -434,6 +544,30 @@ public final class PlayerVitals {
     public synchronized float saturation() { return food.saturationLevel(); }
 
     public synchronized float exhaustion() { return food.exhaustionLevel(); }
+
+    /** Paper Player.flyingFallDamage(TriState — null 은 NOT_SET, 저장 안 함). */
+    private Boolean flyingFallDamage;
+
+    public synchronized Boolean flyingFallDamage() { return flyingFallDamage; }
+
+    public synchronized void setFlyingFallDamage(Boolean v) { flyingFallDamage = v; }
+
+    /** Paper setSaturation·setExhaustion·회복 주기: FoodData 필드 그대로(범위 검사 없음 — Paper 와 같다). */
+    public synchronized void setSaturation(float v) { food.saturationLevel(v); }
+
+    public synchronized void setExhaustion(float v) { food.exhaustionLevel(v); }
+
+    public synchronized int saturatedRegenRate() { return food.saturatedRegenRate(); }
+
+    public synchronized void setSaturatedRegenRate(int v) { food.saturatedRegenRate(v); }
+
+    public synchronized int unsaturatedRegenRate() { return food.unsaturatedRegenRate(); }
+
+    public synchronized void setUnsaturatedRegenRate(int v) { food.unsaturatedRegenRate(v); }
+
+    public synchronized int starvationRate() { return food.starvationRate(); }
+
+    public synchronized void setStarvationRate(int v) { food.starvationRate(v); }
 
     public synchronized int air() { return air; }
 
@@ -564,19 +698,41 @@ public final class PlayerVitals {
         return b > 0.0 && player.random().nextDouble() >= 1.0 / (b + 1.0) ? current : current - 1;
     }
 
-    /** 최대 흡수량: 흡수 효과 4 × (단계+1). */
-    private float maxAbsorptionLocked() {
-        MobEffectInstance ab = effects.get(MobEffect.ABSORPTION);
-        return ab == null ? 0.0f : 4.0f * (ab.amplifier() + 1);
+    // 최대 흡수 속성의 입력: 기본값과 효과 밖 수정자(장비·/attribute·플러그인)는 Player 가 넘기고, 효과 수정자(흡수 4 × (단계+1))는 지금 효과로 더한다
+    private volatile double absorptionBase;
+    private volatile java.util.List<org.domi.furnace.server.attribute.AttributeModifier> absorptionExtra = java.util.List.of();
+
+    /** 최대 흡수 속성 입력(소유 region 스레드). 최대가 줄었으면 흡수량을 자른다(LivingEntity.onAttributeUpdated). */
+    public synchronized void absorptionInputs(double base, java.util.List<org.domi.furnace.server.attribute.AttributeModifier> extra) {
+        this.absorptionBase = base;
+        this.absorptionExtra = java.util.List.copyOf(extra);
+        if (absorption > maxAbsorptionLocked()) absorption = maxAbsorptionLocked();
     }
+
+    /** getMaxAbsorption: generic.max_absorption 값. */
+    private float maxAbsorptionLocked() {
+        var attr = org.domi.furnace.server.attribute.Attribute.MAX_ABSORPTION;
+        if (effects.isEmpty() && absorptionExtra.isEmpty()) return (float) attr.sanitize(absorptionBase);
+        java.util.Map<String, org.domi.furnace.server.attribute.AttributeModifier> mods = PlayerAttributes.effectModifiers(attr, new java.util.ArrayList<>(effects.values()));
+        for (var m : absorptionExtra) mods.put(m.id(), m);
+        return (float) PlayerAttributes.compute(attr, absorptionBase, mods.values());
+    }
+
+    /** setAbsorptionAmount: NaN 이면 0, 0 ~ 최대 흡수로 자른다. */
+    public synchronized void setAbsorption(float amount) { setAbsorptionLocked(Float.isNaN(amount) ? 0.0f : amount); }
 
     private void setAbsorptionLocked(float a) { absorption = Math.clamp(a, 0.0f, maxAbsorptionLocked()); }
 
     public synchronized float absorption() { return absorption; }
 
     /** 바닐라 LivingEntity.heal: 살아 있을 때만. */
-    public synchronized void heal(float amount) {
-        if (health > 0.0f) setHealthRaw(health + amount);
+    public synchronized void heal(float amount) { heal(amount, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.CUSTOM, false); }
+
+    /** Paper heal(amount, reason, fast): EntityRegainHealthEvent(접속 중 플레이어), 취소 아니면 지금 체력 + 정한 양. */
+    public synchronized void heal(float amount, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason reason, boolean fastRegen) {
+        if (health <= 0.0f) return;
+        double a = player.isDetached() ? amount : env.gameEvents().regainHealth(player, amount, reason, fastRegen);
+        if (!Double.isNaN(a)) setHealthRaw(health + (float) a);
     }
 
     /** 바닐라 Player.canEat(ignoreHunger): 무적 능력이거나 배고픔 무시거나 배고플 때. */
@@ -670,6 +826,27 @@ public final class PlayerVitals {
         return r;
     }
 
+    /**
+     * 몹·투사체가 때린 피해 + 바닐라 LivingEntity.hurt 의 기본 넉백 0.4(새 피해이고 no_knockback 이 아닐 때).
+     * 방향: 직접 엔티티가 투사체면 -hurtKnockbackDirection, 아니면 (직접 엔티티 또는 원인) 위치 − 자기 위치, 둘 다 없으면 (0, 0).
+     */
+    public boolean hurtWithBaseKnockback(DamageType type, float amount, Targetable attacker, Shields.Source shield, Entity direct) {
+        boolean r = hurt(type, amount, attacker, shield);
+        if (lastHurtFresh && !type.noKnockback()) {
+            if (direct instanceof Projectile pr) {
+                double[] d = pr.hurtKnockbackDirection(player);
+                player.knockback(0.4, -d[0], -d[1]);
+                indicateDamage(-d[0], -d[1]);
+            } else {
+                Targetable src = direct instanceof Targetable dt ? dt : attacker;
+                double dx = src == null ? 0.0 : src.x() - player.x(), dz = src == null ? 0.0 : src.z() - player.z();
+                player.knockback(0.4, dx, dz);
+                indicateDamage(dx, dz);
+            }
+        }
+        return r;
+    }
+
     /** 바닐라 ServerPlayer.indicateDamage: 방패로 막지 않았으면 피격 방향(도)을 hurt_animation 으로 보낸다(화면 기울임). */
     private void indicateDamage(double dx, double dz) {
         if (lastHurtBlocked) return;
@@ -681,10 +858,49 @@ public final class PlayerVitals {
         return hurt(type, amount, attacker, shield, causing, direct, pos, null);
     }
 
+    /** Player.hurt: 난이도 배율(scaling)과 난이도 프로필. */
+    private float scaleForDifficulty(DamageType type, Rider causing, float amount) {
+        if (type.scalesWithDifficulty(causing instanceof LivingEntity)) {
+            Difficulty d = env.difficulty(player.dimension());
+            if (d == Difficulty.PEACEFUL) amount = 0.0f;
+            if (d == Difficulty.EASY) amount = Math.min(amount / 2.0f + 1.0f, amount);
+            if (d == Difficulty.HARD) amount = amount * 3.0f / 2.0f;
+            float mul = org.domi.furnace.server.world.DifficultyModifiers.playerDamage();   // 난이도 프로필(기본 1 = 바닐라)
+            if (mul != 1.0f) amount *= mul;
+        }
+        return amount;
+    }
+
+    /** 피해 이벤트 앞의 순수 확인(상태를 바꾸지 않는다): 본문의 early return 과 같은 조건 + 쿨다운(Paper handleEntityDamage 앞). synchronized(this) 안에서. */
+    private Gate passesEventGates(DamageType type, float amount, Targetable attacker, Rider causing) {
+        if (isInvulnerableTo(type)) return null;
+        boolean fallOnPvpServer = env.pvp(player.dimension()) && type.isFall();
+        if (!fallOnPvpServer && spawnInvulnerableTime > 0 && !type.bypassesInvulnerability()) return null;
+        if (attacker instanceof Player ap && !player.canHarmPlayer(ap, env.pvp(player.dimension()))) return null;
+        if (abilities.invulnerable && !type.bypassesInvulnerability()) return null;
+        if (health <= 0.0f) return null;
+        float scaled = scaleForDifficulty(type, causing, amount);   // 난이도 배율은 한 번만(이벤트가 받는 값)
+        if (scaled == 0.0f) return null;
+        boolean cooldown = invulnerableTime > invulnerableDuration / 2.0F;
+        if (cooldown && scaled <= lastHurt) return null;
+        // Paper: 쿨다운 갈래의 이벤트 값은 "차이", lastHurt 에는 이벤트 전 값
+        return new Gate(scaled, cooldown ? scaled - lastHurt : scaled, cooldown);
+    }
+
+    /** 문을 통과한 피해: 이벤트 전 값(base), 이벤트에 줄 값(event), 쿨다운 갈래 여부. */
+    private record Gate(float base, float event, boolean cooldown) {}
+
     /** eventDirect: 원인 사슬에만 쓰는 직접 엔티티(null 이면 direct). */
     private boolean hurt(DamageType type, float amount, Targetable attacker, Shields.Source shield, Rider causing, Rider direct, double[] pos, Entity eventDirect) {
         lastHurtFresh = false;
-        float evAmount = env.gameEvents().playerDamage(player, type.key(), amount, causing, eventDirect != null ? eventDirect : direct);   // 플러그인 EntityDamageEvent
+        // Paper: 플러그인 EntityDamageEvent 는 무적·사망·화염 저항·피해 쿨다운(invulnerableTime > 10 이고 amount <= lastHurt) 확인 뒤에 낸다.
+        // 틱마다 두 번 도는 서버 move 의 불·모닥불이 무적 중에도 이벤트를 두 번 내지 않게(순서 점검 — 이벤트는 잠금 밖).
+        Gate gate;
+        synchronized (this) {
+            gate = passesEventGates(type, amount, attacker, causing);
+        }
+        if (gate == null) return false;
+        float evAmount = env.gameEvents().playerDamage(player, type.key(), gate.event(), causing, eventDirect != null ? eventDirect : direct);   // 플러그인 EntityDamageEvent
         if (evAmount < 0.0F) return false;
         amount = evAmount;
         boolean died;
@@ -694,10 +910,10 @@ public final class PlayerVitals {
         float dealt = 0.0f;   // 발전 과제 dealt: 막기 전 피해(난이도 배율 뒤)
         synchronized (this) {
             if (isInvulnerableTo(type)) return false;
-            boolean fallOnPvpServer = env.pvp() && type.isFall();
+            boolean fallOnPvpServer = env.pvp(player.dimension()) && type.isFall();
             if (!fallOnPvpServer && spawnInvulnerableTime > 0 && !type.bypassesInvulnerability()) return false;
             // ServerPlayer.hurt: 때린 쪽(화살이면 주인)이 플레이어인데 canHarmPlayer 가 거짓(pvp 꺼짐·같은 팀이고 아군 피해 꺼짐)이면 무시
-            if (attacker instanceof Player ap && !player.canHarmPlayer(ap, env.pvp())) return false;
+            if (attacker instanceof Player ap && !player.canHarmPlayer(ap, env.pvp(player.dimension()))) return false;
             if (abilities.invulnerable && !type.bypassesInvulnerability()) return false;
             if (health <= 0.0f) return false;
             player.removeEntitiesOnShoulder();   // Player.hurt: 피해를 받으면 어깨의 몹을 내려놓는다
@@ -705,16 +921,7 @@ public final class PlayerVitals {
             if (player.isSleeping()) PlayerSleeping.stopSleepInBed(player, player.currentLevel, true, true);
             if (attacker != null) player.setLastHurtByMob(attacker);
             if (causing instanceof Player cp) player.markHurtByPlayer(cp);
-            if (type.scalesWithDifficulty(causing instanceof LivingEntity)) {   // Player.hurt: 난이도 배율(scaling)
-                Difficulty d = env.difficulty();
-                if (d == Difficulty.PEACEFUL) amount = 0.0f;
-                if (d == Difficulty.EASY) amount = Math.min(amount / 2.0f + 1.0f, amount);
-                if (d == Difficulty.HARD) amount = amount * 3.0f / 2.0f;
-                float mul = org.domi.furnace.server.world.DifficultyModifiers.playerDamage();   // 난이도 프로필(기본 1 = 바닐라)
-                if (mul != 1.0f) amount *= mul;
-            }
-            if (amount == 0.0f) return false;
-            dealt = amount;
+            dealt = amount;   // 이벤트가 정한 값
             if (amount > 0.0f && shield != null
                     && Shields.isDamageSourceBlocked(player.isBlocking(), player.yaw(), player.x(), player.z(), shield)) {
                 Shields.hurtCurrentlyUsedShield(player, amount, shield.level());
@@ -728,16 +935,16 @@ public final class PlayerVitals {
                 player.hurtHelmet(amount);
                 amount *= 0.75F;
             }
-            if (invulnerableTime > 10) {
-                if (amount <= lastHurt) return false;
-                actuallyHurt(type, amount - lastHurt, causing, direct);
-                lastHurt = amount;
+            if (gate.cooldown()) {
+                lastHurt = gate.base();   // Paper: 이벤트 전 값
+                actuallyHurt(type, amount, causing, direct);
                 newHurt = false;
             } else {
-                lastHurt = amount;
-                invulnerableTime = 20;
+                lastHurt = gate.base();
+                invulnerableTime = invulnerableDuration;
                 actuallyHurt(type, amount, causing, direct);
-                hurtTime = 10;
+                hurtDuration = 10;   // LivingEntity.hurt: hurtDuration = 10; hurtTime = hurtDuration (저장하지 않는다)
+                hurtTime = hurtDuration;
                 newHurt = true;
             }
             died = health <= 0.0f;
@@ -894,10 +1101,10 @@ public final class PlayerVitals {
         if (level != null) level.gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ITEM_INTERACT_FINISH,
                 new Vec3(player.x(), player.y(), player.z()), org.domi.furnace.server.world.gameevent.GameEventContext.of(player));
         synchronized (this) { setHealthRaw(1.0f); }
-        removeAllEffects();
-        addEffect(new MobEffectInstance(MobEffect.REGENERATION, 900, 1));
-        addEffect(new MobEffectInstance(MobEffect.ABSORPTION, 100, 1));
-        addEffect(new MobEffectInstance(MobEffect.FIRE_RESISTANCE, 800, 0));
+        removeAllEffects(Cause.TOTEM);
+        addEffect(new MobEffectInstance(MobEffect.REGENERATION, 900, 1), Cause.TOTEM);
+        addEffect(new MobEffectInstance(MobEffect.ABSORPTION, 100, 1), Cause.TOTEM);
+        addEffect(new MobEffectInstance(MobEffect.FIRE_RESISTANCE, 800, 0), Cause.TOTEM);
         Packet ev = new EntityEvent(player.entityId(), (byte) 35);
         player.send(ev);
         env.broadcastToTrackers(player.entityId(), ev);
@@ -974,6 +1181,8 @@ public final class PlayerVitals {
             newExp = outcome.newExp();
             newLevel = outcome.newLevel();
             newTotalExp = outcome.newTotalExp();
+            // Paper: expToDrop = getDroppedExp, shouldDropExperience 면 dropExperience 가 구슬로 내고 0 — 남은 값은 저장 "bukkit".expToDrop
+            expToDrop = outcome.dropExperience() ? 0 : outcome.droppedExp();
         }
         if (outcome.message() != null) {
             player.send(new PlayerCombatKill(player.entityId(), player.localize(outcome.message())));
@@ -984,7 +1193,7 @@ public final class PlayerVitals {
         player.removeEntitiesOnShoulder();   // ServerPlayer.die: 어깨의 몹을 내려놓는다
         DeathListener l = deathListener;
         if (l != null) l.onDeath(outcome.keepInventory(), outcome.drops(), loot, outcome.itemsToKeep());
-        onOwnerThread(() -> dropDeathExperience(death));   // dropAllDeathLoot 의 dropExperience(전리품 다음). 관전자는 기본 0 이라 구슬이 없다.
+        onOwnerThread(() -> dropDeathExperience(death, player.uuid()));   // dropAllDeathLoot 의 dropExperience(전리품 다음). 관전자는 기본 0 이라 구슬이 없다.
         var board = player.scoreboard();   // 바닐라 ServerPlayer.die: deathCount 기준 +1
         if (board != null) board.incrementCriteria(player, org.domi.furnace.server.scores.ObjectiveCriteria.DEATH_COUNT);
         Targetable killer = player.getKillCredit();
@@ -1003,6 +1212,30 @@ public final class PlayerVitals {
 
     private boolean keepLevelOnRespawn;
     private int newExp, newLevel, newTotalExp;
+    /** Paper LivingEntity.expToDrop(플레이어): 죽을 때 내지 않은 경험치. 다음 죽음이 덮어쓴다. */
+    private int expToDrop;
+
+    /**
+     * Paper CraftPlayer.setExtraData 의 경험치 부분 — 죽은 뒤 되살아나기 전 상태도 저장해 다시 들어와 되살아날 때 같다.
+     * 키 순서도 Paper 와 같다(newExp, newTotalExp, newLevel, expToDrop, keepLevel).
+     */
+    public synchronized void saveDeathExperience(NbtCompound bukkit) {
+        bukkit.putInt("newExp", newExp);
+        bukkit.putInt("newTotalExp", newTotalExp);
+        bukkit.putInt("newLevel", newLevel);
+        bukkit.putInt("expToDrop", expToDrop);
+        bukkit.putBoolean("keepLevel", keepLevelOnRespawn);
+    }
+
+    /** Paper CraftPlayer.readExtraData: "bukkit" 에 newExp 가 있으면 다섯 값을 읽는다. */
+    public synchronized void loadDeathExperience(NbtCompound bukkit) {
+        if (!bukkit.contains("newExp")) return;
+        newExp = bukkit.getInt("newExp");
+        newTotalExp = bukkit.getInt("newTotalExp");
+        newLevel = bukkit.getInt("newLevel");
+        expToDrop = bukkit.getInt("expToDrop");
+        keepLevelOnRespawn = bukkit.getBoolean("keepLevel");
+    }
 
     /**
      * Inventory.getContents 순서(주 인벤토리 → 갑옷 발·다리·가슴·머리 → 왼손)의 비어 있지 않은 칸 — 소멸 저주 아이템(PREVENT_EQUIPMENT_DROP)은 뺀다.
@@ -1085,9 +1318,9 @@ public final class PlayerVitals {
     }
 
     /** LivingEntity.dropExperience(isAlwaysExperienceDropper = true): 이미 촉매가 가져가지 않았으면 죽은 자리에 구슬로 낸다. */
-    private static void dropDeathExperience(Death d) {
+    private static void dropDeathExperience(Death d, java.util.UUID self) {
         if (d.consumed || d.level == null || d.experience <= 0) return;
-        ExperienceOrb.award(d.level, d.x, d.y, d.z, d.experience);
+        ExperienceOrb.award(d.level, d.x, d.y, d.z, d.experience, ExperienceOrb.PLAYER_DEATH, ExperienceOrb.uuidOf(d.causing), self);
     }
 
     /** 플레이어 소유 스레드에서 실행(region 에 붙은 적 없는 시험 플레이어는 바로). 순서는 보존된다. */
@@ -1108,6 +1341,19 @@ public final class PlayerVitals {
     }
 
     public synchronized void setFoodLevel(int food) { this.food.foodLevel(Math.clamp(food, 0, 20)); }
+
+    /** NMS FoodData 의 setter 하나(field 0 허기 0..20, 1 포화, 2 소모) — 나머지 값은 건드리지 않아 그 사이 틱이 바꾼 값이 남는다. */
+    public synchronized void setFoodField(int field, float value) {
+        switch (field) {
+            case 0 -> food.foodLevel(Math.clamp((int) value, 0, 20));
+            case 1 -> food.saturationLevel(value);
+            case 2 -> food.exhaustionLevel(value);
+            default -> throw new IllegalArgumentException("food field " + field);
+        }
+    }
+
+    /** 바닐라 FoodData.addExhaustion(무적 확인 없음, 최대 40). */
+    public synchronized void addExhaustion(float amount) { food.addExhaustion(amount); }
 
     // ------------------------------------------------------------------ 이동(낙하·소모)
 
@@ -1146,6 +1392,18 @@ public final class PlayerVitals {
                 lastClimbablePos = null;
             }
             if (dy > 0.0) fallDistance = 0.0f;
+            checkMovementStatistics(dx, dy, dz, onGround, sprinting, sneaking, inWaterNow, eyeInWater, climbable);
+        }
+        flushStats();
+    }
+
+    /**
+     * ServerPlayer.travel 끝의 checkMovementStatistics: 서버 travel 이 옮긴 만큼(그림자 변위)으로 이동 통계·허기 소모를 낸다.
+     * 클라이언트 move({@link #onMove})와 따로 한 번 더 일어난다(바닐라는 handleMovePlayer 와 travel 이 각각 부른다).
+     */
+    public void onServerTravel(double dx, double dy, double dz, boolean onGround, boolean sprinting, boolean sneaking,
+                               boolean inWaterNow, boolean eyeInWater, String climbable) {
+        synchronized (this) {
             checkMovementStatistics(dx, dy, dz, onGround, sprinting, sneaking, inWaterNow, eyeInWater, climbable);
         }
         flushStats();
@@ -1295,7 +1553,7 @@ public final class PlayerVitals {
 
     /** Player/ServerPlayer.causeFallDamage + LivingEntity.calculateFallDamage: 비행 가능이면 0, 충격 높이 규칙, 점프 강화로 안전 거리가 는다. */
     private float fallDamage(float distance, float multiplier) {
-        if (abilities.mayfly) return 0;
+        if (abilities.mayfly && !Boolean.TRUE.equals(flyingFallDamage)) return 0;   // Paper: flyingFallDamage 가 참이면 비행 가능이어도 피해
         // Player.causeFallDamage: 충격 높이 규칙보다 먼저, 잘리지 않은 낙하 거리로(비행 가능이면 안 오른다)
         if (distance >= 2.0f) queueStat("minecraft:fall_one_cm", (int) Math.round((double) distance * 100.0));
         boolean impulse = false;
@@ -1345,7 +1603,8 @@ public final class PlayerVitals {
     public void tick(Surroundings s) {
         player.combatTick();
         java.util.List<Runnable> after = new java.util.ArrayList<>(2);
-        boolean freezeHurt;
+        boolean freezeHurt = false;
+        java.util.List<MobEffectInstance> expiring = null;
         java.util.List<Packet> toSelf = new java.util.ArrayList<>(3);
         java.util.List<Packet> toTrackers = new java.util.ArrayList<>(2);
         // 인벤토리는 이 잠금 밖에서 읽는다(PlayerInventory.get 은 자체 잠금, ItemStack 은 불변). 가루눈 밖이어도 TicksFrozen 이 140 을 넘게
@@ -1368,7 +1627,8 @@ public final class PlayerVitals {
                 }
                 if (s.stuckInBlock()) fallDistance = 0.0f;   // 거미줄·가루눈·달콤한 열매 덤불: makeStuckInBlock
             }
-            if (player.y() < s.minBuildHeight() - 64) after.add(() -> hurt(DamageType.OUT_OF_WORLD, 4.0f));
+            var voidRules = env.toggles(player.dimension());   // Paper Entity.checkBelowWorld: 켜져 있고 최소 높이 + 오프셋 아래면 LivingEntity.onBelowWorld(허공 피해량)
+            if (voidRules.voidEnabled() && player.y() < s.minBuildHeight() + voidRules.voidOffset()) after.add(() -> hurt(DamageType.OUT_OF_WORLD, voidRules.voidAmount()));
             if (alive) {
                 // btn.aw: 질식 블록 속이면 in_wall 1, 아니면(플레이어만) 월드 보더 밖 피해 — 둘은 같은 틱에 겹치지 않는다
                 if (s.inWall() && gameMode != GameMode.SPECTATOR) {
@@ -1386,30 +1646,17 @@ public final class PlayerVitals {
                             after.add(() -> hurt(DamageType.DROWN, 2.0f));
                         }
                     }
-                } else if (air < MAX_AIR) {
-                    air = Math.min(air + 4, MAX_AIR);
+                } else if (air < maxAir) {
+                    air = Math.min(air + 4, maxAir);
                 }
             }
             if (hurtTime > 0) hurtTime--;
-            if (alive) tickEffectsLocked(toSelf);
-            if (effects.containsKey(MobEffect.SLOW_FALLING) || effects.containsKey(MobEffect.LEVITATION)) fallDistance = 0.0f;
-            freezeHurt = tickFreezingLocked(s, freezeImmuneWear);   // aiStep: travel 바로 뒤
-            if (health <= 0.0f) {
-                if (++deathTime >= 20 && !removedAfterDeath) {
-                    removedAfterDeath = true;
-                    toSelf.add(new EntityEvent(player.entityId(), (byte) 60));
-                    toTrackers.add(new EntityEvent(player.entityId(), (byte) 60));
-                }
-            } else {
-                Difficulty difficulty = env.difficulty();
-                if (difficulty == Difficulty.PEACEFUL && env.gameRule("naturalRegeneration")) {
-                    if (health < maxHealthLocked() && tickCount % 20 == 0) heal(1.0f);
-                    if (food.saturationLevel() < 20.0f && tickCount % 20 == 0) food.saturationLevel(food.saturationLevel() + 1.0f);
-                    if (food.needsFood() && tickCount % 10 == 0) food.foodLevel(food.foodLevel() + 1);
-                }
-                food.tick(foodOwner);
-                combat.recheckStatus(tickCount, true);
-            }
+            if (alive) expiring = tickEffectsLocked(toSelf);
+            if (expiring == null) freezeHurt = tickAfterEffectsLocked(s, freezeImmuneWear, toSelf, toTrackers);
+        }
+        if (expiring != null) {   // 끝난 효과의 EntityPotionEffectEvent 는 잠금 밖에서 내고, 남은 틱은 그 뒤에(Paper 처럼 효과 틱 안에서 지운 뒤 이어진다)
+            expireEffects(expiring, toSelf);
+            synchronized (this) { freezeHurt = tickAfterEffectsLocked(s, freezeImmuneWear, toSelf, toTrackers); }
         }
         for (Runnable r : after) r.run();
         if (effectsExpired) {   // 끝난 효과마다 바닐라는 onEffectRemoved 에서 effects_changed — 잠금 밖에서 한 번
@@ -1446,7 +1693,7 @@ public final class PlayerVitals {
     /** 냉각 피해(freeze 1)를 줄 틱이면 참 — 호출자가 효과 피해 뒤에 입힌다. */
     private boolean tickFreezingLocked(Surroundings s, boolean freezeImmuneWear) {
         boolean canFreeze = gameMode != GameMode.SPECTATOR && !freezeImmuneWear;   // LivingEntity.canFreeze(플레이어 종류는 면역 태그에 없다)
-        if (health > 0.0f) {
+        if (health > 0.0f && !freezeLocked) {   // Paper: 잠근 언 틱
             if (s.inPowderSnow() && canFreeze) ticksFrozen = Math.min(Entity.TICKS_REQUIRED_TO_FREEZE, ticksFrozen + 1);
             else ticksFrozen = Math.max(0, ticksFrozen - 2);
         }
@@ -1471,12 +1718,89 @@ public final class PlayerVitals {
     /** 얼음 틱(DATA_TICKS_FROZEN). */
     public synchronized int ticksFrozen() { return ticksFrozen; }
 
+    /** 바닐라 setTicksFrozen(플러그인). */
+    public synchronized void setTicksFrozen(int ticks) { ticksFrozen = ticks; }
+
+    /** 바닐라 tickCount 를 그대로 넣는다(플러그인 setTicksLived). */
+    public synchronized void setTickCount(int ticks) { tickCount = ticks; }
+
+    // Paper 가 엔티티에 더한 값(NBT Paper.FreezeLock·Bukkit.invisible·Bukkit.persist)과 바닐라 HasVisualFire — 플레이어 쪽
+    private boolean freezeLocked, visualFire, persistentInvisibility, persist = true;
+
+    /** Paper Entity#getOrigin: 월드에 처음 들어간 자리(접속 때, 이미 있으면 그대로. 부활하면 새 자리). */
+    private double[] spawnOrigin;
+    private java.util.UUID spawnOriginWorld;
+
+    public synchronized double[] spawnOrigin() { return spawnOrigin == null ? null : spawnOrigin.clone(); }
+
+    public synchronized java.util.UUID spawnOriginWorld() { return spawnOriginWorld; }
+
+    public synchronized void markSpawnOrigin(double x, double y, double z, String dimension) {
+        if (spawnOrigin == null) setSpawnOrigin(x, y, z, dimension);
+    }
+
+    public synchronized void setSpawnOrigin(double x, double y, double z, String dimension) {
+        spawnOrigin = new double[] {x, y, z};
+        spawnOriginWorld = OriginWorld.uid(dimension);
+    }
+
+    // Paper LivingEntity 값(플레이어): 최대 공기(Bukkit.MaxAirSupply)·무적 시간·방패 지연·줍기 깃발(ServerPlayer 는 true)
+    private int maxAir = MAX_AIR, invulnerableDuration = 20, shieldBlockingDelay = Shields.BLOCK_DELAY;
+    private boolean pickUpLoot = true;
+    private int frictionState;   // Paper.FrictionState(0 NOT_SET, 1 FALSE, 2 TRUE)
+
+    public synchronized int frictionState() { return frictionState; }
+
+    public synchronized void setFrictionState(int v) { frictionState = v; }
+
+    public synchronized int maxAir() { return maxAir; }
+
+    public synchronized void setMaxAir(int v) { maxAir = v; }
+
+    public synchronized void setAir(int v) { air = v; }
+
+    public synchronized int invulnerableTime() { return invulnerableTime; }
+
+    public synchronized void setInvulnerableTime(int v) { invulnerableTime = v; }
+
+    public synchronized int invulnerableDuration() { return invulnerableDuration; }
+
+    public synchronized void setInvulnerableDuration(int v) { invulnerableDuration = v; }
+
+    public synchronized float lastHurt() { return lastHurt; }
+
+    public synchronized void setLastHurt(float v) { lastHurt = v; }
+
+    public synchronized int shieldBlockingDelay() { return shieldBlockingDelay; }
+
+    public synchronized void setShieldBlockingDelay(int v) { shieldBlockingDelay = v; }
+
+    public synchronized boolean pickUpLoot() { return pickUpLoot; }
+
+    public synchronized void setPickUpLoot(boolean v) { pickUpLoot = v; }
+
+    public synchronized boolean freezeLocked() { return freezeLocked; }
+
+    public synchronized void setFreezeLocked(boolean v) { freezeLocked = v; }
+
+    public synchronized boolean visualFire() { return visualFire; }
+
+    public synchronized void setVisualFire(boolean v) { visualFire = v; }
+
+    public synchronized boolean persistentInvisibility() { return persistentInvisibility; }
+
+    public synchronized void setPersistentInvisibility(boolean v) { persistentInvisibility = v; }
+
+    public synchronized boolean persist() { return persist; }
+
+    public synchronized void setPersist(boolean v) { persist = v; }
+
     /** 지금 이동 속도에 달아야 할 얼음 수정자(없으면 null). */
     public org.domi.furnace.server.attribute.AttributeModifier frostModifier() { return frostModifier; }
 
     /** Entity.baseTick: 불이 붙어 있는 동안 얼음 틱이 있으면 0 으로 녹인다. 녹였으면 참(호출자가 레벨 이벤트 1009 를 낸다). */
     public synchronized boolean thawByFire() {
-        if (ticksFrozen <= 0) return false;
+        if (ticksFrozen <= 0 || freezeLocked) return false;
         ticksFrozen = 0;
         return true;
     }
@@ -1544,11 +1868,12 @@ public final class PlayerVitals {
     }
 
     private final FoodData.Owner foodOwner = new FoodData.Owner() {
-        public Difficulty difficulty() { return env.difficulty(); }
+        public Difficulty difficulty() { return env.difficulty(player.dimension()); }
         public boolean naturalRegeneration() { return env.gameRule("naturalRegeneration"); }
         public boolean isHurt() { return health > 0.0f && health < maxHealthLocked(); }
         public float health() { return health; }
         public void heal(float amount) { PlayerVitals.this.heal(amount); }
+        public void heal(float amount, boolean fastRegen) { PlayerVitals.this.heal(amount, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.SATIATED, fastRegen); }
         // 틱 잠금 밖에서 피해를 줘야 사망 처리(패킷·메시지)가 잠금을 오래 쥐지 않는다 — 그래도 순서는 같은 틱 안이다.
         public void starve() { pendingStarve = true; }
     };
@@ -1602,6 +1927,23 @@ public final class PlayerVitals {
             giveLevelsLocked(1);
             xpProgress = xpProgress / (float) xpNeeded(xpLevel);
         }
+        lastSentExp = -1;   // 바닐라 ServerPlayer.giveExperiencePoints: Player 몸통 뒤 lastSentExp = -1
+    }
+
+    /** Paper setExp: 진행도만 바꾸고 다음 틱에 경험치 패킷을 다시 보낸다(lastSentExp = -1). */
+    public synchronized void setXpProgress(float progress) {
+        xpProgress = progress;
+        lastSentExp = -1;
+    }
+
+    /** Paper setTotalExperience: 총 경험치 필드만(레벨·진행도는 그대로). */
+    public synchronized void setXpTotal(int total) { xpTotal = total; }
+
+    /** Paper setExperienceLevelAndProgress: 레벨과 진행도를 함께, 다시 보낸다. */
+    public synchronized void setXpLevelAndProgress(int level, float progressPoints) {
+        xpLevel = level;
+        xpProgress = progressPoints / (float) xpNeeded(xpLevel);
+        lastSentExp = -1;
     }
 
     /** 바닐라 ServerPlayer.giveExperienceLevels(Player.giveExperienceLevels + lastSentExp = -1). */
@@ -1621,6 +1963,9 @@ public final class PlayerVitals {
 
     public synchronized int enchantmentSeed() { return xpSeed; }
 
+    /** Paper setEnchantmentSeed: 필드만(다음 마법 부여대 열 때 쓰인다). */
+    public synchronized void setEnchantmentSeed(int seed) { xpSeed = seed; }
+
     /** 바닐라 Player.onEnchantmentPerformed: 레벨을 깎고(0 미만이면 0) 새 마법 부여 시드. */
     public synchronized void onEnchantmentPerformed(int levels) {
         xpLevel -= levels;
@@ -1633,9 +1978,23 @@ public final class PlayerVitals {
         lastSentExp = -1;
     }
 
+    /** 바닐라 ServerPlayer.resetSentInfo: lastSentHealth = -1.0E8f, lastSentExp = -1 (다음 틱에 체력·경험치 패킷을 다시 보낸다). */
+    public synchronized void resetSentInfoVanilla() {
+        lastSentHealth = -1.0e8f;
+        lastSentExp = -1;
+    }
+
     /** 바닐라 ServerPlayer.setExperienceLevels. */
     public synchronized void setExperienceLevels(int level) {
         xpLevel = level;
+        lastSentExp = -1;
+    }
+
+    /** 바닐라 ServerPlayer.setExperiencePoints 그대로(거부 없음): 진행도 = clamp(points/필요량, 0, (필요량-1)/필요량), lastSentExp = -1. */
+    public synchronized void setExperiencePointsClamped(int points) {
+        float needed = (float) xpNeeded(xpLevel);
+        float max = (needed - 1.0f) / needed;
+        xpProgress = Math.clamp((float) points / needed, 0.0f, max);
         lastSentExp = -1;
     }
 
@@ -1651,7 +2010,7 @@ public final class PlayerVitals {
 
     // ------------------------------------------------------------------ 스폰·리스폰
 
-    /** /spawnpoint — 바닐라 ServerPlayer.setRespawnPosition(dim, pos, angle, forced=true, sendMessage=false). */
+    /** 리스폰 지점을 이벤트 없이 바로 쓴다(저장 불러오기·이벤트 결과 적용). pos 가 null 이면 지운다. */
     public synchronized void setRespawnPosition(String dimension, int[] pos, float angle, boolean forced) {
         if (pos == null) {
             respawnPos = null;
@@ -1667,16 +2026,23 @@ public final class PlayerVitals {
     }
 
     /**
-     * ServerPlayer.setRespawnPosition(dim, pos, angle, forced, sendMessage): 같은 차원·같은 칸이 아니고 sendMessage 면
-     * "block.minecraft.set_spawn" 시스템 메시지. pos 가 null 이면 지운다(오버월드·0·강제 아님).
+     * Paper ServerPlayer.setRespawnPosition(dim, pos, angle, forced, sendMessage, cause): 같은 차원·같은 칸이 아니고 sendMessage 면 알림
+     * ("block.minecraft.set_spawn"). 플러그인 PlayerSpawnChangeEvent → PlayerSetSpawnEvent 가 값을 바꾸거나 취소할 수 있다(취소면 false).
+     * pos 가 null 이면 지운다(오버월드·0·강제 아님). 알림은 값을 바꾸기 전에 보낸다(Paper 순서).
      */
-    public void setRespawnPosition(String dimension, int[] pos, float angle, boolean forced, boolean sendMessage) {
-        boolean message;
+    public boolean setRespawnPosition(String dimension, int[] pos, float angle, boolean forced, boolean sendMessage,
+                                      org.domi.furnace.api.event.player.PlayerSetSpawnEvent.Cause cause) {
+        boolean notify;
         synchronized (this) {
-            message = pos != null && sendMessage && !(java.util.Arrays.equals(pos, respawnPos) && dimension.equals(respawnDimension));
-            setRespawnPosition(dimension, pos, angle, forced);
+            notify = pos != null && sendMessage && !(java.util.Arrays.equals(pos, respawnPos) && dimension.equals(respawnDimension));
         }
-        if (message && player != null) player.sendSystemMessage(Text.translatable("block.minecraft.set_spawn"), false);
+        var in = new org.domi.furnace.server.plugin.GameEvents.SpawnChange(pos == null ? null : dimension, pos, angle, forced, notify,
+                notify ? Text.translatable("block.minecraft.set_spawn") : null);
+        var out = player == null ? in : env().gameEvents().playerSetSpawn(player, cause, in);
+        if (out == null) return false;
+        if (out.pos() != null && out.notifyPlayer() && out.notification() != null && player != null) player.sendSystemMessage(out.notification(), false);
+        setRespawnPosition(out.dimension(), out.pos(), out.angle(), out.forced());
+        return true;
     }
 
     public synchronized int[] respawnPos() { return respawnPos == null ? null : respawnPos.clone(); }
@@ -1702,6 +2068,12 @@ public final class PlayerVitals {
 
     public synchronized int[] lastDeathPos() { return lastDeathPos == null ? null : lastDeathPos.clone(); }
 
+    /** Paper setLastDeathLocation: dimension 이 null 이면 지운다. */
+    public synchronized void setLastDeath(String dimension, int[] pos) {
+        lastDeathDimension = dimension == null ? null : dimension;
+        lastDeathPos = dimension == null ? null : pos.clone();
+    }
+
     /**
      * 바닐라 PlayerList.respawn 의 새 ServerPlayer + copyFrom(keepEverything=false): 체력·허기·공기·낙하·전투 기록 초기화,
      * 사망 때 정한 경험치 유지(keepInventory 게임룰 또는 PlayerDeathEvent.keepLevel)이거나 관전자였으면 경험치·점수 유지,
@@ -1712,20 +2084,22 @@ public final class PlayerVitals {
         boolean keepXp = keepLevelOnRespawn;   // Paper ServerPlayer.reset 은 keepLevel 만 본다(관전자는 죽을 때 keepLevel=true 로 미리 채워진다)
         keepLevelOnRespawn = false;
         // death 기록은 지우지 않는다: 주인 스레드로 밀린 entity_die·구슬 작업이 리스폰 뒤에 돌 수 있다. 다음 사망이 새 기록으로 덮는다.
-        effects.clear();
+        // 효과는 부르는 쪽이 먼저 removeAllEffects(DEATH) 로 지운다(Paper reset — 플러그인이 취소한 효과는 남는다)
         health = MAX_HEALTH;
         absorption = 0;
         food = new FoodData();
-        air = MAX_AIR;
+        air = maxAir;
         ticksFrozen = 0;
         frostModifier = null;
         fallDistance = 0;
         invulnerableTime = 0;
         hurtTime = 0;
+        hurtDuration = 0;
         deathTime = 0;
         lastHurt = 0;
         spawnInvulnerableTime = SPAWN_INVULNERABLE_TICKS;
         player.clearHurtRecords();
+        player.runOnOwner(player::clearUserModifiersForRespawn);   // 바닐라 restoreFrom: 기본값만 옮기고 수정자는 사라진다
         combat = newCombat();
         inWater = false;
         lastClimbable = null;
@@ -1742,10 +2116,11 @@ public final class PlayerVitals {
             xpProgress = 0;
             score = 0;
             if (newExp != 0) giveExperiencePoints(newExp);
+        } else {
+            // Paper reset: keepLevel 이면 지금 레벨·총량을 new* 에 옮겨 둔다(다음 저장 "bukkit" 값도 같다). new* 는 지우지 않는다.
+            newTotalExp = xpTotal;
+            newLevel = xpLevel;
         }
-        newExp = 0;
-        newLevel = 0;
-        newTotalExp = 0;
         lastSentHealth = -1.0e8f;
         lastSentFood = -99999999;
         lastFoodSaturationZero = true;
@@ -1784,6 +2159,8 @@ public final class PlayerVitals {
         public float maxHealth() { return maxHealthLocked(); }
 
         public void heal(float amount) { PlayerVitals.this.heal(amount); }
+
+        public void heal(float amount, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason reason) { PlayerVitals.this.heal(amount, reason, false); }
 
         public boolean hurtBy(String key, float amount) {
             pendingEffectHurts.add(new Object[]{key, amount});   // 잠금 안에서는 피해 처리(사망 패킷)를 미룬다
@@ -1834,24 +2211,52 @@ public final class PlayerVitals {
     /** 모든 효과가 환경 효과인가. 효과가 없으면 null — 바닐라 removeEffectParticles 는 환경 표시를 그대로 둔다. */
     public synchronized Boolean effectsAmbient() { return effects.isEmpty() ? null : MobEffectInstance.allAmbient(effects.values()); }
 
-    /** 바닐라 addEffect: 새로 걸면 패킷 + 시작 효과, 이미 있으면 update(더 센 쪽). 바뀌었으면 true. */
-    public boolean addEffect(MobEffectInstance incoming) { return addEffect(incoming, null); }
+    /** 바닐라 addEffect: 새로 걸면 패킷 + 시작 효과, 이미 있으면 update(더 센 쪽). 바뀌었으면 true. 원인 UNKNOWN(Paper). */
+    public boolean addEffect(MobEffectInstance incoming) { return addEffect(incoming, null, Cause.UNKNOWN); }
+
+    public boolean addEffect(MobEffectInstance incoming, Cause cause) { return addEffect(incoming, null, cause); }
 
     /** 바닐라 addEffect(effect, source): source(효과를 준 엔티티, 이미 떠 둔 사본)를 effects_changed 트리거에 넘긴다. */
-    public boolean addEffect(MobEffectInstance incoming, org.domi.furnace.server.loot.LootEntity source) {
-        boolean changed;
+    public boolean addEffect(MobEffectInstance incoming, org.domi.furnace.server.loot.LootEntity source) { return addEffect(incoming, source, Cause.UNKNOWN); }
+
+    /**
+     * Paper addEffect(효과, 준 엔티티, 원인): 효과를 돌리는 중이면 큐에 넣고 true. 같은 종류가 있으면 복사본 update 로 덮을지 정하고
+     * EntityPotionEffectEvent(잠금 밖)가 취소하면 false, override 를 바꿀 수 있다. 덮지 않을 때도 바닐라처럼 update 로 숨은 효과를 남긴다.
+     */
+    public boolean addEffect(MobEffectInstance incoming, org.domi.furnace.server.loot.LootEntity source, Cause cause) {
+        if (tickingEffects) {
+            effectsToProcess.add(new Object[] {incoming, cause});
+            return true;
+        }
+        MobEffectInstance existing;
+        boolean computed;
         synchronized (this) {
             if (health <= 0.0f) return false;
-            MobEffectInstance existing = effects.get(incoming.effect());
+            existing = effects.get(incoming.effect());
+            computed = existing != null && new MobEffectInstance(existing).update(incoming);
+        }
+        boolean override = computed;
+        var ge = env.gameEvents();
+        if (ge.wantsPotionEffect()) {
+            int r = ge.potionEffect(player, existing, incoming, cause,
+                    existing == null ? org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action.ADDED
+                            : org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action.CHANGED, computed);
+            if (r == org.domi.furnace.server.plugin.GameEvents.POTION_CANCEL) return false;
+            override = r == 1;
+        }
+        boolean changed;
+        synchronized (this) {
             if (existing == null) {
                 effects.put(incoming.effect(), incoming);
                 pendingEffectPackets.add(org.domi.furnace.server.net.protocol.play.UpdateMobEffect.of(player.entityId(), incoming, true));
                 incoming.effect().onEffectStarted(effectHost, incoming.amplifier());
                 changed = true;
-            } else if (existing.update(incoming)) {
+            } else if (override) {
+                existing.update(incoming);
                 pendingEffectPackets.add(org.domi.furnace.server.net.protocol.play.UpdateMobEffect.of(player.entityId(), existing, true));
                 changed = true;
             } else {
+                if (!computed) existing.update(incoming);   // 바뀐 것은 없고 숨은 효과만 남을 수 있다(바닐라)
                 changed = false;
             }
         }
@@ -1859,6 +2264,16 @@ public final class PlayerVitals {
         runPendingEffectHurts();
         if (changed) notifyEffectsChanged(source);
         return changed;
+    }
+
+    /** Paper isTickingEffects·effectsToProcess: 효과 틱 동안 들어온 걸기({효과, 원인})·지우기({종류, 원인}). 소유 스레드만 만진다. */
+    private boolean tickingEffects;
+    private final java.util.List<Object[]> effectsToProcess = new java.util.ArrayList<>();
+
+    /** 효과를 없애는 변경의 EntityPotionEffectEvent(override 는 Paper 처럼 참). 잠금 밖에서 부른다. 취소면 true. */
+    private boolean potionCancelled(MobEffectInstance old, Cause cause, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action action) {
+        var ge = env.gameEvents();
+        return ge.wantsPotionEffect() && ge.potionEffect(player, old, null, cause, action, true) == org.domi.furnace.server.plugin.GameEvents.POTION_CANCEL;
     }
 
     /** 바닐라 onEffectAdded/Updated/Removed → EFFECTS_CHANGED.trigger(player, source). source 는 효과를 준 엔티티(addEffect(효과, 주인)만), 아니면 null. */
@@ -1874,12 +2289,22 @@ public final class PlayerVitals {
         runPendingEffectHurts();
     }
 
-    /** 바닐라 removeEffect: 있으면 지우고 패킷. 지웠으면 true. */
-    public boolean removeEffect(MobEffect effect) {
+    /** 바닐라 removeEffect: 있으면 지우고 패킷. 지웠으면 true. 원인 UNKNOWN(Paper). */
+    public boolean removeEffect(MobEffect effect) { return removeEffect(effect, Cause.UNKNOWN); }
+
+    /** Paper removeEffect(종류, 원인): 효과를 돌리는 중이면 큐에 넣고 false. 있으면 EntityPotionEffectEvent(REMOVED)가 취소하지 않을 때 지운다. */
+    public boolean removeEffect(MobEffect effect, Cause cause) {
+        if (tickingEffects) {
+            effectsToProcess.add(new Object[] {effect, cause});
+            return false;
+        }
+        MobEffectInstance e;
+        synchronized (this) { e = effects.get(effect); }
+        if (e == null) return false;
+        if (potionCancelled(e, cause, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action.REMOVED)) return false;
         boolean removed;
         synchronized (this) {
-            MobEffectInstance e = effects.remove(effect);
-            removed = e != null;
+            removed = effects.remove(effect) != null;
             if (removed) onEffectRemovedLocked(e);
         }
         flushEffectPackets();
@@ -1887,19 +2312,30 @@ public final class PlayerVitals {
         return removed;
     }
 
-    /** 바닐라 removeAllEffects(우유·/effect clear): 지운 개수. */
-    public int removeAllEffects() {
-        int n;
-        synchronized (this) {
-            n = effects.size();
-            for (MobEffectInstance e : new java.util.ArrayList<>(effects.values())) {
+    /** 바닐라 removeAllEffects(우유·/effect clear): 원인 UNKNOWN(Paper). */
+    public int removeAllEffects() { return removeAllEffects(Cause.UNKNOWN); }
+
+    /**
+     * Paper removeAllEffects(원인): 효과마다 EntityPotionEffectEvent(CLEARED)를 내고 취소되지 않은 것만 지운다.
+     * 돌려줌: 있던 효과 수(취소된 것 포함 — Paper 는 "하나라도 있었는가").
+     */
+    public int removeAllEffects(Cause cause) {
+        java.util.List<MobEffectInstance> all;
+        synchronized (this) { all = new java.util.ArrayList<>(effects.values()); }
+        boolean any = false;
+        for (MobEffectInstance e : all) {
+            synchronized (this) { if (effects.get(e.effect()) != e) continue; }
+            if (potionCancelled(e, cause, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action.CLEARED)) continue;
+            synchronized (this) {
+                if (effects.get(e.effect()) != e) continue;
                 effects.remove(e.effect());
                 onEffectRemovedLocked(e);
+                any = true;
             }
         }
         flushEffectPackets();
-        if (n > 0) notifyEffectsChanged();
-        return n;
+        if (any) notifyEffectsChanged();
+        return all.size();
     }
 
     private void onEffectRemovedLocked(MobEffectInstance e) {
@@ -1908,21 +2344,93 @@ public final class PlayerVitals {
         if (e.effect() == MobEffect.ABSORPTION) setAbsorptionLocked(absorption);
     }
 
-    /** 바닐라 tickEffects: 효과마다 적용·감소, 끝난 것은 지운다(600틱마다 갱신 패킷). */
-    private void tickEffectsLocked(java.util.List<Packet> toSelf) {
-        for (MobEffectInstance e : new java.util.ArrayList<>(effects.values())) {
-            boolean alive = e.tick(effectHost, tickCount, () -> pendingEffectPackets.add(
-                    org.domi.furnace.server.net.protocol.play.UpdateMobEffect.of(player.entityId(), e, false)), () -> { });
-            if (!alive) {
-                effects.remove(e.effect());
-                onEffectRemovedLocked(e);
-                effectsExpired = true;
-            } else if (e.duration() % 600 == 0) {
-                pendingEffectPackets.add(org.domi.furnace.server.net.protocol.play.UpdateMobEffect.of(player.entityId(), e, false));
+    /** 효과 틱 뒤 aiStep 나머지(느린 낙하·공중 부양 낙하 초기화, 냉각, 죽음 시간, 평화로움 회복, 허기). 잠금 안에서. 돌려줌: 냉각 피해를 줄지. */
+    private boolean tickAfterEffectsLocked(Surroundings s, boolean freezeImmuneWear, java.util.List<Packet> toSelf, java.util.List<Packet> toTrackers) {
+        if (effects.containsKey(MobEffect.SLOW_FALLING) || effects.containsKey(MobEffect.LEVITATION)) fallDistance = 0.0f;
+        boolean freezeHurt = tickFreezingLocked(s, freezeImmuneWear);   // aiStep: travel 바로 뒤
+        if (health <= 0.0f) {
+            if (++deathTime >= 20 && !removedAfterDeath) {
+                removedAfterDeath = true;
+                toSelf.add(new EntityEvent(player.entityId(), (byte) 60));
+                toTrackers.add(new EntityEvent(player.entityId(), (byte) 60));
             }
+        } else {
+            Difficulty difficulty = env.difficulty(player.dimension());
+            if (difficulty == Difficulty.PEACEFUL && env.gameRule("naturalRegeneration")) {
+                if (health < maxHealthLocked() && tickCount % 20 == 0) heal(1.0f, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.REGEN, false);
+                if (food.saturationLevel() < 20.0f && tickCount % 20 == 0) food.saturationLevel(food.saturationLevel() + 1.0f);
+                if (food.needsFood() && tickCount % 10 == 0) food.foodLevel(food.foodLevel() + 1);
+            }
+            food.tick(foodOwner);
+            combat.recheckStatus(tickCount, true);
         }
-        toSelf.addAll(pendingEffectPackets);
-        pendingEffectPackets.clear();
+        return freezeHurt;
+    }
+
+    /**
+     * 바닐라 tickEffects: 효과마다 적용·감소, 끝난 것은 지운다(600틱마다 갱신 패킷). EntityPotionEffectEvent 구독이 있으면 끝난 효과를
+     * 지우지 않고 돌려준다(null 이 아니면 부르는 쪽이 잠금 밖에서 {@link #expireEffects} 로 이벤트를 내고 지운다).
+     */
+    private java.util.List<MobEffectInstance> tickEffectsLocked(java.util.List<Packet> toSelf) {
+        boolean events = env.gameEvents().wantsPotionEffect();
+        java.util.List<MobEffectInstance> expiring = null;
+        tickingEffects = true;
+        try {
+            for (MobEffectInstance e : new java.util.ArrayList<>(effects.values())) {
+                boolean alive = e.tick(effectHost, tickCount, () -> pendingEffectPackets.add(
+                        org.domi.furnace.server.net.protocol.play.UpdateMobEffect.of(player.entityId(), e, false)), () -> { });
+                if (!alive) {
+                    if (events) {
+                        if (expiring == null) expiring = new java.util.ArrayList<>(2);
+                        expiring.add(e);
+                    } else {
+                        effects.remove(e.effect());
+                        onEffectRemovedLocked(e);
+                        effectsExpired = true;
+                    }
+                } else if (e.duration() % 600 == 0) {
+                    pendingEffectPackets.add(org.domi.furnace.server.net.protocol.play.UpdateMobEffect.of(player.entityId(), e, false));
+                }
+            }
+        } finally {
+            tickingEffects = false;   // 예외로 빠져도 깃발을 남기지 않는다 — 잠금 밖 단계는 expireEffects 가 다시 세운다
+        }
+        if (expiring == null) {
+            toSelf.addAll(pendingEffectPackets);
+            pendingEffectPackets.clear();
+            if (effectsToProcess.isEmpty()) return null;
+            expiring = java.util.List.of();   // 큐 처리는 잠금 밖에서
+        }
+        return expiring;
+    }
+
+    /** 잠금 밖: 끝난 효과마다 EntityPotionEffectEvent(EXPIRATION, REMOVED)를 내고 취소되지 않았으면 지운 뒤, 틱 동안 모인 걸기·지우기를 처리한다. */
+    private void expireEffects(java.util.List<MobEffectInstance> expiring, java.util.List<Packet> toSelf) {
+        tickingEffects = true;   // Paper: 끝남 이벤트까지가 효과 틱이다(그 안의 걸기·지우기는 큐로)
+        try {
+            for (MobEffectInstance e : expiring) {
+                if (potionCancelled(e, Cause.EXPIRATION, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Action.REMOVED)) continue;
+                synchronized (this) {
+                    if (effects.get(e.effect()) != e) continue;
+                    effects.remove(e.effect());
+                    onEffectRemovedLocked(e);
+                    effectsExpired = true;
+                }
+            }
+        } finally {
+            tickingEffects = false;
+        }
+        synchronized (this) {
+            toSelf.addAll(pendingEffectPackets);
+            pendingEffectPackets.clear();
+        }
+        if (effectsToProcess.isEmpty()) return;
+        var queued = new java.util.ArrayList<>(effectsToProcess);
+        effectsToProcess.clear();
+        for (Object[] q : queued) {
+            if (q[0] instanceof MobEffectInstance i) addEffect(i, (Cause) q[1]);
+            else removeEffect((MobEffect) q[0], (Cause) q[1]);
+        }
     }
 
     private void flushEffectPackets() {
@@ -1943,5 +2451,11 @@ public final class PlayerVitals {
             pendingEffectHurts.clear();
         }
         for (Object[] h : hurts) hurt(DamageType.byKey((String) h[0]), (Float) h[1]);
+    }
+
+    /** 참일 때만 적고 아니면 지운다(바닐라·Paper 의 "켜졌을 때만 저장" 키). */
+    private static void flag(org.domi.furnace.server.net.io.nbt.NbtCompound tag, String key, boolean v) {
+        if (v) tag.putBoolean(key, true);
+        else tag.tags().remove(key);
     }
 }

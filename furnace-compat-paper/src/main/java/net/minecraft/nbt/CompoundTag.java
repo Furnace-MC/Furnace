@@ -13,6 +13,12 @@ import java.util.UUID;
  */
 public class CompoundTag implements Tag {
 
+    /** 바닐라 {@code CompoundTag.TYPE}: 이 클래스 안의 익명 종류(이름·표시 이름·isValue 는 바닐라 1.21.1 jar 와 대조). */
+    public static final TagType<CompoundTag> TYPE = new TagType<>() {
+        @Override public String getName() { return "COMPOUND"; }
+        @Override public String getPrettyName() { return "TAG_Compound"; }
+    };
+
     private final Map<String, Tag> tags;
 
     public CompoundTag() { this(new HashMap<>()); }
@@ -25,11 +31,43 @@ public class CompoundTag implements Tag {
     /** 호환 모듈 전용 — 지금 값의 깊은 사본. */
     public org.domi.furnace.api.nbt.NbtCompound furnace() { return (org.domi.furnace.api.nbt.NbtCompound) NbtBridge.toFurnace(this); }
 
+    /** 바닐라와 같이 살아 있는 항목 집합(NbtOps·코덱이 훑는다). */
+    public Set<Map.Entry<String, Tag>> entrySet() { return tags.entrySet(); }
+
+    /** 바닐라 shallowCopy: 값 태그는 그대로 두고 묶음만 새로 만든다. */
+    public CompoundTag shallowCopy() { return new CompoundTag(new HashMap<>(tags)); }
+
     /** 바닐라와 같이 살아 있는 키 집합. */
     public Set<String> getAllKeys() { return tags.keySet(); }
 
     @Override
     public byte getId() { return TAG_COMPOUND; }
+
+    @Override
+    public void write(java.io.DataOutput output) throws java.io.IOException {
+        // 바닐라: 키마다 번호·이름·몸통, 끝은 0. 키 차례는 이 묶음의 지도 차례다(바닐라 fastutil 지도와는 차례가 다를 수 있다 — 읽으면 같은 값)
+        for (Map.Entry<String, Tag> e : tags.entrySet()) {
+            Tag t = e.getValue();
+            output.writeByte(t.getId());
+            if (t.getId() != TAG_END) {
+                output.writeUTF(e.getKey());
+                t.write(output);
+            }
+        }
+        output.writeByte(TAG_END);
+    }
+
+    /** 바닐라: 메모리 크기 어림(NbtAccounter 가 쓰는 값과 같은 셈). */
+    @Override
+    public int sizeInBytes() {
+        int size = 48;
+        for (Map.Entry<String, Tag> e : tags.entrySet()) {
+            size += 28 + 2 * e.getKey().length();
+            size += 36;
+            size += e.getValue().sizeInBytes();
+        }
+        return size;
+    }
 
     public int size() { return tags.size(); }
 

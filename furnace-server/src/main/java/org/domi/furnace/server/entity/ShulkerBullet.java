@@ -13,6 +13,7 @@ import org.domi.furnace.server.effect.MobEffectInstance;
 import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.ShulkerBullet")
 public class ShulkerBullet extends Projectile {
     private static final double SPEED = 0.15;
     private Targetable finalTarget;
@@ -35,6 +36,31 @@ public class ShulkerBullet extends Projectile {
         targetId = NeutralMob.uuidOf(target);
         currentMoveDirection = Dir.UP;
         selectNextMoveDirection(axis);
+    }
+
+    /** Paper CraftShulkerBullet 칸: 지금 움직이는 방향(Direction 번호, 없으면 -1)·남은 비행 단계·목표 차이·목표. */
+    public int currentMoveDirection() { return currentMoveDirection; }
+
+    public void setCurrentMoveDirection(int dir) { currentMoveDirection = dir; }
+
+    public int flightSteps() { return flightSteps; }
+
+    public void setFlightSteps(int v) { flightSteps = v; }
+
+    public double[] targetDelta() { return new double[] {targetDeltaX, targetDeltaY, targetDeltaZ}; }
+
+    public void setTargetDelta(double x, double y, double z) { targetDeltaX = x; targetDeltaY = y; targetDeltaZ = z; }
+
+    /** 바닐라 getTarget 이 부르는 finalTarget(UUID 로만 들고 있다가 틱에서 찾는다)의 지금 값. */
+    public Targetable target() {
+        if (finalTarget == null && targetId != null) finalTarget = level.getTargetableByUuid(targetId);
+        return finalTarget;
+    }
+
+    /** 바닐라 setTarget(Entity): finalTarget·targetId 를 함께 바꾼다. */
+    public void setTarget(Targetable t) {
+        finalTarget = t;
+        targetId = t == null ? null : NeutralMob.uuidOf(t);
     }
 
     @Override public String soundSource() { return "hostile"; }
@@ -153,7 +179,7 @@ public class ShulkerBullet extends Projectile {
                 Pos bp = blockPosition();
                 int axis = Dir.axis(currentMoveDirection);
                 Pos ahead = bp.relative(currentMoveDirection);
-                if (level.hasChunkAt(ahead) && B.isFaceSturdy(level.getBlockState(ahead), level, ahead, Dir.UP)) {
+                if (level.hasChunkAt(ahead) && B.entityCanStandOn(level.getBlockState(ahead), level, ahead, this)) {   // loadedAndEntityCanStandOn(ahead, this)
                     selectNextMoveDirection(axis);
                 } else {
                     Pos tp = finalTarget.blockPosition();
@@ -179,8 +205,9 @@ public class ShulkerBullet extends Projectile {
         }
     }
 
+    /** 바닐라 ShulkerBullet.canHitEntity: 대상이 noPhysics 면 못 맞힌다. */
     @Override
-    protected boolean shouldHit(Targetable t) { return !(t instanceof Entity e && e.noPhysics); }
+    protected boolean canHit(Object t) { return super.canHit(t) && !targetNoPhysics(t); }
 
     @Override
     protected void onHitEntity(Hit hit) {
@@ -192,8 +219,8 @@ public class ShulkerBullet extends Projectile {
         else ok = target.hurtByMob(dmg, 4.0F, owner instanceof Mob m ? m : null);
         if (ok) {
             MobEffectInstance lev = new MobEffectInstance(MobEffect.LEVITATION, 200);
-            if (target instanceof LivingEntity le) le.addEffect(lev);
-            else if (target instanceof Player p) p.vitals().addEffect(lev);
+            if (target instanceof LivingEntity le) le.addEffect(lev, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
+            else if (target instanceof Player p) p.vitals().addEffect(lev, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
         }
     }
 
@@ -206,19 +233,19 @@ public class ShulkerBullet extends Projectile {
     @Override
     protected void onHit(Hit hit) {
         super.onHit(hit);
-        destroy();
+        destroy(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
     }
 
     @Override
     public boolean hurt(Damage source, float amount) {
         playSound("entity.shulker_bullet.hurt", 1.0F, 1.0F);
-        destroy();
+        destroy(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         return true;
     }
 
     /** destroy: 지우고 그 자리에서 자기를 출처로 entity_damage(cns:t). */
-    private void destroy() {
-        discard();
+    private void destroy(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause cause) {
+        discard(cause);
         if (level != null) level.gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, new Vec3(x(), y(), z()),
                 org.domi.furnace.server.world.gameevent.GameEventContext.of(this));
     }

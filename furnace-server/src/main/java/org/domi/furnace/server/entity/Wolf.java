@@ -2,6 +2,7 @@
 // TODO: 젖어 털기 입자, 죽음 알림.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.UUID;
 import org.domi.furnace.server.attribute.Attribute;
 import org.domi.furnace.server.attribute.AttributeMap;
@@ -14,13 +15,14 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Wolf")
 public class Wolf extends TamableAnimal implements NeutralMob {
     /** canBeLeashed(디컴파일 y): 늑대(cgh)는 분노 중이면 못 맨다. */
     @Override
     public boolean canBeLeashed() { return !isAngry(); }
 
 
-    public static final int DATA_INTERESTED_ID = 19, DATA_COLLAR_COLOR = 20, DATA_REMAINING_ANGER_TIME = 21, DATA_VARIANT_ID = 22;
+    public static final int DATA_INTERESTED_ID = EntityDataIds.Wolf_DATA_INTERESTED_ID, DATA_COLLAR_COLOR = EntityDataIds.Wolf_DATA_COLLAR_COLOR, DATA_REMAINING_ANGER_TIME = EntityDataIds.Wolf_DATA_REMAINING_ANGER_TIME, DATA_VARIANT_ID = EntityDataIds.Wolf_DATA_VARIANT_ID;
 
     /** 바닐라 wolf_variant 레지스트리 순서(알파벳 = 데이터 팩·플러그인 변종이 없을 때의 네트워크 번호). 기본값 pale. */
     public static final String[] VARIANTS = {"ashen", "black", "chestnut", "pale", "rusty", "snowy", "spotted", "striped", "woods"};
@@ -87,9 +89,46 @@ public class Wolf extends TamableAnimal implements NeutralMob {
             String id = order.get(i);
             var def = defs.get(id);
             // 정의가 없는 항목은 바닐라 데이터 없이 돈 내장 변종 — 내장 표로 본다
-            if (def != null ? biomesContain(def.get("biomes"), biome) : id.equals(vanilla) && (!id.equals("minecraft:pale") || biome.equals("minecraft:taiga"))) return i;
+            if (def != null ? biomesContain(def.get("biomes"), biome) : id.equals(vanilla) && (!id.equals("minecraft:pale") || "minecraft:taiga".equals(biome))) return i;
         }
         return paleIndex();
+    }
+
+    /**
+     * 변종 정의(API 꼴). 데이터 팩·플러그인 정의가 있으면 그것, 정의 없는 바닐라 항목(바닐라 데이터를 읽지 못하고 돈 때)은
+     * 바닐라 wolf_variant/*.json 과 같은 값. 레지스트리에 없는 id 면 null.
+     */
+    public static org.domi.furnace.api.registry.WolfVariant definition(String id) {
+        if (org.domi.furnace.server.net.registry.RegistrySet.current().indexOf(REGISTRY, id) < 0) return null;
+        var dyn = org.domi.furnace.server.data.DynamicRegistries.current();
+        var def = dyn == null ? null : dyn.definition(REGISTRY, id);
+        if (def != null) {
+            var set = def.get("biomes");
+            java.util.List<String> biomes = new java.util.ArrayList<>();
+            if (set.isJsonArray()) for (var e : set.getAsJsonArray()) biomes.add(normalize(e.getAsString()));
+            else if (set.getAsString().startsWith("#")) biomes.add("#" + normalize(set.getAsString().substring(1)));
+            else biomes.add(normalize(set.getAsString()));
+            return new org.domi.furnace.api.registry.WolfVariant(normalize(def.get("wild_texture").getAsString()),
+                    normalize(def.get("tame_texture").getAsString()), normalize(def.get("angry_texture").getAsString()), biomes);
+        }
+        if (!id.startsWith("minecraft:")) return null;
+        String name = id.substring("minecraft:".length());
+        String biomes = switch (name) {
+            case "ashen" -> "minecraft:snowy_taiga";
+            case "black" -> "minecraft:old_growth_pine_taiga";
+            case "chestnut" -> "minecraft:old_growth_spruce_taiga";
+            case "pale" -> "minecraft:taiga";
+            case "rusty" -> "#minecraft:is_jungle";
+            case "snowy" -> "minecraft:grove";
+            case "spotted" -> "#minecraft:is_savanna";
+            case "striped" -> "#minecraft:is_badlands";
+            case "woods" -> "minecraft:forest";
+            default -> null;
+        };
+        if (biomes == null) return null;
+        // WolfVariants.register: 텍스처 이름은 "wolf_<이름>", pale 만 "wolf"
+        String tex = "minecraft:entity/wolf/" + (name.equals("pale") ? "wolf" : "wolf_" + name);
+        return new org.domi.furnace.api.registry.WolfVariant(tex, tex + "_tame", tex + "_angry", java.util.List.of(biomes));
     }
 
     /** HolderSet<Biome> 꼴(태그 "#id", id 하나, id 목록)이 바이옴을 담는가. 태그는 지금 데이터 팩 태그로 본다. */
@@ -118,6 +157,7 @@ public class Wolf extends TamableAnimal implements NeutralMob {
 
     /** 바닐라 변종만 있을 때의 결과(데이터 팩을 읽지 않고 돌 때). 바닐라 변종들의 바이옴은 겹치지 않아 순서와 무관하다. */
     static int vanillaVariantForBiome(String biome) {
+        if (biome == null) return VARIANT_PALE;   // 바이옴을 모를 때(데이터 팩 없이 도는 시험 판) — 어느 변종 목록에도 없는 것과 같다
         return switch (biome) {
             case "minecraft:taiga" -> 3;
             case "minecraft:grove" -> 5;
@@ -180,9 +220,23 @@ public class Wolf extends TamableAnimal implements NeutralMob {
 
     public DyeColor getCollarColor() { return DyeColor.byId((Integer) entityData.get(DATA_COLLAR_COLOR)); }
 
-    private void setCollarColor(DyeColor c) { entityData.set(DATA_COLLAR_COLOR, c.id()); }
+    public void setCollarColor(DyeColor c) { entityData.set(DATA_COLLAR_COLOR, c.id()); }
 
     public boolean isInterested() { return (Boolean) entityData.get(DATA_INTERESTED_ID); }
+
+    /** 바닐라 Wolf.isWet: 물·비에 젖었다가 아직 털지 않았다. */
+    public boolean isWet() { return isWet; }
+
+    /** 바닐라 Wolf.getTailAngle: 화나면 1.5393804, 길들였으면 (0.55 - 잃은 체력 비율 * 0.4) * π, 아니면 π/5. */
+    public float getTailAngle() {
+        if (isAngry()) return 1.5393804F;
+        if (isTame()) {
+            float max = maxHealth();
+            float lost = (max - health()) / max;
+            return (0.55F - lost * 0.4F) * (float) Math.PI;
+        }
+        return (float) Math.PI / 5F;
+    }
 
     public void setIsInterested(boolean v) { entityData.set(DATA_INTERESTED_ID, v); }
 
@@ -242,7 +296,7 @@ public class Wolf extends TamableAnimal implements NeutralMob {
             if (isFood(held) && health() < attributeValueF(Attribute.MAX_HEALTH)) {
                 usePlayerItem(p, hand, held);
                 float nutrition = ItemTools.component(held, "minecraft:food") instanceof java.util.Map<?, ?> f && f.get("nutrition") instanceof Number n ? n.floatValue() : 1.0F;
-                heal(2.0F * nutrition);
+                heal(2.0F * nutrition, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.EATING);
                 return true;
             }
             boolean dye = name.endsWith("_dye") && isOwnedBy(p);
@@ -279,7 +333,7 @@ public class Wolf extends TamableAnimal implements NeutralMob {
                     setOrderedToSit(!isOrderedToSit());
                     jumping = false;
                     navigation.stop();
-                    setTarget(null);
+                    setTarget(null, TargetReason.FORGOT_TARGET, true);
                     return true;
                 }
                 return handled;
@@ -402,7 +456,10 @@ public class Wolf extends TamableAnimal implements NeutralMob {
 
     @Override public void setPersistentAngerTarget(UUID u) { persistentAngerTarget = u; }
 
-    @Override public void startPersistentAngerTimer() { setRemainingPersistentAngerTime(20 + random.nextInt(20)); }
+    /** 바닐라 PERSISTENT_ANGER_TIME = TimeUtil.rangeOfSeconds(20, 39) — 초가 아니라 틱 400~780. */
+    private static final org.domi.furnace.server.entity.ai.behavior.UniformInt PERSISTENT_ANGER_TIME = org.domi.furnace.server.entity.ai.behavior.UniformInt.of(400, 780);
+
+    @Override public void startPersistentAngerTimer() { setRemainingPersistentAngerTime(PERSISTENT_ANGER_TIME.sample(random)); }
 
     @Override
     public String getAmbientSound() {

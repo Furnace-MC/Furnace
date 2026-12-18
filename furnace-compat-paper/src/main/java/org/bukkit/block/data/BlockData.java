@@ -19,4 +19,43 @@ public interface BlockData extends Cloneable {
     boolean matches(BlockData other);
 
     BlockData clone();
+
+    /** 이 블록 데이터를 놓을 때 쓰는 아이템 재료(아이템이 없는 블록은 AIR). */
+    org.bukkit.Material getPlacementMaterial();
+
+    /** 이 데이터의 속성 중 다른 데이터에도 있는 것을 그쪽으로 복사한다. */
+    void copyTo(BlockData other);
+
+    /** 문자열로 만든 {@code data} 가 적은 속성만 이 데이터 위에 덮은 새 데이터. */
+    BlockData merge(BlockData data);
+
+    /** 빛 방출 세기(0~15). */
+    int getLightEmission();
+
+    /** 블록이 빛을 가리는가(바닐라 canOcclude). */
+    boolean isOccluding();
+
+    /** 무작위 틱을 받는 블록인가. */
+    boolean isRandomlyTicked();
+
+    /** 바닐라 피스톤 반응(부술 수 없는 블록은 BLOCK). */
+    org.bukkit.block.PistonMoveReaction getPistonMoveReaction();
+
+    /** 블록 소리 묶음. */
+    org.bukkit.SoundGroup getSoundGroup();
+
+    /** 지도 색(RGB). */
+    org.bukkit.Color getMapColor();
+
+    /** 맞는 도구가 있어야 드롭이 나오는가. */
+    boolean requiresCorrectToolForDrops();
+
+    /** tool 이 이 상태의 맞는 도구인가(맞는 도구가 필요 없는 블록이면 항상 참). */
+    boolean isPreferredTool(org.bukkit.inventory.ItemStack tool);
+
+    /** 빈 세계에서 그 면이 support 를 받칠 만큼 단단한가. face 는 6방향만. */
+    boolean isFaceSturdy(org.bukkit.block.BlockFace face, org.bukkit.block.BlockSupport support);
+
+    /** 이 상태로 놓이지 않은 블록 상태를 만든다(블록 엔티티가 있는 블록이면 Chest·Sign 등 그 형, 위치 0,0,0). Paper 와 같다. */
+    org.bukkit.block.BlockState createBlockState();
 }

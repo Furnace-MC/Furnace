@@ -3,6 +3,8 @@
 // 바닐라 PlayerDataStorage 처럼 이전 파일을 <uuid>.dat_old 로 남기고, <uuid>.dat 이 없거나 깨졌으면 <uuid>.dat_old 를 읽는다(A05-02).
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.GameVersion;
+import org.domi.furnace.server.i18n.Lang;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -30,7 +32,7 @@ public final class PlayerData {
 
     public static void itemRegistry(org.domi.furnace.server.world.ItemRegistry registry) { items = registry; }
 
-    private static final int DATA_VERSION = 3955;
+    private static final int DATA_VERSION = GameVersion.DATA_VERSION;
     private static final String FURNACE_COMPONENTS = "furnace:components";
     /** 바닐라 인벤토리에 자리가 없는 제작 칸(창 슬롯 1..4) 아이템 — 바닐라는 접속 종료 때 인벤토리로 돌려준다. */
     private static final String FURNACE_CRAFTING = "furnace:crafting";
@@ -165,19 +167,19 @@ public final class PlayerData {
                 throw e;   // 깨진 파일이 아니다 — 격리하지도 .dat_old 로 대체하지도 않는다
             } catch (IOException | RuntimeException e) {
                 failure = e;
-                LOG.warn("playerdata 읽기 실패 {} — {}.dat_old 로 되살려 본다", dat, id, e);
+                LOG.warn(Lang.t("playerdata.read-failed", dat, id), e);
                 if (quarantine) quarantine(dat);
             }
         }
         if (Files.exists(old)) {
             try {
                 T t = parse.apply(checkedVersion(readGzipFile(old), id));
-                LOG.warn("playerdata {} 를 이전 저장본 {} 에서 읽었다", id, old.getFileName());
+                LOG.warn(Lang.t("playerdata.restored-old", id, old.getFileName()));
                 return t;
             } catch (org.domi.furnace.server.world.anvil.UnsupportedDataVersionException e) {
                 throw e;
             } catch (IOException | RuntimeException e) {
-                LOG.warn("playerdata 이전 저장본 읽기 실패 {}", old, e);
+                LOG.warn(Lang.t("playerdata.old-read-failed", old), e);
                 if (quarantine) quarantine(old);
                 if (failure == null) failure = e; else failure.addSuppressed(e);
             }
@@ -206,7 +208,7 @@ public final class PlayerData {
             }
             Files.move(f, to, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException moveFail) {
-            LOG.warn("손상된 playerdata 백업 실패 {}", f, moveFail);
+            LOG.warn(Lang.t("playerdata.corrupt-backup-failed", f), moveFail);
         }
     }
 
@@ -251,6 +253,12 @@ public final class PlayerData {
             NbtCompound root = readExisting(worldDir, id);
             if (extra != null) {
                 for (String k : VITALS_KEYS) root.tags().remove(k);   // 없어진 선택 필드(이전 게임 모드·스폰 지점 등)를 지운다
+                for (String k : MERGED_KEYS) {   // Paper 는 파일의 묶음에 덧쓴다 — 다른 서버가 남긴 키를 지우지 않는다
+                    if (extra.tags().get(k) instanceof NbtCompound add && root.tags().get(k) instanceof NbtCompound old) old.tags().putAll(add.tags());
+                    else continue;
+                    extra = extra.copy();
+                    extra.tags().remove(k);
+                }
                 root.tags().putAll(extra.tags());
             }
             fill(root, id, x, y, z, yaw, pitch, onGround, slots);
@@ -280,6 +288,24 @@ public final class PlayerData {
         return Files.exists(file(worldDir, id)) || Files.exists(oldFile(worldDir, id));
     }
 
+    /** &lt;uuid&gt;.dat 파일의 UUID(Paper getOfflinePlayers: DatFileFilter, 이름이 UUID 가 아니면 건너뜀). 디렉터리가 없으면 빈 목록. */
+    public static java.util.List<UUID> datIds(Path worldDir) {
+        String[] names = worldDir.resolve("playerdata").toFile().list((d, n) -> n.endsWith(".dat"));
+        java.util.List<UUID> out = new java.util.ArrayList<>();
+        if (names == null) return out;
+        for (String n : names) {
+            try {
+                out.add(UUID.fromString(n.substring(0, n.length() - 4)));
+            } catch (IllegalArgumentException ignored) {
+                // Paper 도 건너뛴다
+            }
+        }
+        return out;
+    }
+
+    /** &lt;uuid&gt;.dat 을 마지막으로 고친 때(밀리초, 없으면 0 — java.io.File.lastModified 와 같다). */
+    public static long fileLastModified(Path worldDir, UUID id) { return file(worldDir, id).toFile().lastModified(); }
+
     /** playerdata 에 파일이 있는 UUID 모두(디렉터리 읽기). .dat_old 만 남은 플레이어도 넣는다({@link #exists} 와 같은 기준). */
     public static java.util.List<UUID> knownIds(Path worldDir) {
         Path dir = worldDir.resolve("playerdata");
@@ -297,7 +323,7 @@ public final class PlayerData {
                 }
             });
         } catch (IOException e) {
-            throw new UncheckedIOException("playerdata 목록 읽기 실패", e);
+            throw new UncheckedIOException("failed to list playerdata", e);
         }
         return new java.util.ArrayList<>(out);
     }
@@ -311,7 +337,7 @@ public final class PlayerData {
             try {
                 return readWithFallback(worldDir, id, false, r -> r);
             } catch (UnreadablePlayerData e) {
-                throw new UncheckedIOException("playerdata 읽기 실패 " + id,
+                throw new UncheckedIOException("failed to read playerdata " + id,
                         e.getCause() instanceof IOException io ? io : new IOException(e.getCause()));
             }
         }
@@ -334,7 +360,7 @@ public final class PlayerData {
             try {
                 root = readWithFallback(worldDir, id, true, r -> r);
             } catch (UnreadablePlayerData e) {
-                throw new UncheckedIOException("playerdata 읽기 실패 " + id,
+                throw new UncheckedIOException("failed to read playerdata " + id,
                         e.getCause() instanceof IOException io ? io : new IOException(e.getCause()));
             }
             if (root == null) return EditResult.MISSING;
@@ -348,6 +374,9 @@ public final class PlayerData {
     }
 
     /** PlayerVitals.save 가 쓰는 선택 필드 — 값이 없어지면 파일에서도 지워야 하는 것. */
+    /** 덧쓰는 묶음(Paper CraftPlayer.setExtraData 의 "bukkit"·"Paper"). */
+    private static final String[] MERGED_KEYS = {"bukkit", "Paper"};
+
     private static final String[] VITALS_KEYS = {"previousPlayerGameType", "SpawnX", "SpawnY", "SpawnZ", "SpawnForced",
             "SpawnAngle", "SpawnDimension", "LastDeathLocation", "raid_omen_position", "Tags", "BukkitValues"};
 
@@ -407,7 +436,7 @@ public final class PlayerData {
                 Files.move(tmp, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
-            throw new UncheckedIOException("playerdata 저장 실패 " + id, e);
+            throw new UncheckedIOException("failed to save playerdata " + id, e);
         }
     }
 
@@ -421,7 +450,7 @@ public final class PlayerData {
             try {
                 return readWithFallback(worldDir, id, true, PlayerData::snapshotOf);
             } catch (UnreadablePlayerData e) {
-                LOG.warn("playerdata {} 를 .dat·.dat_old 어느 쪽에서도 읽지 못했다 — 새 플레이어로 시작한다(원본은 .corrupt)", id);
+                LOG.warn(Lang.t("playerdata.both-unreadable", id));
                 return null;
             }
         }

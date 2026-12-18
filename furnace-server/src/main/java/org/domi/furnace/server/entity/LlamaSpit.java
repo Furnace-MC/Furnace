@@ -7,6 +7,7 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.LlamaSpit")
 public class LlamaSpit extends Projectile {
     public LlamaSpit(ChunkLevel level, int id) { super(EntityType.LLAMA_SPIT, level, id); }
 
@@ -30,9 +31,9 @@ public class LlamaSpit extends Projectile {
         setYRot(lerpRotation(yRotO, (float) (Mth.atan2(dx, dz) * 180.0F / (float) Math.PI)));
         setXRot(lerpRotation(xRotO, (float) (Mth.atan2(dy, h) * 180.0F / (float) Math.PI)));
         if (noAirInBox()) {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         } else if (isInWater()) {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         } else {
             setDeltaMovement(dx * 0.99F, dy * 0.99F, dz * 0.99F);
             applyGravity();
@@ -64,6 +65,6 @@ public class LlamaSpit extends Projectile {
     @Override
     protected void onHitBlock(Hit hit) {
         super.onHitBlock(hit);
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
     }
 }
