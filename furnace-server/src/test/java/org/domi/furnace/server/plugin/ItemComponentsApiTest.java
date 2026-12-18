@@ -1,6 +1,7 @@
 // 아이템 컴포넌트 타입 API·아이템 영속 데이터: 코덱 규칙(범위·기본값), 바닐라식 기본값 처리, 저장 왕복, 서버 스택 변환.
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
@@ -33,8 +34,8 @@ class ItemComponentsApiTest {
 
     @BeforeAll
     static void install() {
-        ItemContext.install(new TagRegistries(RegistrySet.load("registries/1.21.1.txt")));
-        items = ItemRegistry.load("items/1.21.1.txt");
+        ItemContext.install(new TagRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
+        items = ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt");
         ItemSupport.install(ItemSupportImpl.INSTANCE);
     }
 
@@ -188,7 +189,7 @@ class ItemComponentsApiTest {
         ItemStack base = sword();
         assertTrue(base.persistentData().isEmpty());
         ItemStack s = base.withPersistentData(c -> {
-            c.set("myplugin:owner", PersistentDataType.STRING, "테스트");
+            c.set("myplugin:owner", PersistentDataType.STRING, "도미니코");
             c.set("myplugin:kills", PersistentDataType.LONG, 12L);
             c.set("myplugin:flag", PersistentDataType.BOOLEAN, true);
             c.set("myplugin:bytes", PersistentDataType.BYTE_ARRAY, new byte[] {1, 2, 3});
@@ -196,7 +197,7 @@ class ItemComponentsApiTest {
         assertNotSame(base, s);
         assertTrue(base.persistentData().isEmpty(), "원래 스택은 그대로");
         var view = s.persistentData();
-        assertEquals("테스트", view.get("myplugin:owner", PersistentDataType.STRING));
+        assertEquals("도미니코", view.get("myplugin:owner", PersistentDataType.STRING));
         assertEquals(12L, view.get("myplugin:kills", PersistentDataType.LONG));
         assertEquals(Boolean.TRUE, view.get("myplugin:flag", PersistentDataType.BOOLEAN));
         assertArrayEquals(new byte[] {1, 2, 3}, view.get("myplugin:bytes", PersistentDataType.BYTE_ARRAY));
@@ -283,8 +284,74 @@ class ItemComponentsApiTest {
         assertThrows(UnsupportedOperationException.class, () -> view.get("p:nums", ints).add(4), "읽은 목록은 고칠 수 없다");
         assertEquals(strings, PersistentDataType.list(PersistentDataType.STRING));
         assertNotEquals(strings, ints);
-        assertThrows(IllegalArgumentException.class, () -> PersistentDataType.list(strings), "목록의 목록");
+        var nested = PersistentDataType.list(strings);
+        ItemStack n = sword().withPersistentData(c -> c.set("p:nested", nested, List.of(List.of("a"), List.of("b", "c"))));
+        assertEquals(List.of(List.of("a"), List.of("b", "c")), n.persistentData().get("p:nested", nested), "목록의 목록도 된다");
+        assertFalse(n.persistentData().has("p:nested", strings), "바깥 목록의 원소 종류가 다르면 읽을 수 없다");
         assertThrows(IllegalArgumentException.class, () -> sword().withPersistentData(c -> c.set("p:x", strings, (List) List.of("a", 1))), "섞인 종류");
         assertThrows(IllegalArgumentException.class, () -> sword().withPersistentData(c -> c.set("p:x", ints, (List) List.of("a"))));
+    }
+
+    // ------------------------------------------------------------------ 패치 저장 꼴(T-200)
+
+    @Test
+    void componentPatchEncodesToVanillaNbtShape() {
+        ItemStack s = sword().with(ItemComponents.REPAIR_COST, 3).without(ItemComponents.MAX_DAMAGE).withComponent("minecraft:custom_data", "{ a : 1 }");
+        var nbt = ItemSupport.get().encodeComponentPatch(s.components(), s.removedComponents());
+        assertEquals(3, nbt.getInt("minecraft:repair_cost"));
+        assertTrue(nbt.getCompound("!minecraft:max_damage").isEmpty() && nbt.contains("!minecraft:max_damage"));
+        assertEquals(1, nbt.getCompound("minecraft:custom_data").getInt("a"), "값은 정규 NBT 로 풀려 나온다");
+        assertEquals(3, nbt.size());
+        assertTrue(ItemSupport.get().encodeComponentPatch(Map.of(), java.util.Set.of()).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> ItemSupport.get().encodeComponentPatch(Map.of("minecraft:nope", "1"), java.util.Set.of()));
+        assertThrows(IllegalArgumentException.class, () -> ItemSupport.get().encodeComponentPatch(Map.of("minecraft:repair_cost", "\"x\""), java.util.Set.of()));
+    }
+
+    @Test
+    void componentPatchDecodePartialKeepsGoodEntries() {
+        var in = org.domi.furnace.api.nbt.NbtCompound.parse("{\"minecraft:repair_cost\":2,\"minecraft:nope\":{},\"minecraft:max_stack_size\":\"x\"}");
+        var d = ItemSupport.get().decodeComponentPatchPartial(in);
+        assertEquals(Map.of("minecraft:repair_cost", "2"), d.patch().set());
+        assertEquals(2, d.errors().size());
+        assertEquals(java.util.Set.of("minecraft:nope", "minecraft:max_stack_size"), new java.util.HashSet<>(d.failedKeys()));
+        assertTrue(d.errors().stream().anyMatch(e -> e.contains("No component with type: 'minecraft:nope'")));
+        assertTrue(ItemSupport.get().decodeComponentPatchPartial(org.domi.furnace.api.nbt.NbtCompound.parse("{\"minecraft:repair_cost\":2}")).ok());
+    }
+
+    @Test
+    void componentPatchValuesKeepBooleansAndFieldNumberTypes() {
+        var out = ItemSupport.get().encodeComponentPatchValues(
+                Map.of("minecraft:unbreakable", "{show_in_tooltip:0b}", "minecraft:repair_cost", "5", "minecraft:custom_data", "{a:1b}"), java.util.Set.of("minecraft:damage"));
+        assertEquals(Map.of("show_in_tooltip", false), out.get("minecraft:unbreakable"));
+        assertEquals(5, out.get("minecraft:repair_cost"));
+        assertEquals(Map.of(), out.get("!minecraft:damage"));
+        assertEquals((byte) 1, ((org.domi.furnace.api.nbt.NbtCompound) out.get("minecraft:custom_data")).getByte("a"));
+        assertThrows(IllegalArgumentException.class, () -> ItemSupport.get().encodeComponentPatchValues(Map.of("minecraft:nope", "1"), java.util.Set.of()));
+    }
+
+    @Test
+    void componentPatchDecodeValidatesLikeVanilla() {
+        var in = org.domi.furnace.api.nbt.NbtCompound.parse("{\"minecraft:repair_cost\":2,\"!minecraft:max_damage\":{}}");
+        var patch = ItemSupport.get().decodeComponentPatch(in);
+        assertEquals(Map.of("minecraft:repair_cost", "2"), patch.set());
+        assertEquals(java.util.Set.of("minecraft:max_damage"), patch.removed());
+        var err = assertThrows(IllegalArgumentException.class, () -> ItemSupport.get().decodeComponentPatch(org.domi.furnace.api.nbt.NbtCompound.parse("{\"minecraft:nope\":{}}")));
+        assertTrue(err.getMessage().contains("No component with type: 'minecraft:nope'"), err.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> ItemSupport.get().decodeComponentPatch(org.domi.furnace.api.nbt.NbtCompound.parse("{\"minecraft:repair_cost\":\"x\"}")));
+        assertThrows(IllegalArgumentException.class, () -> ItemSupport.get().decodeComponentPatch(org.domi.furnace.api.nbt.NbtCompound.parse("{\"!minecraft:repair_cost\":1}")));
+        assertTrue(ItemSupport.get().decodeComponentPatch(new org.domi.furnace.api.nbt.NbtCompound()).isEmpty());
+    }
+
+    @Test
+    void applyComponentPatchUsesSetAndRemoveRules() {
+        ItemStack base = sword();
+        int max = base.get(ItemComponents.MAX_DAMAGE);
+        // 기본값과 같은 값은 붙이지 않는다
+        ItemStack same = ItemSupport.get().applyComponentPatch(base, new org.domi.furnace.api.item.ItemComponentPatch(Map.of("minecraft:max_damage", Integer.toString(max)), java.util.Set.of()));
+        assertTrue(same.components().isEmpty() && same.removedComponents().isEmpty());
+        ItemStack changed = ItemSupport.get().applyComponentPatch(base, new org.domi.furnace.api.item.ItemComponentPatch(Map.of("minecraft:damage", "7"), java.util.Set.of("minecraft:max_damage")));
+        assertEquals(7, changed.damage());
+        assertTrue(changed.removedComponents().contains("minecraft:max_damage"));
+        assertNull(changed.get(ItemComponents.MAX_DAMAGE));
     }
 }

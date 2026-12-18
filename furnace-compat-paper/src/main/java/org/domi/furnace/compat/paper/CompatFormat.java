@@ -1,12 +1,16 @@
 // Bukkit·Paper 플러그인 형식(plugin.yml, paper-plugin.yml) 어댑터. 서버의 PluginBootstrapper 가 ServiceLoader 로 찾아 쓴다.
 package org.domi.furnace.compat.paper;
 
+import org.domi.furnace.compat.i18n.CompatLang;
 import java.lang.reflect.Constructor;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.nio.file.Path;
 import java.util.Map;
+import java.util.Set;
+import org.domi.furnace.compat.lifecycle.PluginBootstraps;
 import java.util.concurrent.ConcurrentHashMap;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.InvalidDescriptionException;
@@ -47,7 +51,103 @@ public final class CompatFormat implements PluginFormat {
         if (createdPlugin) Compat.awaitPluginAsyncTasks(server, plugins, maxMillis);
     }
 
+    /** {@code /furnace compat gaps}(T-233): 이 서버 shim 에 없어서 걸린 것·플러그인이 가리키는 것의 표. 덫 안에서만 모은 값이다. */
+    @Override
+    public java.util.List<org.domi.furnace.api.plugin.CompatGap> compatGaps() {
+        return org.domi.furnace.compat.nms.NmsGaps.snapshot();
+    }
+
     private volatile boolean createdPlugin;
+
+    /**
+     * Brigadier 묶음이 붙으면 바닐라 SharedConstants 처럼 기본 오류를 게임 번역 문구로 바꾸고 스택 추적을 끈다(NMS shim 5e-3c,
+     * {@link net.minecraft.commands.BrigadierExceptions}). 묶음이 없으면 그 클래스를 건드리지 않는다.
+     */
+    @Override
+    public void sharedLibrariesReady(java.util.Set<String> groups) {
+        if (groups.contains("brigadier")) net.minecraft.commands.BrigadierExceptions.furnaceInstall();
+    }
+
+    /** 호환 계층에서 Brigadier 가 보이는가(묶음이 공유 로더에 붙었거나 시험 classpath). */
+    private static boolean brigadierVisible() {
+        try {
+            Class.forName("com.mojang.brigadier.CommandDispatcher", false, CompatFormat.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return false;
+        }
+    }
+
+    /** Bukkit {@code load: STARTUP} — Paper 는 월드를 만들기 전에 켠다(paper-plugin.yml 의 {@code load} 도 같은 값). */
+    @Override
+    public boolean enablesBeforeWorlds(PluginDescription description) {
+        PluginDescriptionFile pdf = descriptors.get(key(description.name(), description.main()));
+        return pdf != null && pdf.getLoad() == org.bukkit.plugin.PluginLoadOrder.STARTUP;
+    }
+
+    /** 플러그인 onLoad·STARTUP onEnable 동안 Bukkit 에 월드를 감춘다(Paper 는 그때 월드를 아직 만들지 않았다). */
+    @Override
+    public void beforePluginsLoad(org.domi.furnace.api.Furnace server) { Compat.hideWorldsForStartup(server); }
+
+    /** STARTUP 플러그인을 다 켠 뒤, 스폰 청크 전에 Paper initWorld 순서로 월드를 드러내며 WorldInitEvent 를 보낸다. */
+    @Override
+    public void worldsInit(org.domi.furnace.api.Furnace server) { Compat.initWorldsAfterStartup(server); }
+
+    /** 스폰 청크를 만든 뒤 WorldLoadEvent 를 보낸다(worldsInit 이 아직이면 먼저). */
+    @Override
+    public void worldsReady(org.domi.furnace.api.Furnace server) { Compat.revealWorldsAfterStartup(server); }
+
+    /** Paper CraftServer.enablePlugins(STARTUP): 설정이 켜져 있으면(기본) 플러그인을 켜기 전에 서버 권한 파일을 읽는다. */
+    @Override
+    public void beforePluginsEnable(org.domi.furnace.api.Furnace server) {
+        if (createdPlugin && CustomPermissions.beforePlugins()) CustomPermissions.load(org.bukkit.Bukkit.getServer());
+    }
+
+    /**
+     * Paper CraftServer.enablePlugins(POSTWORLD): 플러그인을 다 켠 뒤 Bukkit·바닐라 기본 권한(bukkit.*·minecraft.*)을 올리고, 설정이 꺼져 있으면
+     * 그다음 서버 권한 파일을 읽는다. 플러그인이 먼저 올린 같은 이름은 그대로 둔다.
+     */
+    @Override
+    public void pluginsEnabled(org.domi.furnace.api.Furnace server) {
+        if (createdPlugin) Compat.commandMap().registerServerAliases();   // Paper enablePlugins(POSTWORLD): 서버 별칭(commands.yml)
+        org.bukkit.util.permissions.DefaultPermissions.registerCorePermissions();
+        org.bukkit.craftbukkit.util.permissions.CraftDefaultPermissions.registerCorePermissions();
+        if (createdPlugin && !CustomPermissions.beforePlugins()) CustomPermissions.load(org.bukkit.Bukkit.getServer());
+        if (createdPlugin) fireCommandsEvent(server, io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.INITIAL);
+    }
+
+    /** Paper: 데이터 팩 /reload 가 새 명령 트리를 만든 뒤 일반 플러그인 주인의 LifecycleEvents.COMMANDS 를 RELOAD 로 다시 부른다. */
+    @Override
+    public void dataPacksReloaded(org.domi.furnace.api.Furnace server) {
+        if (createdPlugin) fireCommandsEvent(server, io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause.RELOAD);
+    }
+
+    /**
+     * Paper MinecraftServer: 플러그인을 다 켠 뒤(도움말 목록·ServerLoadEvent 앞) 일반 플러그인 주인의 LifecycleEvents.COMMANDS 를 cause(시작 때 INITIAL)로 부른다.
+     * 처리기가 없으면 Brigadier 를 건드리지 않는다. Brigadier 묶음이 없으면(플러그인이 Brigadier 를 참조하지 않음) 건너뛰고 알린다.
+     */
+    private void fireCommandsEvent(org.domi.furnace.api.Furnace server, io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent.Cause cause) {
+        var type = io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents.COMMANDS;
+        if (!org.domi.furnace.compat.lifecycle.LifecycleRunner.hasHandlers(type)) return;
+        if (!brigadierVisible()) {
+            LOG.warn(CompatLang.t("compat.brigadier-missing", type.name(), org.domi.furnace.compat.lifecycle.LifecycleRunner.ownerNames(type)));
+            return;
+        }
+        try (var ignored = org.domi.furnace.compat.thread.PrimaryThread.enter()) {
+            var commands = new org.domi.furnace.compat.command.BrigadierCommands(server);
+            // Paper: 부트스트랩 주인은 데이터 읽기(ReloadableServerResources.loadResources) 때, 일반 플러그인은 켠 뒤. Furnace 는 명령을 플러그인에 묶어 올리므로
+            // 플러그인이 만들어진 뒤 같은 자리에서 부트스트랩 주인 → 일반 플러그인 순으로 부른다
+            if (bootstrapped) org.domi.furnace.compat.lifecycle.LifecycleRunner.callReloadableRegistrarEvent(type, commands, io.papermc.paper.plugin.bootstrap.BootstrapContext.class, cause);
+            org.domi.furnace.compat.lifecycle.LifecycleRunner.callReloadableRegistrarEvent(type, commands, org.bukkit.plugin.Plugin.class, cause);
+        }
+    }
+
+    /** 기본 월드의 Bukkit 생성기·공급자(T-219, bukkit.yml worlds.<이름>.generator 자리). */
+    @Override
+    public org.domi.furnace.api.worldgen.DefaultWorldGeneration defaultWorldGeneration(org.domi.furnace.api.Furnace server,
+            org.domi.furnace.api.worldgen.DefaultWorldGeneration.Request request) {
+        return createdPlugin ? BukkitDefaultWorlds.resolve(request) : null;
+    }
 
     static final long SHUTDOWN_ASYNC_WAIT_MILLIS = 5_000;
 
@@ -57,13 +157,19 @@ public final class CompatFormat implements PluginFormat {
 
     @Override
     public PluginDescription readDescriptor(String fileName, String text) {
+        // 껍데기 참조 틀이 진짜 껍데기를 가리면(로더 순서 깨짐) 손 멤버가 전부 던진다 — Bukkit 플러그인을 하나도 받지 않는다(설계 shell-refs 2.3)
+        org.domi.furnace.compat.nms.NmsShellRefCheck.verify();
         Map<String, Object> map;
         try {
             map = ConfigFormat.YAML.parse(text).toMap();
         } catch (RuntimeException e) {
-            throw new IllegalArgumentException(fileName + " 을 읽을 수 없다: " + e.getMessage(), e);
+            throw new IllegalArgumentException(fileName + " cannot be read: " + e.getMessage(), e);
         }
-        if (fileName.equals("paper-plugin.yml")) map = fromPaper(map);
+        PluginBootstraps.Extras extra = null;
+        if (fileName.equals("paper-plugin.yml")) {
+            extra = PluginBootstraps.extrasOf(map);
+            map = fromPaper(map);
+        }
         PluginDescriptionFile pdf;
         try {
             pdf = new PluginDescriptionFile(map);
@@ -84,6 +190,7 @@ public final class CompatFormat implements PluginFormat {
         fs.remove("bootstrapper");
         PluginDescription d = PluginDescription.read(fs);
         descriptors.put(key(d.name(), d.main()), pdf);
+        if (extra != null && extra.any()) bootstrapExtras.put(key(d.name(), d.main()), extra);
         return d;
     }
 
@@ -91,7 +198,7 @@ public final class CompatFormat implements PluginFormat {
     static void checkApiVersion(PluginDescriptionFile pdf) {
         String v = pdf.getAPIVersion();
         if (v == null) return;
-        if (isNewerThanServerApi(v)) throw new IllegalArgumentException("Unsupported API version " + v + " (이 서버는 Bukkit API 1." + SUPPORTED_MINOR + "." + SUPPORTED_PATCH + " 까지 받는다)");
+        if (isNewerThanServerApi(v)) throw new IllegalArgumentException("Unsupported API version " + v + " (this server accepts up to Bukkit API 1." + SUPPORTED_MINOR + "." + SUPPORTED_PATCH + ")");
     }
 
     /** api-version 문자열("1.21", "1.20.6")이 이 서버의 Bukkit API(1.21.1)보다 새로운가. 읽을 수 없으면 IllegalArgumentException. */
@@ -103,14 +210,14 @@ public final class CompatFormat implements PluginFormat {
             int patch = p.length > 2 ? Integer.parseInt(p[2]) : 0;
             return major > 1 || (major == 1 && (minor > SUPPORTED_MINOR || (minor == SUPPORTED_MINOR && patch > SUPPORTED_PATCH)));
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("api-version '" + v + "' 을 읽을 수 없다");
+            throw new IllegalArgumentException("api-version '" + v + "' cannot be parsed");
         }
     }
 
     /**
      * paper-plugin.yml → plugin.yml 모양. 의존은 {@code dependencies.server.<이름>.{load: BEFORE|AFTER|OMIT, required}} 로 적는다:
      * BEFORE = 그 플러그인이 먼저 켜진다(required 면 depend, 아니면 softdepend), AFTER = 이 플러그인이 먼저(loadbefore), OMIT = 순서 없음.
-     * bootstrap 의존·bootstrapper·loader 는 읽지 않고 경고한다.
+     * bootstrap 의존·bootstrapper·loader 는 여기서 지우고 {@link PluginBootstraps#extrasOf} 가 따로 읽어 부트스트랩 단계가 쓴다.
      */
     static Map<String, Object> fromPaper(Map<String, Object> paper) {
         Map<String, Object> out = new LinkedHashMap<>(paper);
@@ -131,14 +238,6 @@ public final class CompatFormat implements PluginFormat {
                     else soft.add(name);
                 }
             }
-            if (dm.get("bootstrap") instanceof Map<?, ?> b && !b.isEmpty()) {
-                LOG.warn("paper-plugin.yml 의 dependencies.bootstrap 은 읽지 않는다(Furnace 호환 어댑터 1차 범위 밖): {}", b.keySet());
-            }
-        }
-        for (String key : List.of("bootstrapper", "loader")) {
-            if (paper.get(key) != null) {
-                LOG.warn("paper-plugin.yml 의 '{}' 는 Furnace 호환 어댑터가 실행하지 않는다 — 이 플러그인은 그것에 기대면 제대로 안 돈다", key);
-            }
         }
         out.remove("dependencies");
         out.remove("bootstrapper");
@@ -147,6 +246,42 @@ public final class CompatFormat implements PluginFormat {
         out.put("softdepend", soft);
         out.put("loadbefore", before);
         return out;
+    }
+
+    /** paper-plugin.yml 의 bootstrapper·loader·부트스트랩 의존(있는 플러그인만). */
+    private final Map<String, PluginBootstraps.Extras> bootstrapExtras = new java.util.concurrent.ConcurrentHashMap<>();
+    private final PluginBootstraps bootstraps = new PluginBootstraps();
+    /** 부트스트랩 문맥이 처리기를 건 주인이 하나라도 있는가(COMMANDS 사건을 부를지). */
+    private volatile boolean bootstrapped;
+
+    @Override
+    public List<Path> loaderLibraries(PluginDescription d, Path jar, Path pluginsDir, LibraryHost host) throws Exception {
+        PluginBootstraps.Extras extra = bootstrapExtras.get(key(d.name(), d.main()));
+        PluginDescriptionFile pdf = descriptors.get(key(d.name(), d.main()));
+        if (extra == null || pdf == null) return List.of();
+        return bootstraps.loaderLibraries(pdf, extra, jar, host, pluginsDir);
+    }
+
+    @Override
+    public Set<String> bootstrapPlugins(List<BootstrapEntry> entries, Path pluginsDir) {
+        List<PluginBootstraps.Entry> list = new ArrayList<>();
+        for (BootstrapEntry e : entries) {
+            PluginBootstraps.Extras extra = bootstrapExtras.get(key(e.description().name(), e.description().main()));
+            PluginDescriptionFile pdf = descriptors.get(key(e.description().name(), e.description().main()));
+            if (extra != null && pdf != null) list.add(new PluginBootstraps.Entry(pdf, extra, e.jar(), e.logger(), e.loader()));
+        }
+        if (list.isEmpty()) return Set.of();
+        bootstrapped = true;
+        Set<String> failed = bootstraps.bootstrap(list, pluginsDir);
+        // Paper: 부트스트래퍼가 다 돈 뒤 내장 레지스트리를 채우며 게임 이벤트 사건을 부른다
+        org.domi.furnace.compat.lifecycle.PaperRegistryEditor.INSTANCE.fireGameEvents();
+        return failed;
+    }
+
+    /** 레지스트리·태그 고치기 걸이(Paper 의 LifecycleEvents.TAGS·RegistryEvents): 부트스트래퍼가 처리기를 건 뒤에만 서버가 부른다. */
+    @Override
+    public org.domi.furnace.api.registry.RegistryEditor registryEditor() {
+        return bootstrapped ? org.domi.furnace.compat.lifecycle.PaperRegistryEditor.INSTANCE : null;
     }
 
     /** 이름이 같은 jar 가 둘일 때(부트스트랩이 하나를 버린다) 버려진 쪽 설명이 덮어쓰지 않게 main 클래스까지 키로 쓴다. */
@@ -164,11 +299,26 @@ public final class CompatFormat implements PluginFormat {
      */
     @Override
     public org.domi.furnace.api.plugin.ClassTransformer transformer(PluginDescription description, java.nio.file.Path jar, Map<String, String> settings) {
+        return transformer(description, jar, settings, null);
+    }
+
+    /**
+     * 위와 같고, Spigot 이름 대응표 파일은 서버가 미리 주지 않는다: 이 jar 가 대응표를 필요로 한다고(Spigot 이름 jar 이고 NMS 이름을 담음) jar 를
+     * 훑으면서 확인된 때만 {@code spigotMappingFiles} 로 서버에 물어 세 파일 경로(아래 {@link #SPIGOT_MAPPING_FILES} 형식)를 받는다 — 서버가 필요 여부를
+     * 알아보려고 jar 를 또 읽지 않고, 필요 없는 플러그인에는 대응표를 받지도 않는다. null·빈 값이면 바꾸지 않는다.
+     */
+    @Override
+    public org.domi.furnace.api.plugin.ClassTransformer transformer(PluginDescription description, java.nio.file.Path jar, Map<String, String> settings,
+                                                                     java.util.function.Supplier<String> spigotMappingFiles) {
+        // D1(2026-11-15): 리플렉션으로 찾다 없는 NMS 클래스 알림 방식(summary 기본 | each)
+        org.domi.furnace.compat.nms.NmsReflect.missingClassLog(description.name(),
+                org.domi.furnace.compat.nms.NmsReflect.MissingClassLog.parse(settings.get(org.domi.furnace.compat.nms.NmsReflect.MISSING_CLASS_LOG_KEY)));
         var options = new org.domi.furnace.compat.nms.NmsClassTransformer.Options(
                 Boolean.parseBoolean(settings.getOrDefault("plugins.compat.nms.strict", "false")),
                 "versioned".equalsIgnoreCase(settings.getOrDefault("plugins.compat.nms.version-package", "plain")),
                 spigotMappings(description.name(), settings.get(SPIGOT_MAPPING_FILES)));
-        return org.domi.furnace.compat.nms.NmsClassTransformer.forJar(description.name(), jar, options);
+        return org.domi.furnace.compat.nms.NmsClassTransformer.forJar(description.name(), jar, options,
+                spigotMappingFiles == null ? null : () -> spigotMappings(description.name(), spigotMappingFiles.get()));
     }
 
     /**
@@ -181,13 +331,13 @@ public final class CompatFormat implements PluginFormat {
         if (files == null || files.isBlank()) return null;
         String[] p = files.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator));
         if (p.length != 3) {
-            LOG.warn("플러그인 {}: {} 값은 파일 세 개(Mojang server.txt, Spigot 클래스 csrg, 멤버 csrg)여야 한다 — Spigot 이름을 바꾸지 않는다", plugin, SPIGOT_MAPPING_FILES);
+            LOG.warn(CompatLang.t("compat.spigot-files-count", plugin, SPIGOT_MAPPING_FILES));
             return null;
         }
         try {
             return org.domi.furnace.compat.nms.SpigotMappings.load(java.nio.file.Path.of(p[0].strip()), java.nio.file.Path.of(p[1].strip()), java.nio.file.Path.of(p[2].strip()));
         } catch (java.io.IOException | RuntimeException e) {
-            LOG.warn("플러그인 {}: Spigot 이름 대응표를 읽지 못했다({}) — Spigot 이름을 바꾸지 않는다(그 NMS 호출은 실패한다)", plugin, e.toString());
+            LOG.warn(CompatLang.t("compat.spigot-mappings-unreadable", plugin, e.toString()));
             return null;
         }
     }
@@ -195,10 +345,11 @@ public final class CompatFormat implements PluginFormat {
     @Override
     public FurnacePlugin create(PluginContext context, Class<?> main) throws ReflectiveOperationException {
         if (!JavaPlugin.class.isAssignableFrom(main)) {
-            throw new IllegalArgumentException("main 클래스가 org.bukkit.plugin.java.JavaPlugin 을 상속하지 않는다: " + main.getName());
+            throw new IllegalArgumentException("the main class does not extend org.bukkit.plugin.java.JavaPlugin: " + main.getName());
         }
         createdPlugin = true;
         Bukkit.setServer(org.bukkit.craftbukkit.CraftServer.INSTANCE);
+        PaperChat.install(org.domi.furnace.api.Furnace.server());   // Paper 채팅 단계(꾸밈·새 AsyncChatEvent)
         PluginDescription d = context.description();
         PluginDescriptionFile pdf = descriptors.get(key(d.name(), d.main()));
         if (pdf == null) pdf = new PluginDescriptionFile(d.name(), d.version(), d.main());
@@ -206,9 +357,18 @@ public final class CompatFormat implements PluginFormat {
         PluginLoaders.bind(context.classLoader(), adapter);
         PluginInit.expect(new PluginInit(adapter, pdf, context.logger(), context.dataFolder().toFile(), context.file().toFile(), context.classLoader()));
         try {
-            Constructor<?> c = main.getDeclaredConstructor();
-            c.setAccessible(true);
-            adapter.attach((JavaPlugin) c.newInstance());
+            io.papermc.paper.plugin.bootstrap.PluginBootstrap boot = bootstraps.bootstrapOf(d.name());
+            if (boot != null) {
+                // Paper PaperServerPluginProvider.createInstance: 부트스트래퍼가 플러그인을 만든다(안 만들면 기본은 메인 클래스)
+                JavaPlugin made = boot.createPlugin(bootstraps.providerContext(pdf, context.configFolder().getParent(), context.file(), context.logger()));
+                if (!made.getClass().isAssignableFrom(main))
+                    context.logger().info("Bootstrap of plugin " + d.name() + " provided a plugin instance of class " + made.getClass().getName() + " which does not match the plugin declared main class");
+                adapter.attach(made);
+            } else {
+                Constructor<?> c = main.getDeclaredConstructor();
+                c.setAccessible(true);
+                adapter.attach((JavaPlugin) c.newInstance());
+            }
         } catch (ReflectiveOperationException | RuntimeException | Error e) {
             PluginLoaders.unbind(adapter);   // 생성자가 터진 플러그인은 서버에 올라가지 않는다 — 묶임을 남기지 않는다
             throw e;

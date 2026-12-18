@@ -41,6 +41,7 @@ public final class PlayerMelee {
         @Override public org.domi.furnace.server.block.Pos blockPosition() { return entity.blockPosition(); }
         @Override public boolean isAlive() { return entity.isAlive(); }
         @Override public boolean canBeSeenAsEnemy() { return false; }
+        @Override public boolean canBeSeenByAnyone() { return false; }   // LivingEntity 가 아니라 대상 조건에 들 수 없다
         @Override public double visibilityPercent(Entity looker) { return 1.0; }
         @Override public boolean isPlayer() { return false; }
         @Override public boolean hurtByMob(Entity.Damage source, float amount, Mob attacker) { return entity.hurt(source, amount); }
@@ -128,6 +129,7 @@ public final class PlayerMelee {
         float speed = (float) PlayerAttributes.value(p, org.domi.furnace.server.attribute.Attribute.MOVEMENT_SPEED);   // getSpeed()
         boolean sweep = strong && !crit && !sprintHit && p.onGround() && walked < speed && ItemTools.itemName(weapon).endsWith("_sword");
         float before = healthOf(target);
+        double[] victimBefore = target instanceof Player v0 ? v0.saveVelocityForMelee() : null;   // 맞기 전 속도(바닐라 cmx.e: 보낸 뒤 되돌린다)
         boolean hurt = hurt(level, p, target, total, weapon);
         if (!hurt) {
             sound(level, p, "minecraft:entity.player.attack.nodamage");
@@ -139,11 +141,11 @@ public final class PlayerMelee {
         if (k > 0.0F) {
             if (isLiving(target)) target.knockback(k * 0.5F, sin, -cos);
             else target.addDeltaMovement(-sin * k * 0.5F, 0.1, cos * k * 0.5F);   // push
-            // 때린 쪽 속도 × (0.6, 1, 0.6) 은 클라이언트가 스스로 한다
+            p.scaleVelocityAfterAttack();   // 바닐라: 때린 쪽 속도 × (0.6, 1, 0.6)
             p.sprinting(false);
         }
         // 바닐라: 맞은 쪽이 ServerPlayer 이고 hurtMarked 면 틱 끝을 기다리지 않고 속도 패킷을 바로 보낸다
-        if (target instanceof Player victim) victim.sendPendingKnockback();
+        if (target instanceof Player victim) victim.sendNowAndRevert(victimBefore);
         if (sweep) {
             float l = 1.0F + (float) PlayerAttributes.value(p, org.domi.furnace.server.attribute.Attribute.SWEEPING_DAMAGE_RATIO) * f;
             AABB box = target.boundingBox().inflate(1.0, 0.25, 1.0);
@@ -241,7 +243,7 @@ public final class PlayerMelee {
             float max = 1.5F + 0.5F * (bane - 1);
             int duration = Math.round((rnd.nextFloat() * (max - 1.5F) + 1.5F) * 20.0F);
             int amp = Math.max(0, Math.round(rnd.nextFloat() * (3.0F - 3.0F) + 3.0F));
-            e.addEffect(new org.domi.furnace.server.effect.MobEffectInstance(MobEffect.SLOWNESS, duration, amp));
+            e.addEffect(new org.domi.furnace.server.effect.MobEffectInstance(MobEffect.SLOWNESS, duration, amp), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
         }
     }
 

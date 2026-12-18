@@ -17,13 +17,14 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.hoglin.Hoglin")
 public class Hoglin extends Animal implements Enemy, HoglinBase {
     /** canBeLeashed(디컴파일 y): Hoglin(clh)은 Enemy 여도 맬 수 있다. */
     @Override
     public boolean canBeLeashed() { return true; }
 
 
-    public static final int DATA_IMMUNE_TO_ZOMBIFICATION = 17;
+    public static final int DATA_IMMUNE_TO_ZOMBIFICATION = EntityDataIds.Hoglin_DATA_IMMUNE_TO_ZOMBIFICATION;
     public static final int CONVERSION_TIME = 300;
     private int attackAnimationRemainingTicks;
     private int timeInOverworld;
@@ -155,6 +156,24 @@ public class Hoglin extends Animal implements Enemy, HoglinBase {
     }
 
     public void setImmuneToZombification(boolean v) { entityData.set(DATA_IMMUNE_TO_ZOMBIFICATION, v); }
+
+    public boolean immuneToZombification() { return isImmuneToZombification(); }
+
+    public boolean cannotBeHunted() { return cannotBeHunted; }
+
+    public void setCannotBeHuntedByApi(boolean v) { cannotBeHunted = v; }
+
+    public int timeInOverworld() { return timeInOverworld; }
+
+    /** Paper CraftHoglin.setConversionTime: 음수면 -1·면역 끄기, 아니면 그 값. */
+    public void setConversionTime(int ticks) {
+        if (ticks < 0) {
+            timeInOverworld = -1;
+            setImmuneToZombification(false);
+        } else {
+            timeInOverworld = ticks;
+        }
+    }
 
     private boolean isImmuneToZombification() { return (Boolean) entityData.get(DATA_IMMUNE_TO_ZOMBIFICATION); }
 

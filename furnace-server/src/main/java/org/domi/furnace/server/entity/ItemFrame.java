@@ -10,8 +10,9 @@ import org.domi.furnace.server.item.ItemContext;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.decoration.ItemFrame")
 public class ItemFrame extends HangingEntity {
-    public static final int DATA_ITEM = 8, DATA_ROTATION = 9;
+    public static final int DATA_ITEM = EntityDataIds.ItemFrame_DATA_ITEM, DATA_ROTATION = EntityDataIds.ItemFrame_DATA_ROTATION;
     private float dropChance = 1.0F;
     private boolean fixed;
     private final boolean glow;
@@ -55,7 +56,7 @@ public class ItemFrame extends HangingEntity {
     @Override
     public boolean survives() {
         if (fixed) return true;
-        if (!level.noCollision(boundingBox())) return false;
+        if (!level.noCollision(this, boundingBox())) return false;
         int behind = level.getBlockState(blockPos.relative(Dir.opposite(direction)));
         boolean solid = org.domi.furnace.server.block.B.isSolid(behind)
                 || Dir.axis(direction) != Dir.AXIS_Y && org.domi.furnace.server.block.types.DiodeBlock.isDiode(behind);
@@ -119,12 +120,30 @@ public class ItemFrame extends HangingEntity {
 
     public void setItem(ItemStack stack) { setItem(stack, true); }
 
-    public void setItem(ItemStack stack, boolean updateNeighbours) {
+    /** ItemFrame.onSyncedDataUpdated: 물건 칸이 바뀌면 onItemChanged → recalculateBoundingBox(서버 스택은 불변이라 setEntityRepresentation 은 없음). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        if (index == DATA_ITEM) recalculate();
+        super.onSyncedDataUpdated(index);
+    }
+
+    public void setItem(ItemStack stack, boolean updateNeighbours) { setItem(stack, updateNeighbours, true); }
+
+    /** Paper ItemFrame.setItem(stack, updateNeighbours, playSound). */
+    public void setItem(ItemStack stack, boolean updateNeighbours, boolean playSound) {
         if (!stack.isEmpty()) stack = stack.withCount(1);
         entityData.set(DATA_ITEM, stack);
-        if (!stack.isEmpty()) playSound(sound("add_item"), 1.0F, 1.0F);
+        if (!stack.isEmpty() && playSound) playSound(sound("add_item"), 1.0F, 1.0F);
         if (updateNeighbours && blockPos != null) level.updateNeighbourForOutputSignal(blockPos, org.domi.furnace.server.block.B.id("minecraft:air"));
     }
+
+    public float dropChance() { return dropChance; }
+
+    public void setDropChance(float v) { dropChance = v; }
+
+    public boolean fixed() { return fixed; }
+
+    public void setFixed(boolean v) { fixed = v; }
 
     /** ItemFrame.getAnalogOutput: 빈 액자 0, 아니면 돌림 % 8 + 1(비교기가 읽는다). */
     public int getAnalogOutput() { return getItem().isEmpty() ? 0 : rotation() % 8 + 1; }

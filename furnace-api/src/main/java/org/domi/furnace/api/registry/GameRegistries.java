@@ -1,8 +1,9 @@
-// 게임 동기화 레지스트리 보기와 마법부여 끄기 — Furnace.server().gameRegistries().
-// 항목 순서는 클라가 받는 번호 순서다(시작 때 고정). 항목을 더하는 것은 부트스트랩 훅(LifecycleEvents.GAME_REGISTRIES)으로만 된다.
+// 게임 동기화 레지스트리 보기와 마법부여 끄기. Furnace.server().gameRegistries() 로 얻는다.
+// 항목 순서는 클라이언트가 받는 번호 순서다(시작 때 고정). 항목을 더하는 것은 부트스트랩 훅(LifecycleEvents.GAME_REGISTRIES)으로만 된다.
 // 마법부여 끄기(불만 표 32번): 꺼진 마법부여는 마법 부여대·전리품(낚시·상자의 무작위 마법부여)·마법 부여 제공자(몹·습격자 장비)·
-// 주민 거래에서 새로 나오지 않는다. 이미 붙은 아이템, /enchant, 모루 합치기, 전리품의 set_enchantments(명시한 것)는 그대로이고,
-// 레지스트리에서도 빠지지 않는다(다시 켜면 곧바로 원래대로). 서버 설정 furnace.properties 의 enchantments.disabled 로도 끌 수 있다.
+// 주민 거래에서 새로 나오지 않는다.
+// 이미 붙은 아이템, /enchant, 모루 합치기, 전리품의 set_enchantments(명시한 것)는 그대로이고, 레지스트리에서도 빠지지 않는다.
+// 다시 켜면 곧바로 원래대로 돌아간다. 서버 설정 furnace.properties 의 enchantments.disabled 로도 끌 수 있다.
 // 플러그인이 끈 것은 그 플러그인이 꺼지면 풀린다. 아무 스레드에서 불러도 된다.
 package org.domi.furnace.api.registry;
 
@@ -27,13 +28,13 @@ public interface GameRegistries {
 
     /**
      * 내장 레지스트리(데이터 팩이 바꾸지 않는 것: minecraft:block·minecraft:item·minecraft:entity_type 등)의 항목 id, 바닐라 1.21.1 번호 순.
-     * 모르는 레지스트리·동기화 레지스트리면 빈 목록. 번호는 버전마다 바뀌므로 저장하지 말 것(NMS 호환용).
+     * 모르는 레지스트리·동기화 레지스트리면 빈 목록. 번호는 버전마다 바뀌므로 저장하지 않는다(NMS 호환용).
      */
     default List<String> builtIn(String registry) { throw new UnsupportedOperationException("builtIn"); }
 
     /**
      * 지금 걸린 태그 id(데이터 팩 리로드 뒤 값, 예: minecraft:logs). 클라에 태그를 보내는 레지스트리(블록·아이템·유체·엔티티 종류·바이옴·게임 이벤트 등)만
-     * 다룬다 — 그 밖의 레지스트리면 빈 집합.
+     * 다룬다. 그 밖의 레지스트리면 빈 집합이다.
      */
     default Set<String> tags(String registry) { throw new UnsupportedOperationException("tags"); }
 
@@ -42,6 +43,67 @@ public interface GameRegistries {
 
     /** entry 가 태그에 들어 있는가. 없는 태그·모르는 항목이면 거짓. 블록마다 불러도 되게 가볍다. */
     default boolean isTagged(String registry, String tag, String entry) { throw new UnsupportedOperationException("isTagged"); }
+
+    /**
+     * 그 블록이 만드는 블록 엔티티 종류 id(바닐라 1.21.1 BlockEntityType 의 유효 블록 표. 예를 들어 minecraft:oak_sign 은 minecraft:sign,
+     * minecraft:moving_piston 은 minecraft:piston 이다). 블록 엔티티가 없는 블록·모르는 블록이면 null. 아무 스레드에서 불러도 된다.
+     */
+    default String blockEntityType(String block) { throw new UnsupportedOperationException("blockEntityType"); }
+
+    /** 바이옴의 그 칸 온도(바닐라 Biome.getTemperature(pos) — 높이 보정·frozen 잡음 포함). 모르는 바이옴은 평원 같은 기본값. 아무 스레드. */
+    default float biomeTemperature(String biome, int x, int y, int z) { throw new UnsupportedOperationException("biomeTemperature"); }
+
+    /** 바이옴의 강수량(바닐라 Biome.ClimateSettings.downfall). 모르는 바이옴은 평원 같은 기본값. 아무 스레드. */
+    default float biomeDownfall(String biome) { throw new UnsupportedOperationException("biomeDownfall"); }
+
+    /** 그 아이템("minecraft:coal")을 화로 연료로 넣었을 때 타는 틱(연료가 아니면 0). 바닐라 AbstractFurnaceBlockEntity 연료 표와 같다. */
+    default int fuelBurnTime(String item) { throw new UnsupportedOperationException("fuelBurnTime"); }
+
+    /** 그 아이템을 퇴비통에 넣었을 때 단계가 오를 확률(0~1). 퇴비가 안 되는 아이템·모르는 아이템이면 -1. 바닐라 ComposterBlock 표와 같다. */
+    default float compostChance(String item) { throw new UnsupportedOperationException("compostChance"); }
+
+    /** 아이템 tool 을 재료 repair 로 모루에서 고칠 수 있는가(바닐라 Item.isValidRepairItem — 도구 티어·갑옷 재질·겉날개·철퇴·방패·늑대 갑옷). 모르는 아이템이면 false. */
+    default boolean isValidRepairItem(String tool, String repair) { throw new UnsupportedOperationException("isValidRepairItem"); }
+
+    /** 그 스택을 쓰는(먹기·당기기·막기 …) 최대 틱(바닐라 ItemStack.getUseDuration — 음식 eat_seconds×20, 활 72000, 쇠뇌 장전+3 등). 못 쓰는 아이템은 0. */
+    default int itemUseDuration(org.domi.furnace.api.item.ItemStack stack) { throw new UnsupportedOperationException("itemUseDuration"); }
+
+    /**
+     * 스택의 표시 이름(바닐라 ItemStack.getDisplayName): 대괄호로 감싼 이름(붙인 이름이면 기울임), 빈 스택이 아니면 희귀도 색과 show_item 호버.
+     * 이름은 custom_name → item_name → 아이템 이름(이름 있는 플레이어 머리·제목 있는 다 쓴 책·스택에 따라 다른 번역 키).
+     */
+    default org.domi.furnace.api.text.Text itemDisplayName(org.domi.furnace.api.item.ItemStack stack) { throw new UnsupportedOperationException("itemDisplayName"); }
+
+    /**
+     * 월드젠 레지스트리(minecraft:worldgen/configured_feature · placed_feature · structure)의 항목 id 별 연결 정보(id 순). NMS 호환용.
+     * configured_feature·structure 는 그 항목의 "type"(예: minecraft:tree), placed_feature 는 가리키는 configured_feature id(안에 직접 적었으면 빈 문자열).
+     * 모르는 레지스트리면 빈 맵.
+     */
+    default java.util.Map<String, String> worldgen(String registry) { throw new UnsupportedOperationException("worldgen"); }
+
+    /**
+     * 늑대 변종(minecraft:wolf_variant) 항목의 정의. 데이터 팩·플러그인이 낸 정의, 바닐라 항목은 바닐라 값. 레지스트리에 없는 키면 empty.
+     * biomes 는 정의에 적힌 꼴 그대로다(태그면 "#…" 하나). NMS 호환용.
+     */
+    default java.util.Optional<WolfVariant> wolfVariant(String key) { throw new UnsupportedOperationException("wolfVariant"); }
+
+    /** 그림 변종(minecraft:painting_variant) 항목의 정의. 레지스트리에 없는 키면 empty. NMS 호환용. */
+    default java.util.Optional<PaintingVariant> paintingVariant(String key) { throw new UnsupportedOperationException("paintingVariant"); }
+
+    /** 피해 형식(minecraft:damage_type) 항목의 정의. 레지스트리에 없는 키면 empty. NMS 호환용. */
+    default java.util.Optional<DamageType> damageType(String key) { throw new UnsupportedOperationException("damageType"); }
+
+    /**
+     * 마법부여(minecraft:enchantment) 항목의 정의(효과 빼고). 데이터 팩·플러그인이 낸 정의, 바닐라 항목은 바닐라 내장 팩 값. 레지스트리에 없는 키면 empty.
+     * 항목 묶음은 정의에 적힌 꼴 그대로다(태그면 "#…" 하나). 앞 항목이 없으면 primaryItems 는 null. NMS·Bukkit 호환용.
+     */
+    default java.util.Optional<EnchantmentDefinition> enchantment(String key) { throw new UnsupportedOperationException("enchantment"); }
+
+    /**
+     * 데이터 팩 레지스트리 항목의 정의 JSON 그대로(바닐라 내장 팩·데이터 팩·플러그인이 낸 것, 예: 마법부여의 "effects" 까지). 레지스트리에 없는 키·정의 없는
+     * 레지스트리면 empty. 바닐라 코덱으로 다시 읽는 NMS 호환용이다 — 플러그인은 형식이 정해진 메서드(enchantment 등)를 쓴다.
+     */
+    default java.util.Optional<String> definitionJson(String registry, String key) { throw new UnsupportedOperationException("definitionJson"); }
 
     /** 항목을 낸 곳: "vanilla", 데이터 팩 id(예: "file/mypack"), "plugin:<이름>". 없거나 내장 목록이면 empty. */
     java.util.Optional<String> source(String registry, String key);

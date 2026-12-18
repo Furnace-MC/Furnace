@@ -1,6 +1,7 @@
 // 바닐라 IronGolem: 마을을 지키는 철 골렘(체력 100, 공격력 15, 넉백 저항 1). 적대 몹과 화난 대상을 공격하고, 때리면 상대를 공중으로 띄운다. 철 주괴로 25 회복.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.UUID;
 import org.domi.furnace.server.attribute.Attribute;
 import org.domi.furnace.server.attribute.AttributeMap;
@@ -14,8 +15,9 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.IronGolem")
 public class IronGolem extends AbstractGolem implements NeutralMob {
-    public static final int DATA_FLAGS_ID = 16;
+    public static final int DATA_FLAGS_ID = EntityDataIds.IronGolem_DATA_FLAGS_ID;
     private static final TargetingConditions OFFER_FLOWER_TARGETING = TargetingConditions.forNonCombat().range(6.0);
     private int attackAnimationTick;
     private int offerFlowerTick;
@@ -28,7 +30,7 @@ public class IronGolem extends AbstractGolem implements NeutralMob {
     @Override
     public boolean checkSpawnObstruction(ChunkLevel level) {
         org.domi.furnace.server.block.Pos p = blockPosition(), below = p.below();
-        if (!org.domi.furnace.server.block.B.isFaceSturdy(level.getBlockState(below), level, below, org.domi.furnace.server.block.Dir.UP)) return false;
+        if (!org.domi.furnace.server.block.B.entityCanStandOn(level.getBlockState(below), level, below, this)) return false;   // entityCanStandOn(골렘 문맥)
         for (int i = 1; i < 3; i++) {
             org.domi.furnace.server.block.Pos q = p.above(i);
             if (!org.domi.furnace.server.entity.spawn.SpawnPlacements.isValidEmptySpawnBlock(level, q, type().name())) return false;
@@ -66,7 +68,7 @@ public class IronGolem extends AbstractGolem implements NeutralMob {
     /** IronGolem.doPush(cfq): 민 대상이 크리퍼가 아닌 적대 몹이면 1/20 확률로 공격 대상으로 삼는다. */
     @Override
     protected void doPush(Entity e) {
-        if (e instanceof Enemy && !(e instanceof Creeper) && random.nextInt(20) == 0) setTarget((LivingEntity) e);
+        if (e instanceof Enemy && !(e instanceof Creeper) && random.nextInt(20) == 0) setTarget((LivingEntity) e, TargetReason.COLLISION, true);
         super.doPush(e);
     }
 
@@ -266,7 +268,7 @@ public class IronGolem extends AbstractGolem implements NeutralMob {
             for (int z = sz - 2; z <= sz + 2; z++)
                 for (int y = sy - 2; y <= sy + 2; y++)
                     for (int x = sx - 2; x <= sx + 2; x++)
-                        if (level.poiManager().sectionsToVillage(x, y, z) == 0) list.add(new int[] {x, y, z});
+                        if (level.poiManager().isVillageCenterSection(x, y, z)) list.add(new int[] {x, y, z});
             return list.isEmpty() ? null : list.get(level.random().nextInt(list.size()));
         }
 
@@ -329,7 +331,7 @@ public class IronGolem extends AbstractGolem implements NeutralMob {
 
         @Override
         public void start() {
-            golem.setTarget(potentialTarget);
+            golem.setTarget(potentialTarget, TargetReason.DEFEND_VILLAGE, true);
             super.start();
         }
     }

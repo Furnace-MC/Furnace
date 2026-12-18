@@ -5,9 +5,17 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.entity.ai.control.Mth;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.AbstractHurtingProjectile")
 public abstract class AbstractHurtingProjectile extends Projectile {
+
+    /** 바닐라 AbstractHurtingProjectile.canHitEntity: 대상이 noPhysics 면 못 맞힌다. */
+    @Override
+    protected boolean canHit(Object t) { return super.canHit(t) && !targetNoPhysics(t); }
     public static final double INITIAL_ACCELERATION_POWER = 0.1;
     public double accelerationPower = INITIAL_ACCELERATION_POWER;
+    /** Paper bukkitYield·isIncendiary(Bukkit Explosive): 큰 불덩이 폭발 세기·불. 큰 불덩이는 저장된 ExplosionPower·가스트 세기를 따른다. */
+    public float bukkitYield = 1.0F;
+    public boolean isIncendiary = true;
 
     protected AbstractHurtingProjectile(EntityType type, ChunkLevel level, int id) { super(type, level, id); }
 
@@ -27,7 +35,8 @@ public abstract class AbstractHurtingProjectile extends Projectile {
         }
     }
 
-    private void assignDirectionalMovement(double mx, double my, double mz, double accel) {
+    /** Paper CraftFireball.setAcceleration 이 부르는 assignDirectionalMovement(Vec3, speed): 방향 벡터와 속도로 이동 벡터를 정한다. */
+    public void assignDirectionalMovement(double mx, double my, double mz, double accel) {
         double len = Math.sqrt(mx * mx + my * my + mz * mz);
         if (len < 1.0E-5F) setDeltaMovement(0.0, 0.0, 0.0);
         else setDeltaMovement(mx / len * accel, my / len * accel, mz / len * accel);
@@ -59,7 +68,7 @@ public abstract class AbstractHurtingProjectile extends Projectile {
             setDeltaMovement((dx + ux * accelerationPower) * inertia, (dy + uy * accelerationPower) * inertia, (dz + uz * accelerationPower) * inertia);
             setPos(nx, ny, nz);
         } else {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
         }
     }
 

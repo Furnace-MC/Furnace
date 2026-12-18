@@ -1,6 +1,7 @@
 // 바닐라 Vex: 소환사가 부르는 날아다니는 작은 몹. 벽을 통과하고(noPhysics), 수명이 다하면 굶주림 피해를 받는다. 소환주와 같은 목표를 쫓는다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.EnumSet;
 import org.domi.furnace.server.attribute.Attribute;
 import org.domi.furnace.server.attribute.AttributeMap;
@@ -13,8 +14,9 @@ import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Vex")
 public class Vex extends Monster {
-    public static final int DATA_FLAGS_ID = 16;
+    public static final int DATA_FLAGS_ID = EntityDataIds.Vex_DATA_FLAGS_ID;
     private static final int FLAG_IS_CHARGING = 1;
     private Mob owner;
     private Pos boundOrigin;
@@ -94,6 +96,20 @@ public class Vex extends Monster {
     public Pos getBoundOrigin() { return boundOrigin; }
 
     public void setBoundOrigin(Pos p) { boundOrigin = p; }
+
+    public boolean hasLimitedLife() { return hasLimitedLife; }
+
+    public void setHasLimitedLife(boolean v) { hasLimitedLife = v; }
+
+    public int limitedLifeTicks() { return limitedLifeTicks; }
+
+    public void setLimitedLifeTicks(int t) { limitedLifeTicks = t; }
+
+    /** Paper CraftVex.setLifeTicks: setLimitedLife(ticks) 뒤 음수면 수명 제한을 끈다. */
+    public void setLifeTicks(int ticks) {
+        setLimitedLife(ticks);
+        if (ticks < 0) hasLimitedLife = false;
+    }
 
     public void setLimitedLife(int ticks) {
         hasLimitedLife = true;
@@ -214,7 +230,7 @@ public class Vex extends Monster {
 
         @Override
         public void start() {
-            vex.setTarget(vex.owner.getTarget());
+            vex.setTarget(vex.owner.getTarget(), TargetReason.OWNER_ATTACKED_TARGET, true);
             super.start();
         }
     }

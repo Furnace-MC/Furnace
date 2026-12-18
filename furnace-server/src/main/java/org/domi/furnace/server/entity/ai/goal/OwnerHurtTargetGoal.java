@@ -1,12 +1,14 @@
 // 바닐라 OwnerHurtTargetGoal: 주인이 때린 상대를 공격 대상으로 삼는다.
 package org.domi.furnace.server.entity.ai.goal;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.EnumSet;
 import org.domi.furnace.server.entity.Player;
 import org.domi.furnace.server.entity.TamableAnimal;
 import org.domi.furnace.server.entity.Targetable;
 import org.domi.furnace.server.entity.ai.targeting.TargetingConditions;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ai.goal.target.OwnerHurtTargetGoal")
 public class OwnerHurtTargetGoal extends TargetGoal {
     private final TamableAnimal tameAnimal;
     private Targetable ownerLastHurt;
@@ -30,7 +32,7 @@ public class OwnerHurtTargetGoal extends TargetGoal {
 
     @Override
     public void start() {
-        mob.setTarget(ownerLastHurt);
+        mob.setTarget(ownerLastHurt, TargetReason.OWNER_ATTACKED_TARGET, true);
         Player owner = tameAnimal.getOwner();
         if (owner != null) timestamp = owner.getLastHurtMobTimestamp();
         super.start();

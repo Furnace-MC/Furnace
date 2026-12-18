@@ -7,8 +7,9 @@ import org.domi.furnace.server.effect.MobEffectInstance;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.WitherSkull")
 public class WitherSkull extends AbstractHurtingProjectile {
-    public static final int DATA_DANGEROUS = 8;
+    public static final int DATA_DANGEROUS = EntityDataIds.WitherSkull_DATA_DANGEROUS;
 
     public WitherSkull(ChunkLevel level, int id) { super(EntityType.WITHER_SKULL, level, id); }
 
@@ -36,7 +37,7 @@ public class WitherSkull extends AbstractHurtingProjectile {
         if (owner instanceof LivingEntity ownerLiving) {
             Damage dmg = new Damage("wither_skull", false, false, false);
             hurt = target instanceof LivingEntity le ? le.hurtByVia(dmg, 8.0F, owner, this) : target.hurtByMob(dmg, 8.0F, owner instanceof Mob m ? m : null);
-            if (hurt && !target.isAlive()) ownerLiving.heal(5.0F);
+            if (hurt && !target.isAlive()) ownerLiving.heal(5.0F, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.WITHER);
         } else {
             Damage magic = new Damage("magic", false, false, false);
             hurt = target instanceof LivingEntity le ? le.hurtByVia(magic, 5.0F, null, this) : target.hurtByMob(magic, 5.0F, null);
@@ -49,8 +50,8 @@ public class WitherSkull extends AbstractHurtingProjectile {
             };
             if (seconds > 0) {
                 MobEffectInstance eff = new MobEffectInstance(MobEffect.WITHER, 20 * seconds, 1);
-                if (target instanceof LivingEntity le) le.addEffect(eff);
-                else if (target instanceof Player p) p.vitals().addEffect(eff);
+                if (target instanceof LivingEntity le) le.addEffect(eff, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
+                else if (target instanceof Player p) p.vitals().addEffect(eff, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
             }
         }
     }
@@ -58,8 +59,9 @@ public class WitherSkull extends AbstractHurtingProjectile {
     @Override
     protected void onHit(Hit hit) {
         super.onHit(hit);
-        level.explode(this, x(), y(), z(), 1.0F, false, level.destroyType("MOB"));
-        discard();
+        var prime = level.gameEvents().explosionPrime(this, 1.0F, false);   // Paper: 취소해도 해골은 사라진다
+        if (prime != null) level.explode(this, x(), y(), z(), prime.radius(), prime.fire(), level.destroyType("MOB"));
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
     }
 
     @Override

@@ -2,6 +2,7 @@
 // 꺼질 때 구독·예약 작업·명령·권한 첨부를 알아서 정리한다(Bukkit 처리기 목록은 여기서 비운다).
 package org.domi.furnace.compat.paper;
 
+import org.domi.furnace.compat.i18n.CompatLang;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,9 +33,9 @@ public final class BukkitPluginAdapter extends FurnacePlugin {
 
     @Override
     public void onLoad() {
+        org.domi.furnace.compat.nms.NmsBootstrap.registries();   // 내장 레지스트리 shim 을 한 스레드에서 먼저(초기화 잠금 엇물림 방지)
         if (bukkitDescription.getAPIVersion() == null) {
-            logger().warning("plugin.yml 에 api-version 이 없다 — 1.13 이전 레거시 플러그인으로 보이지만 Furnace 는 레거시 Material 변환을 하지 않는다. "
-                    + "api-version: '1.21' 을 적어 다시 빌드하라");
+            logger().warning(CompatLang.t("compat.no-api-version"));
         }
         plugin.onLoad();
     }
@@ -42,9 +43,20 @@ public final class BukkitPluginAdapter extends FurnacePlugin {
     /** Bukkit 처럼 켜기 직전에 plugin.yml 의 명령을 만들어 명령 지도에 올린다 — 그래서 onLoad 에서는 getCommand 가 null 이다. */
     @Override
     public void onEnable() {
-        List<Command> declared = PluginCommandYamlParser.parse(plugin);
-        if (!declared.isEmpty()) Compat.commandMap().registerAll(bukkitDescription.getName(), declared);
-        plugin.onEnable();
+        try {
+            List<Command> declared = PluginCommandYamlParser.parse(plugin);
+            if (!declared.isEmpty()) Compat.commandMap().registerAll(bukkitDescription.getName(), declared);
+            EventBridge.watchDamage(this);   // Entity#getLastDamageCause 가 처리기 없이도 값을 갖게
+            EventBridge.watchQuit(this);   // 이벤트를 안 듣는 플러그인도 퇴장 때 권한 구독이 걷히게
+            try {
+                plugin.onEnable();
+            } finally {
+                org.domi.furnace.compat.lifecycle.PluginLifecycleManager.onEnableReturned(plugin);   // Paper: onEnable 뒤로는 수명주기 처리기를 못 건다
+            }
+        } finally {
+            org.domi.furnace.compat.nms.NmsReflect.pluginEnabled(bukkitDescription.getName());   // 켜는 동안 찔러 본 NMS 클래스를 한 줄로
+        }
+        ProtocolLibBridge.pluginEnabled(this);   // ProtocolLib 이면 서버가 보내는 패킷을 리스너에 보이고, 아니면 그 리스너 목록을 다시 맞춘다
     }
 
     @Override
@@ -53,7 +65,13 @@ public final class BukkitPluginAdapter extends FurnacePlugin {
             plugin.onDisable();
         } finally {
             HandlerList.unregisterAll(plugin);
+            org.domi.furnace.compat.lifecycle.LifecycleRunner.unregisterAllEventHandlersFor(plugin);   // Paper 처럼 이름으로 — 서버 명령은 서버가 내린다
             bridged.clear();
+            EventBridge.unwatchQuit(this);
+            EventBridge.unwatchDamage(this);
+            ProtocolLibBridge.pluginDisabled(this);
+            org.domi.furnace.compat.nms.NmsReflect.pluginDisabled(bukkitDescription.getName());   // 다시 켜면 다시 켜는 중으로 모은다
+            org.domi.furnace.compat.nms.NmsTickets.pluginDisabled(this);   // NMS 로 건 청크 티켓은 서버가 풀었다 — 표의 항목도 지운다
         }
     }
 }

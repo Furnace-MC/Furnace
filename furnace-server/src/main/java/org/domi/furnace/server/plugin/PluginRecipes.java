@@ -19,6 +19,7 @@ import org.domi.furnace.server.net.protocol.play.UpdateRecipes;
 import org.domi.furnace.server.recipe.ApiRecipes;
 import org.domi.furnace.server.recipe.Recipe;
 import org.domi.furnace.server.recipe.RecipeManager;
+import org.domi.furnace.server.i18n.Lang;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,8 +39,17 @@ public final class PluginRecipes implements RecipeRegistry {
 
     private RecipeManager manager() {
         RecipeManager rm = host.core().recipes();
-        if (rm == null) throw new IllegalStateException("레시피 데이터가 없다(데이터 팩 없이 뜬 서버)");
+        if (rm == null) throw new IllegalStateException("there is no recipe data (the server started without data packs)");
         return rm;
+    }
+
+    @Override
+    public java.util.OptionalInt cookingTime(org.domi.furnace.api.recipe.Recipe.CookingKind kind, org.domi.furnace.api.item.ItemStack input) {
+        java.util.Objects.requireNonNull(kind, "kind");
+        RecipeManager rm = host.core().recipes();
+        if (rm == null || input == null || input.isEmpty()) return java.util.OptionalInt.empty();
+        var e = rm.findCooking(kind.type(), toServer().apply(input));
+        return e == null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(e.recipe().cookingTime());
     }
 
     private ApiRecipes.ToServer toServer() {
@@ -55,17 +65,24 @@ public final class PluginRecipes implements RecipeRegistry {
     private static ResourceId key(String key) {
         java.util.Objects.requireNonNull(key, "key");
         ResourceId id = key.indexOf(':') > 0 ? ResourceId.tryParse(key) : null;
-        if (id == null) throw new IllegalArgumentException("레시피 키는 '네임스페이스:이름' 소문자 형식: " + key);
+        if (id == null) throw new IllegalArgumentException("a recipe key must be lowercase 'namespace:name': " + key);
         return id;
     }
 
     @Override
-    public synchronized void register(FurnacePlugin owner, String key, org.domi.furnace.api.recipe.Recipe recipe) {
+    public void register(FurnacePlugin owner, String key, org.domi.furnace.api.recipe.Recipe recipe) {
         java.util.Objects.requireNonNull(owner, "owner");
+        add(owner, key, recipe);
+    }
+
+    @Override
+    public void registerPermanent(String key, org.domi.furnace.api.recipe.Recipe recipe) { add(null, key, recipe); }
+
+    private synchronized void add(FurnacePlugin owner, String key, org.domi.furnace.api.recipe.Recipe recipe) {
         java.util.Objects.requireNonNull(recipe, "recipe");
         ResourceId id = key(key);
         RecipeManager rm = manager();
-        if (rm.recipe(id) != null) throw new IllegalArgumentException("이미 있는 레시피 키: " + key + " (바꾸려면 먼저 remove)");
+        if (rm.recipe(id) != null) throw new IllegalArgumentException("recipe key already exists: " + key + " (remove it first to replace it)");
         Recipe converted = ApiRecipes.toServer(recipe, rm.context(), toServer());
         rm.change(Map.of(id, converted), List.of());
         plugin.put(id, new Entry(owner, converted));
@@ -86,6 +103,62 @@ public final class PluginRecipes implements RecipeRegistry {
         List<ResourceId> gone = rm.change(Map.of(), List.of(id));
         broadcast(rm, gone);
         return !gone.isEmpty();
+    }
+
+    @Override
+    public synchronized void clear() {
+        RecipeManager rm = manager();
+        List<ResourceId> all = new ArrayList<>(rm.ids());
+        if (all.isEmpty()) return;
+        for (ResourceId id : all) {
+            Entry mine = plugin.remove(id);
+            if (mine == null) {
+                Recipe original = rm.recipe(id);
+                if (original != null) removed.put(id, original);
+            }
+        }
+        broadcast(rm, rm.change(Map.of(), all));
+    }
+
+    @Override
+    public synchronized void resend() { broadcast(manager(), List.of()); }
+
+    @Override
+    public synchronized void reset() {
+        RecipeManager rm = manager();
+        List<ResourceId> mine = new ArrayList<>(plugin.keySet());
+        plugin.clear();
+        Map<ResourceId, Recipe> back = new LinkedHashMap<>(removed);
+        removed.clear();
+        List<ResourceId> gone = mine.isEmpty() ? List.of() : rm.change(Map.of(), mine);
+        if (!back.isEmpty()) rm.change(back, List.of());
+        broadcast(rm, gone);
+    }
+
+    @Override
+    public Optional<CraftMatch> findCrafting(List<org.domi.furnace.api.item.ItemStack> grid) {
+        java.util.Objects.requireNonNull(grid, "grid");
+        if (grid.size() > 9) throw new IllegalArgumentException("a crafting matrix has at most 9 slots: " + grid.size());
+        RecipeManager rm = host.core().recipes();
+        if (rm == null) return Optional.empty();
+        var conv = toServer();
+        List<org.domi.furnace.server.entity.ItemStack> cells = new ArrayList<>(9);
+        for (int i = 0; i < 9; i++) {
+            var a = i < grid.size() ? grid.get(i) : null;
+            cells.add(a == null || a.isEmpty() ? org.domi.furnace.server.entity.ItemStack.EMPTY : conv.apply(a));
+        }
+        var pos = org.domi.furnace.server.recipe.CraftingInput.positioned(3, 3, cells);
+        var entry = rm.findCrafting(pos.input(), null);
+        if (entry == null) return Optional.empty();
+        var ctx = rm.context();
+        var out = toApi();
+        var result = entry.recipe().assemble(pos.input(), ctx);
+        var rest = entry.recipe().remainingItems(pos.input(), ctx);
+        // 바닐라처럼 맞춘 입력(빈 줄·열을 자른 것)의 칸 순서 그대로 둔다 — Paper craftItemResult 가 이 목록을 칸 번호로 그대로 쓴다
+        List<org.domi.furnace.api.item.ItemStack> remaining = new ArrayList<>(rest.size());
+        for (var r : rest) remaining.add(r == null || r.isEmpty() ? org.domi.furnace.api.item.ItemStack.EMPTY : out.apply(r));
+        return Optional.of(new CraftMatch(entry.id().toString(), ApiRecipes.toApi(entry.recipe(), ctx, out), result.isEmpty()
+                ? org.domi.furnace.api.item.ItemStack.EMPTY : out.apply(result), List.copyOf(remaining)));
     }
 
     @Override
@@ -162,7 +235,7 @@ public final class PluginRecipes implements RecipeRegistry {
         for (var it = plugin.entrySet().iterator(); it.hasNext(); ) {
             var e = it.next();
             if (fresh.recipe(e.getKey()) != null && !drop.contains(e.getKey())) {
-                log.warn("플러그인 레시피 {} 는 새 데이터 팩의 같은 키 때문에 올리지 못해 내린다", e.getKey());
+                log.warn(Lang.t("recipes.removed", e.getKey()));
                 it.remove();
                 continue;
             }

@@ -28,8 +28,9 @@ import org.domi.furnace.server.net.io.nbt.NbtList;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 import org.domi.furnace.server.world.gen.BiomeTags;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Fox")
 public class Fox extends Animal {
-    public static final int DATA_TYPE_ID = 17, DATA_FLAGS_ID = 18, DATA_TRUSTED_0 = 19, DATA_TRUSTED_1 = 20;
+    public static final int DATA_TYPE_ID = EntityDataIds.Fox_DATA_TYPE_ID, DATA_FLAGS_ID = EntityDataIds.Fox_DATA_FLAGS_ID, DATA_TRUSTED_0 = EntityDataIds.Fox_DATA_TRUSTED_ID_0, DATA_TRUSTED_1 = EntityDataIds.Fox_DATA_TRUSTED_ID_1;
     private static final int FLAG_SITTING = 1, FLAG_CROUCHING = 4, FLAG_INTERESTED = 8, FLAG_POUNCING = 16, FLAG_SLEEPING = 32, FLAG_FACEPLANTED = 64, FLAG_DEFENDING = 128;
     private static final Prop BERRY_AGE = B.prop("age");
 
@@ -107,19 +108,25 @@ public class Fox extends Animal {
 
     public boolean isSitting() { return flag(FLAG_SITTING); }
 
-    public void setSitting(boolean v) { setFlag(FLAG_SITTING, v); }
+    public void setSitting(boolean v) { setSitting(v, true); }
+
+    /** Paper setSitting(sit, fireEvent): 이벤트를 내면 플러그인 EntityToggleSitEvent 가 취소할 수 있다(취소면 그대로). */
+    public void setSitting(boolean v, boolean fireEvent) {
+        if (fireEvent && !level.gameEvents().entityToggleSit(this, v)) return;
+        setFlag(FLAG_SITTING, v);
+    }
 
     public boolean isFaceplanted() { return flag(FLAG_FACEPLANTED); }
 
-    void setFaceplanted(boolean v) { setFlag(FLAG_FACEPLANTED, v); }
+    public void setFaceplanted(boolean v) { setFlag(FLAG_FACEPLANTED, v); }
 
-    boolean isDefending() { return flag(FLAG_DEFENDING); }
+    public boolean isDefending() { return flag(FLAG_DEFENDING); }
 
-    void setDefending(boolean v) { setFlag(FLAG_DEFENDING, v); }
+    public void setDefending(boolean v) { setFlag(FLAG_DEFENDING, v); }
 
     public boolean isSleeping() { return flag(FLAG_SLEEPING); }
 
-    void setSleeping(boolean v) { setFlag(FLAG_SLEEPING, v); }
+    public void setSleeping(boolean v) { setFlag(FLAG_SLEEPING, v); }
 
     public boolean isPouncing() { return flag(FLAG_POUNCING); }
 
@@ -150,7 +157,14 @@ public class Fox extends Animal {
 
     public String foxType() { return (Integer) entityData.get(DATA_TYPE_ID) == 1 ? "snow" : "red"; }
 
-    private void setFoxType(int t) { entityData.set(DATA_TYPE_ID, t); }
+    public int foxTypeId() { return (Integer) entityData.get(DATA_TYPE_ID); }
+
+    public void setFoxType(int t) { entityData.set(DATA_TYPE_ID, t); }
+
+    /** 믿는 플레이어 칸 i(0·1) — Paper CraftFox 가 칸을 직접 읽고 쓴다. */
+    public UUID trustedSlot(int i) { return (UUID) entityData.get(i == 0 ? DATA_TRUSTED_0 : DATA_TRUSTED_1); }
+
+    public void setTrustedSlot(int i, UUID u) { entityData.set(i == 0 ? DATA_TRUSTED_0 : DATA_TRUSTED_1, u); }
 
     List<UUID> trustedUuids() {
         List<UUID> l = new ArrayList<>();
@@ -190,7 +204,7 @@ public class Fox extends Animal {
         }
         setSleeping(tag.getBoolean("Sleeping"));
         setFoxType("snow".equals(tag.tags().get("Type")) ? 1 : 0);
-        setSitting(tag.getBoolean("Sitting"));
+        setSitting(tag.getBoolean("Sitting"), false);   // Paper: 불러올 때는 EntityToggleSitEvent 를 내지 않는다
         setIsCrouching(tag.getBoolean("Crouching"));
         setTargetGoals();
     }
@@ -389,7 +403,7 @@ public class Fox extends Animal {
             onItemPickup(ie);
             setItemSlotAndDropWhenKilled(EquipmentSlot.MAINHAND, stack.withCount(1));
             ie.broadcastTake(this, 1);
-            ie.discard();
+            ie.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
             ticksSinceEaten = 0;
         }
     }
@@ -574,7 +588,10 @@ public class Fox extends Animal {
                 fox.level.addFreshEntity(child);
                 fox.broadcastEntityEvent((byte) 18);
                 if (fox.level.gameRule("doMobLoot")) {
-                    fox.level.addFreshEntity(new ExperienceOrb(fox.level, fox.level.nextEntityId(), fox.x(), fox.y(), fox.z(), fox.random.nextInt(7) + 1));
+                    Player cause = fox.loveCausePlayer();   // Paper: 내 사랑 원인, 없으면 짝의 — 출처는 새끼
+                    if (cause == null) cause = other.loveCausePlayer();
+                    fox.level.addFreshEntity(new ExperienceOrb(fox.level, fox.level.nextEntityId(), fox.x(), fox.y(), fox.z(), fox.random.nextInt(7) + 1,
+                            ExperienceOrb.BREED, ExperienceOrb.uuidOf(cause), child.uuid()));
                 }
             }
         }
@@ -850,6 +867,8 @@ public class Fox extends Animal {
         }
 
         private void pickGlowBerry(int s) {
+            // CaveVines.use(fox, …) 의 CraftBukkit 자리: EntityChangeBlockEvent 를 막으면 아무것도 하지 않는다
+            if (!B.entityChange(level, Fox.this, blockPos, B.prop("berries").with(s, false))) return;
             level.popResource(blockPos, B.stack("minecraft:glow_berries", 1));
             level.playSound(null, blockPos, "minecraft:block.cave_vines.pick_berries", "blocks", 1.0F, level.random().nextFloat() * (1.2F - 0.8F) + 0.8F);
             level.setBlock(blockPos, B.prop("berries").with(s, false), 2);
@@ -857,6 +876,8 @@ public class Fox extends Animal {
 
         private void pickSweetBerries(int s) {
             int age = BERRY_AGE.intValue(s);
+            // CraftBukkit: EntityChangeBlockEvent 를 막으면 따지 않는다(열매 수 난수 전)
+            if (!B.entityChange(level, Fox.this, blockPos, BERRY_AGE.withInt(s, 1))) return;
             int amount = 1 + level.random().nextInt(2) + (age == 3 ? 1 : 0);
             ItemStack held = getItemBySlot(EquipmentSlot.MAINHAND);
             if (held.isEmpty()) {

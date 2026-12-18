@@ -17,13 +17,14 @@ import org.domi.furnace.server.entity.ai.brain.SensorType;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Zoglin")
 public class Zoglin extends Monster implements HoglinBase {
     /** canBeLeashed(디컴파일 y): Zoglin(ckv)은 Enemy 여도 맬 수 있다. */
     @Override
     public boolean canBeLeashed() { return true; }
 
 
-    public static final int DATA_BABY = 16;
+    public static final int DATA_BABY = EntityDataIds.Zoglin_DATA_BABY_ID;
     private int attackAnimationRemainingTicks;
 
     public Zoglin(ChunkLevel level, int id) {
@@ -134,7 +135,18 @@ public class Zoglin extends Monster implements HoglinBase {
     public void setBaby(boolean baby) {
         entityData.set(DATA_BABY, baby);
         if (baby) attributes().get(Attribute.ATTACK_DAMAGE).setBaseValue(0.5);
-        float k = baby ? 0.5F : 1.0F;   // Zoglin.getDefaultDimensions: 아기는 0.5 배
+    }
+
+    /** Zoglin.onSyncedDataUpdated: 아기 칸이 바뀌면 refreshDimensions(Monster 다음). */
+    @Override
+    protected void onSyncedDataUpdated(int index) {
+        super.onSyncedDataUpdated(index);
+        if (index == DATA_BABY) refreshDimensions();
+    }
+
+    @Override
+    protected void refreshDimensions() {
+        float k = isBaby() ? 0.5F : 1.0F;   // Zoglin.getDefaultDimensions: 아기는 0.5 배
         EntityType t = type();
         setDimensions(t.width() * k, t.height() * k, t.eyeHeight() * k);
     }

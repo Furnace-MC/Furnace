@@ -1,0 +1,396 @@
+package org.domi.furnace.compat.shimgen.o3;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Supplier;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.control.FlyingMoveControl;
+import net.minecraft.world.entity.ai.control.LookControl;
+import net.minecraft.world.entity.ai.control.MoveControl;
+import net.minecraft.world.entity.ai.control.SmoothSwimmingMoveControl;
+import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
+import org.bukkit.Bukkit;
+import org.bukkit.craftbukkit.CraftServer;
+import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.craftbukkit.entity.CraftEntity;
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
+import org.domi.furnace.api.internal.Internals;
+import org.domi.furnace.api.world.BlockPos;
+import org.domi.furnace.compat.CompatTestPlugin;
+import org.domi.furnace.compat.nms.gen.FieldRedirects;
+import org.domi.furnace.compat.paper.Compat;
+import org.domi.furnace.test.FurnaceTestServer;
+
+/**
+ * 묶인 몹 제어·길찾기 필드(2026-12-16) — shim 쪽. {@link MobControlShimTest} 가 따로 된 로더(전체 껍데기 jar 가 앞)에 올려 부른다.
+ * <ul>
+ *   <li>NMS getMoveControl·getLookControl·getJumpControl·moveControl 필드가 서버 제어 종류와 같은 바닐라 클래스의 보기이고 메서드가 서버 제어에 닿는다.</li>
+ *   <li>{@code => bound} 필드(길찾기 13줄·제어 21줄)를 묶인 보기로 읽고 쓰면 서버 객체의 같은 이름 필드다.</li>
+ *   <li>플러그인이 {@code new} 로 만든 제어·길찾기는 묶이지 않아 제 필드를 쓰고, 서버 몹은 그대로다.</li>
+ * </ul>
+ * 플러그인 바이트코드의 GETFIELD·PUTFIELD 는 링커가 같은 {@link FieldRedirects} 접근자로 바꾸므로 여기서 접근자를 바로 부른다.
+ */
+public final class ShimControlProbe {
+    static FurnaceTestServer server;
+    static ServerLevel level;
+    static BlockPos at;
+
+    private ShimControlProbe() {}
+
+    static <T> T on(Supplier<T> task) { return server.onRegion(at, task); }
+
+    static void check(List<String> out, String what, Object expected, Object actual) {
+        if (!Objects.equals(expected, actual)) out.add(what + ": expected <" + expected + "> but was <" + actual + ">");
+    }
+
+    static Mob spawn(EntityType<?> type, double dx) {
+        Mob m = (Mob) type.create(level);
+        m.moveTo(at.x() + dx, at.y(), at.z() + 0.5, 0.0F, 0.0F);
+        if (!on(() -> level.addFreshEntity(m, SpawnReason.CUSTOM))) throw new IllegalStateException("not added: " + type);
+        return m;
+    }
+
+    static org.domi.furnace.server.entity.Mob serverMob(Mob m) {
+        return Internals.get().entityNow(((CraftEntity) m.getBukkitEntity()).furnaceHandle(), org.domi.furnace.server.entity.Mob.class);
+    }
+
+    /** 서버 객체의 선언 필드(시험용 반사 — 같은 로더라 열 수 있다). */
+    static Object serverField(Object o, Class<?> decl, String name) {
+        try {
+            var f = decl.getDeclaredField(name);
+            f.setAccessible(true);
+            return f.get(o);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public static List<String> run() {
+        server = FurnaceTestServer.builder().failFast(false).exposeCompatToNative(true).plugin(CompatTestPlugin.class).start();
+        List<String> out = new ArrayList<>();
+        try {
+            Bukkit.setServer(CraftServer.INSTANCE);
+            var tp = server.join("ControlProbe");
+            server.tick(3);
+            var loc = tp.player().location();
+            at = new BlockPos((int) Math.floor(loc.x()) + 2, (int) Math.floor(loc.y()), (int) Math.floor(loc.z()) + 2);
+            level = ((CraftWorld) Compat.player(tp.player()).getWorld()).getHandle();
+            Mob chicken = spawn(EntityType.CHICKEN, 0.5), parrot = spawn(EntityType.PARROT, 2.5), axolotl = spawn(EntityType.AXOLOTL, 4.5), wardenMob = spawn(EntityType.WARDEN, 8.5), villagerMob = spawn(EntityType.VILLAGER, 10.5), pillagerMob = spawn(EntityType.PILLAGER, 12.5), cowMob = spawn(EntityType.COW, 14.5), horseMob = spawn(EntityType.HORSE, 16.5);
+            server.tick(2);
+            on(() -> {
+                var s = serverMob(chicken);
+                Class<?> sMove = org.domi.furnace.server.entity.ai.control.MoveControl.class;
+                Class<?> sLook = org.domi.furnace.server.entity.ai.control.LookControl.class;
+                Class<?> sNav = org.domi.furnace.server.entity.ai.navigation.PathNavigation.class;
+
+                // 길 종류별 비용(Mob.getPathfindingMalus·setPathfindingMalus): 서버 몹의 표, 표에 없으면 종류 기본값
+                var water = net.minecraft.world.level.pathfinder.PathType.valueOf("WATER");
+                var lava = net.minecraft.world.level.pathfinder.PathType.valueOf("LAVA");
+                check(out, "malus default water", 8.0F, chicken.getPathfindingMalus(water));
+                check(out, "malus default lava", -1.0F, chicken.getPathfindingMalus(lava));
+                chicken.setPathfindingMalus(water, 3.5F);
+                check(out, "malus after set", 3.5F, chicken.getPathfindingMalus(water));
+                check(out, "server malus", 3.5F, s.getPathfindingMalus(org.domi.furnace.server.entity.ai.navigation.PathType.WATER));
+                s.setPathfindingMalus(org.domi.furnace.server.entity.ai.navigation.PathType.LAVA, 0.0F);
+                check(out, "malus after server set", 0.0F, chicken.getPathfindingMalus(lava));
+
+                // Projectile.cachedOwner: 주인 없는 화살은 null, null 쓰기는 받고 다른 엔티티는 거절
+                var arrow = (net.minecraft.world.entity.projectile.Projectile) EntityType.ARROW.create(level);
+                arrow.moveTo(at.x() + 6.5, at.y(), at.z() + 0.5, 0.0F, 0.0F);
+                level.addFreshEntity(arrow, SpawnReason.CUSTOM);
+                check(out, "cachedOwner none", null, FieldRedirects.get$Projectile$cachedOwner(arrow));
+                FieldRedirects.set$Projectile$cachedOwner(arrow, null);
+                try {
+                    FieldRedirects.set$Projectile$cachedOwner(arrow, chicken);
+                    out.add("cachedOwner write of another entity must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // 서버 주인은 setOwner 로
+                }
+
+                // Mob.getSensing: 같은 객체, 시야 확인이 서버 몹의 답(닫힌 곳 밖의 청크 안 몹끼리는 보인다)
+                check(out, "same sensing", true, chicken.getSensing() == chicken.getSensing());
+                check(out, "sensing sight", s.hasLineOfSight(serverMob(parrot)), chicken.getSensing().hasLineOfSight(parrot));
+
+                // PrimedTnt.owner: 주인 없는 TNT 는 null, null 쓰기는 받고 다른 생물은 거절
+                var tnt = (net.minecraft.world.entity.item.PrimedTnt) EntityType.TNT.create(level);
+                tnt.moveTo(at.x() + 7.5, at.y(), at.z() + 0.5, 0.0F, 0.0F);
+                level.addFreshEntity(tnt, SpawnReason.CUSTOM);
+                check(out, "tnt owner none", null, FieldRedirects.get$PrimedTnt$owner(tnt));
+                FieldRedirects.set$PrimedTnt$owner(tnt, null);
+                try {
+                    FieldRedirects.set$PrimedTnt$owner(tnt, chicken);
+                    out.add("tnt owner write of another entity must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // 서버 주인은 켠 생물이 정한다
+                }
+
+                // Entity.valid·inWorld: 월드에 넣은 엔티티는 참, 만들기만 한 것은 거짓
+                var fresh = EntityType.CHICKEN.create(level);
+                check(out, "valid in world", true, FieldRedirects.get$Entity$valid(chicken));
+                check(out, "inWorld in world", true, FieldRedirects.get$Entity$inWorld(chicken));
+                check(out, "valid not added", false, FieldRedirects.get$Entity$valid(fresh));
+
+                // Entity.dimensions: 종류 기본 크기는 같은 객체, 아기(월드 밖 load)는 줄어든 크기, 같은 크기만 쓴다
+                var dimTypeDims = FieldRedirects.get$Entity$dimensions(chicken);
+                check(out, "dimensions width", chicken.getBbWidth(), dimTypeDims.width());
+                check(out, "dimensions height", chicken.getBbHeight(), dimTypeDims.height());
+                check(out, "dimensions eye", chicken.getEyeHeight(), dimTypeDims.eyeHeight());
+                FieldRedirects.set$Entity$dimensions(chicken, dimTypeDims);
+                try {
+                    FieldRedirects.set$Entity$dimensions(chicken, net.minecraft.world.entity.EntityDimensions.fixed(9.0F, 9.0F));
+                    out.add("dimensions write of another size must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // 크기는 서버가 정한다
+                }
+                var babyTag = new net.minecraft.nbt.CompoundTag();
+                babyTag.putInt("Age", -24000);
+                var babyChicken = EntityType.CHICKEN.create(level);
+                babyChicken.load(babyTag);
+                var babyDims = FieldRedirects.get$Entity$dimensions(babyChicken);
+                check(out, "baby dimensions width", babyChicken.getBbWidth(), babyDims.width());
+                check(out, "baby dimensions height", babyChicken.getBbHeight(), babyDims.height());
+                check(out, "baby dimensions eye", babyChicken.getEyeHeight(), babyDims.eyeHeight());
+                check(out, "baby is smaller", true, babyDims.height() < dimTypeDims.height());
+
+                // Entity.mainSupportingBlockPos: 서버 지지 블록(없으면 비어 있고, 다른 값 쓰기는 거절)
+                var supOpt = FieldRedirects.get$Entity$mainSupportingBlockPos(chicken);
+                var supSrv = s.supportingBlockPos();
+                check(out, "supporting block", supSrv == null ? java.util.Optional.empty() : java.util.Optional.of(new net.minecraft.core.BlockPos(supSrv.x(), supSrv.y(), supSrv.z())), supOpt);
+                FieldRedirects.set$Entity$mainSupportingBlockPos(chicken, supOpt);
+                try {
+                    FieldRedirects.set$Entity$mainSupportingBlockPos(chicken, java.util.Optional.of(new net.minecraft.core.BlockPos(1, 2, 3)));
+                    out.add("supporting block write of another cell must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // 서버가 정한다
+                }
+
+                // Entity.fluidHeight: 걸친 유체 높이 표(수정 불가), collisionLoadChunks 는 늘 거짓
+                var fh = FieldRedirects.get$Entity$fluidHeight(chicken);
+                check(out, "fluidHeight water", s.fluidHeight(true), fh.getDouble(net.minecraft.tags.FluidTags.WATER));
+                check(out, "fluidHeight lava", s.fluidHeight(false), fh.getDouble(net.minecraft.tags.FluidTags.LAVA));
+                try {
+                    fh.put(net.minecraft.tags.FluidTags.WATER, 5.0);
+                    out.add("fluidHeight map must be read-only");
+                } catch (UnsupportedOperationException expected) {
+                    // 서버가 정한다
+                }
+                check(out, "collisionLoadChunks", false, FieldRedirects.get$Entity$collisionLoadChunks(chicken));
+                FieldRedirects.set$Entity$collisionLoadChunks(chicken, false);
+                try {
+                    FieldRedirects.set$Entity$collisionLoadChunks(chicken, true);
+                    out.add("collisionLoadChunks true must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // 청크 불러오기 충돌 없음
+                }
+
+                // 접속한 플레이어: 지지 블록·유체 높이도 서버 값(어느 스레드에서든)
+                var shimPlayer = ((org.bukkit.craftbukkit.entity.CraftPlayer) Compat.player(tp.player())).getHandle();
+                var serverPlayer = ((org.domi.furnace.server.plugin.PlayerHandle) tp.player()).handle();
+                var ps = serverPlayer.motion().supportingBlockPos();
+                check(out, "player supporting block", ps == null ? java.util.Optional.empty() : java.util.Optional.of(new net.minecraft.core.BlockPos(ps.x(), ps.y(), ps.z())),
+                        FieldRedirects.get$Entity$mainSupportingBlockPos(shimPlayer));
+                check(out, "player fluidHeight water", serverPlayer.motion().fluidHeight(true), FieldRedirects.get$Entity$fluidHeight(shimPlayer).getDouble(net.minecraft.tags.FluidTags.WATER));
+
+                // BlockAttachedEntity.pos: 걸이 엔티티가 걸린 칸(월드 밖에서 태그로 불러온 값), 다른 칸 쓰기는 거절
+                var frame = (net.minecraft.world.entity.decoration.BlockAttachedEntity) EntityType.ITEM_FRAME.create(level);
+                var frameTag = new net.minecraft.nbt.CompoundTag();
+                frameTag.putInt("TileX", at.x() + 9);
+                frameTag.putInt("TileY", at.y() + 1);
+                frameTag.putInt("TileZ", at.z() + 9);
+                frameTag.putByte("Facing", (byte) 2);
+                frame.load(frameTag);
+                check(out, "attached pos", new net.minecraft.core.BlockPos(at.x() + 9, at.y() + 1, at.z() + 9), FieldRedirects.get$BlockAttachedEntity$pos(frame));
+                try {
+                    FieldRedirects.set$BlockAttachedEntity$pos(frame, new net.minecraft.core.BlockPos(1, 2, 3));
+                    out.add("attached pos write of another cell must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // 서버가 정한다
+                }
+
+                // LivingEntity.swingingArm: 서버가 마지막으로 휘두른 손(0 주 손)
+                check(out, "swingingArm default", net.minecraft.world.InteractionHand.MAIN_HAND, FieldRedirects.get$LivingEntity$swingingArm(chicken));
+                s.swing(1);
+                check(out, "swingingArm after server swing", net.minecraft.world.InteractionHand.OFF_HAND, FieldRedirects.get$LivingEntity$swingingArm(chicken));
+                try {
+                    FieldRedirects.set$LivingEntity$swingingArm(chicken, net.minecraft.world.InteractionHand.MAIN_HAND);
+                    out.add("swingingArm write of another hand must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // swing 이 정한다
+                }
+
+                // LivingEntity.drops: 엔티티마다 같은 빈 목록, 통째 바꾸기
+                var drops = FieldRedirects.get$LivingEntity$drops(chicken);
+                check(out, "drops empty", true, drops.isEmpty());
+                check(out, "drops same list", true, drops == FieldRedirects.get$LivingEntity$drops(chicken));
+                check(out, "drops per entity", false, drops == FieldRedirects.get$LivingEntity$drops(parrot));
+                var newDrops = new java.util.ArrayList<net.minecraft.world.entity.item.ItemEntity>();
+                FieldRedirects.set$LivingEntity$drops(chicken, newDrops);
+                check(out, "drops replaced", true, newDrops == FieldRedirects.get$LivingEntity$drops(chicken));
+
+                // Warden.angerManagement: 서버 워든 분노 표에 묶인 보기(같은 객체), 분노 더하기·읽기·지우기가 서버 표에 닿는다
+                var warden = (net.minecraft.world.entity.monster.warden.Warden) wardenMob;
+                var sw = (org.domi.furnace.server.entity.Warden) serverMob(wardenMob);
+                var sChicken = serverMob(chicken);
+                var anger = FieldRedirects.get$Warden$angerManagement(warden);
+                check(out, "anger same view", true, anger == FieldRedirects.get$Warden$angerManagement(warden));
+                check(out, "anger none", 0, anger.getActiveAnger(chicken));
+                check(out, "anger increase", 40, anger.increaseAnger(chicken, 40));
+                check(out, "server anger after plugin increase", 40, sw.angerManagement().getActiveAnger(sChicken));
+                sw.angerManagement().increaseAnger(sChicken, 20);
+                check(out, "plugin anger after server increase", 60, anger.getActiveAnger(chicken));
+                check(out, "anger top suspect", sw.angerManagement().getActiveEntity().isPresent(), anger.getActiveEntity().isPresent());
+                anger.clearAnger(chicken);
+                check(out, "anger cleared on server", 0, sw.angerManagement().getActiveAnger(sChicken));
+                FieldRedirects.set$Warden$angerManagement(warden, anger);
+                try {
+                    FieldRedirects.set$Warden$angerManagement(warden, new net.minecraft.world.entity.monster.warden.AngerManagement(e -> true, java.util.List.of()));
+                    out.add("angerManagement write of another object must be refused");
+                } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                    // 서버 분노 표는 바꿀 수 없다
+                }
+
+                // AbstractVillager.tradingPlayer: 거래 중이 아니면 null, 같은 값(null)만 쓸 수 있다
+                var villager = (net.minecraft.world.entity.npc.AbstractVillager) villagerMob;
+                check(out, "tradingPlayer none", null, FieldRedirects.get$AbstractVillager$tradingPlayer(villager));
+                FieldRedirects.set$AbstractVillager$tradingPlayer(villager, null);
+                var anyPlayer = level.players().isEmpty() ? null : level.players().get(0);
+                if (anyPlayer != null) {
+                    try {
+                        FieldRedirects.set$AbstractVillager$tradingPlayer(villager, anyPlayer);
+                        out.add("tradingPlayer write of a player must be refused");
+                    } catch (org.domi.furnace.compat.nms.UnsupportedNmsCall expected) {
+                        // 거래 창이 정한다
+                    }
+                } else {
+                    out.add("test needs a player in the level");
+                }
+
+                // Raider.raid: 습격에 안 든 습격자는 null, 같은 값(null)만 쓸 수 있다
+                var pillager = (net.minecraft.world.entity.raid.Raider) pillagerMob;
+                check(out, "raid none", null, FieldRedirects.get$Raider$raid(pillager));
+                FieldRedirects.set$Raider$raid(pillager, null);
+
+                // Animal.breedItem: 먹이를 안 먹였으면 null, 쓰면 서버 동물이 기억하고 읽으면 같은 먹이
+                var cow = (net.minecraft.world.entity.animal.Animal) cowMob;
+                var sCow = (org.domi.furnace.server.entity.Animal) serverMob(cowMob);
+                check(out, "breedItem none", null, FieldRedirects.get$Animal$breedItem(cow));
+                FieldRedirects.set$Animal$breedItem(cow, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.WHEAT, 2));
+                check(out, "server breedItem", "minecraft:wheat", sCow.breedItem() == null ? null : org.domi.furnace.server.item.ItemTools.itemName(sCow.breedItem()));
+                var bred = FieldRedirects.get$Animal$breedItem(cow);
+                check(out, "plugin breedItem item", net.minecraft.world.item.Items.WHEAT, bred == null ? null : bred.getItem());
+                check(out, "plugin breedItem count", 2, bred == null ? -1 : bred.getCount());
+                FieldRedirects.set$Animal$breedItem(cow, null);
+                check(out, "breedItem cleared", null, FieldRedirects.get$Animal$breedItem(cow));
+
+                // AbstractVillager.inventory·AbstractHorse.inventory: 서버 몹의 칸에 묶인 같은 보기, 쓰기·읽기가 서버 칸에 닿는다
+                var vInv = FieldRedirects.get$AbstractVillager$inventory(villager);
+                check(out, "villager inventory same view", true, vInv == FieldRedirects.get$AbstractVillager$inventory(villager));
+                check(out, "villager inventory size", 8, vInv.getContainerSize());
+                var sVillager = (org.domi.furnace.server.entity.Villager) serverMob(villagerMob);
+                vInv.setItem(1, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.WHEAT, 3));
+                check(out, "server villager slot after plugin set", "minecraft:wheat", org.domi.furnace.server.item.ItemTools.itemName(sVillager.getInventory().get(1)));
+                check(out, "server villager count after plugin set", 3, sVillager.getInventory().get(1).count());
+                vInv.getItem(1).shrink(1);
+                check(out, "server villager count after live shrink", 2, sVillager.getInventory().get(1).count());
+                check(out, "villager inventory not empty", false, vInv.isEmpty());
+                var horse = (net.minecraft.world.entity.animal.horse.AbstractHorse) horseMob;
+                var hInv = FieldRedirects.get$AbstractHorse$inventory(horse);
+                check(out, "horse inventory same view", true, hInv == FieldRedirects.get$AbstractHorse$inventory(horse));
+                check(out, "horse inventory has saddle and armor slots", true, hInv.getContainerSize() >= 2);
+                hInv.setItem(0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SADDLE, 1));
+                check(out, "horse saddle read back", net.minecraft.world.item.Items.SADDLE, hInv.getItem(0).getItem());
+
+                // AbstractArrow.pickupItemStack: 서버 화살의 줍는 아이템 그대로, 쓰면 서버 값이 바뀐다
+                var abArrow = (net.minecraft.world.entity.projectile.AbstractArrow) arrow;
+                var sArrow = (org.domi.furnace.server.entity.AbstractArrow) Internals.get().entityNow(((CraftEntity) arrow.getBukkitEntity()).furnaceHandle(), org.domi.furnace.server.entity.Entity.class);
+                FieldRedirects.set$AbstractArrow$pickupItemStack(abArrow, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ARROW, 1));
+                check(out, "server pickup after plugin set", "minecraft:arrow", org.domi.furnace.server.item.ItemTools.itemName(sArrow.pickupItemRaw()));
+                check(out, "plugin pickup read back", net.minecraft.world.item.Items.ARROW, FieldRedirects.get$AbstractArrow$pickupItemStack(abArrow).getItem());
+
+                // Player.containerMenu·inventoryMenu: 열린 창이 없으면 같은 인벤토리 창, 닫기를 불러도 같다
+                var sp = ((org.bukkit.craftbukkit.entity.CraftPlayer) Compat.player(tp.player())).getHandle();
+                var inventoryMenu = FieldRedirects.get$Player$inventoryMenu(sp);
+                check(out, "inventoryMenu present", true, inventoryMenu != null);
+                check(out, "containerMenu is the inventory menu when nothing is open", true, FieldRedirects.get$Player$containerMenu(sp) == inventoryMenu);
+                sp.closeContainer();
+                check(out, "containerMenu after close", true, FieldRedirects.get$Player$containerMenu(sp) == FieldRedirects.get$Player$inventoryMenu(sp));
+
+                // 종류·같은 객체
+                MoveControl move = chicken.getMoveControl();
+                check(out, "chicken move control", MoveControl.class.getName(), move.getClass().getSuperclass().getName());
+                check(out, "same move control", true, move == chicken.getMoveControl());
+                check(out, "moveControl field", true, move == FieldRedirects.get$Mob$moveControl(chicken));
+                check(out, "parrot", true, parrot.getMoveControl() instanceof FlyingMoveControl);
+                check(out, "axolotl", true, axolotl.getMoveControl() instanceof SmoothSwimmingMoveControl);
+                check(out, "parrot maxTurn", serverField(serverMob(parrot).moveControlField(),
+                        org.domi.furnace.server.entity.ai.control.FlyingMoveControl.class, "maxTurn"),
+                        FieldRedirects.get$FlyingMoveControl$maxTurn((FlyingMoveControl) parrot.getMoveControl()));
+
+                // 이동 제어 메서드·필드
+                check(out, "hasWanted at start", s.moveControlField().hasWanted(), move.hasWanted());
+                move.setWantedPosition(at.x() + 3.5, at.y(), at.z() + 1.5, 1.25);
+                check(out, "server hasWanted", true, s.moveControlField().hasWanted());
+                check(out, "hasWanted", true, move.hasWanted());
+                check(out, "wantedX", at.x() + 3.5, move.getWantedX());
+                check(out, "speedModifier", 1.25, move.getSpeedModifier());
+                check(out, "wantedX field", at.x() + 3.5, FieldRedirects.get$MoveControl$wantedX(move));
+                FieldRedirects.set$MoveControl$wantedZ(move, at.z() + 7.5);
+                check(out, "server wantedZ after field write", at.z() + 7.5, s.moveControlField().getWantedZ());
+                move.strafe(0.5F, -0.25F);
+                check(out, "strafeRight field", -0.25F, FieldRedirects.get$MoveControl$strafeRight(move));
+                check(out, "server strafeForwards", 0.5F, serverField(s.moveControlField(), sMove, "strafeForwards"));
+
+                // 시선·점프·몸 회전
+                LookControl look = chicken.getLookControl();
+                check(out, "same look control", true, look == chicken.getLookControl());
+                look.setLookAt(at.x() + 1.0, at.y() + 2.0, at.z() + 3.0, 15.0F, 25.0F);
+                check(out, "server look wantedY", at.y() + 2.0, s.getLookControl().getWantedY());
+                check(out, "look wantedY", at.y() + 2.0, look.getWantedY());
+                check(out, "yMaxRotSpeed field", 15.0F, FieldRedirects.get$LookControl$yMaxRotSpeed(look));
+                check(out, "lookAtCooldown field", serverField(s.getLookControl(), sLook, "lookAtCooldown"), FieldRedirects.get$LookControl$lookAtCooldown(look));
+                chicken.getJumpControl().jump();
+                check(out, "server jump", true, serverField(s.getJumpControl(), org.domi.furnace.server.entity.ai.control.JumpControl.class, "jump"));
+                var body = FieldRedirects.get$Mob$bodyRotationControl(chicken);
+                FieldRedirects.set$BodyRotationControl$headStableTime(body, 3);
+                check(out, "server headStableTime", 3, serverField(s.bodyRotationControlField(),
+                        org.domi.furnace.server.entity.ai.control.BodyRotationControl.class, "headStableTime"));
+
+                // 길찾기 bound 필드
+                var nav = chicken.getNavigation();
+                FieldRedirects.set$PathNavigation$maxDistanceToWaypoint(nav, 0.75F);
+                check(out, "server maxDistanceToWaypoint", 0.75F, serverField(s.getNavigation(), sNav, "maxDistanceToWaypoint"));
+                check(out, "maxDistanceToWaypoint field", 0.75F, FieldRedirects.get$PathNavigation$maxDistanceToWaypoint(nav));
+                check(out, "isStuck field", serverField(s.getNavigation(), sNav, "isStuck"), FieldRedirects.get$PathNavigation$isStuck(nav));
+                FieldRedirects.set$GroundPathNavigation$avoidSun((GroundPathNavigation) nav, true);
+                check(out, "server avoidSun", true, serverField(s.getNavigation(),
+                        org.domi.furnace.server.entity.ai.navigation.GroundPathNavigation.class, "avoidSun"));
+
+                // 묶이지 않은 것(플러그인 new): 제 필드, 서버 몹은 그대로
+                double serverX = s.moveControlField().getWantedX();
+                MoveControl own = new MoveControl(chicken);
+                check(out, "own hasWanted", false, own.hasWanted());
+                own.setWantedPosition(1.0, 2.0, 3.0, 0.5);
+                check(out, "own hasWanted after set", true, own.hasWanted());
+                check(out, "own wantedX field", 1.0, FieldRedirects.get$MoveControl$wantedX(own));
+                check(out, "own speedModifier", 0.5, own.getSpeedModifier());
+                check(out, "server untouched", serverX, s.moveControlField().getWantedX());
+                var ownNav = new GroundPathNavigation(chicken, level);
+                check(out, "own maxDistanceToWaypoint", 0.5F, FieldRedirects.get$PathNavigation$maxDistanceToWaypoint(ownNav));
+                FieldRedirects.set$PathNavigation$maxDistanceToWaypoint(ownNav, 2.0F);
+                check(out, "own maxDistanceToWaypoint after set", 2.0F, FieldRedirects.get$PathNavigation$maxDistanceToWaypoint(ownNav));
+                check(out, "server nav untouched", 0.75F, serverField(s.getNavigation(), sNav, "maxDistanceToWaypoint"));
+                return null;
+            });
+        } catch (Throwable t) {
+            var w = new java.io.StringWriter();
+            t.printStackTrace(new java.io.PrintWriter(w));
+            out.add("threw: " + w);
+        } finally {
+            server.close();
+        }
+        return out;
+    }
+}

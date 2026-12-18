@@ -2,7 +2,9 @@
 package org.domi.furnace.server.advancement;
 
 import com.google.gson.JsonElement;
+import org.domi.furnace.server.VanillaPort;
 
+@VanillaPort("net.minecraft.advancements.DisplayInfo")
 public final class DisplayInfo {
 
     public enum Frame {
@@ -47,6 +49,10 @@ public final class DisplayInfo {
     public Frame frame() { return frame; }
 
     public boolean hidden() { return hidden; }
+
+    public boolean showToast() { return showToast; }
+
+    public String background() { return background; }
 
     public boolean announceChat() { return announceChat; }
 

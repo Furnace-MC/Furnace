@@ -21,12 +21,13 @@ import org.domi.furnace.server.item.ItemTags;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Parrot")
 public class Parrot extends TamableAnimal {
 
     /** 바닐라는 낙하 처리를 비운다(날아다니는 몹은 착지 입자·낙하 거리·HIT_GROUND 가 없다). */
     @Override
     protected void checkFallDamage(double dy, boolean ground, int state, org.domi.furnace.server.block.Pos pos) {}
-    public static final int DATA_VARIANT_ID = 19;
+    public static final int DATA_VARIANT_ID = EntityDataIds.Parrot_DATA_VARIANT_ID;
     /** 흉내 낼 수 있는 몹 → 소리(cave_spider 는 거미 소리). */
     private static final java.util.Map<String, String> IMITATIONS = new java.util.LinkedHashMap<>();
 
@@ -74,7 +75,7 @@ public class Parrot extends TamableAnimal {
         tag.putString("id", type().name());
         saveWithoutId(tag);
         if (PlayerShoulders.setEntityOnShoulder(p, tag)) {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
             return true;
         }
         return false;
@@ -161,11 +162,33 @@ public class Parrot extends TamableAnimal {
         setVariant(Math.floorMod(tag.getIntOr0("Variant"), 5));
     }
 
+    /** 바닐라 Parrot.jukebox·partyParrot: 서버는 setRecordPlayingNearby 를 부르지 않는다(클라이언트가 부른다) — 그래서 서버에선 늘 false. */
+    private org.domi.furnace.server.block.Pos jukebox;
+    private boolean partyParrot;
+
+    public boolean isPartyParrot() { return partyParrot; }
+
+    public void setRecordPlayingNearby(org.domi.furnace.server.block.Pos pos, boolean playing) {
+        jukebox = pos;
+        partyParrot = playing;
+    }
+
     @Override
     protected void aiStep() {
+        if (jukebox == null || !closerToCenterThan(jukebox, 3.46)
+                || !org.domi.furnace.server.block.B.is(level.getBlockState(jukebox), org.domi.furnace.server.block.B.id("jukebox"))) {
+            partyParrot = false;
+            jukebox = null;
+        }
         if (level.random().nextInt(400) == 0) imitateNearbyMobs();
         super.aiStep();
         if (!onGround() && vy() < 0.0) setDeltaMovement(vx(), vy() * 0.6, vz());
+    }
+
+    /** Vec3i.closerToCenterThan(position, distance): 칸 가운데와 이 몹의 거리가 distance 보다 작다. */
+    private boolean closerToCenterThan(org.domi.furnace.server.block.Pos p, double d) {
+        double dx = p.x() + 0.5 - x(), dy = p.y() + 0.5 - y(), dz = p.z() + 0.5 - z();
+        return dx * dx + dy * dy + dz * dz < d * d;
     }
 
     private void imitateNearbyMobs() { imitateNearbyMobs(level, isAlive() && !isSilent(), boundingBox(), x(), y(), z(), "neutral"); }
@@ -202,7 +225,7 @@ public class Parrot extends TamableAnimal {
         }
         if (ItemTags.is(held, "minecraft:parrot_poisonous_food")) {
             usePlayerItem(p, hand, held);
-            addEffect(new MobEffectInstance(MobEffect.POISON, 900));
+            addEffect(new MobEffectInstance(MobEffect.POISON, 900), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.FOOD);
             if (p.vitals().isCreative() || !isInvulnerable()) hurtBy(Damage.playerAttack(p), Float.MAX_VALUE, p);
             return true;
         }

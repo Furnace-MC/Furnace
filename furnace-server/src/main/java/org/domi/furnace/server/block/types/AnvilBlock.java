@@ -1,6 +1,7 @@
 // 바닐라 AnvilBlock: 모루. 플레이어 방향의 시계 방향을 보게 놓인다. 쓰면 수리 화면. 떨어지면 피해·손상(엔티티).
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
 import org.domi.furnace.server.block.BlockLevel;
@@ -11,6 +12,7 @@ import org.domi.furnace.server.block.PlaceContext;
 import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.block.Prop;
 
+@VanillaPort("net.minecraft.world.level.block.AnvilBlock")
 public class AnvilBlock extends FallingBlock {
 
     static final Prop FACING = B.prop("facing");
@@ -46,6 +48,11 @@ public class AnvilBlock extends FallingBlock {
     @Override
     public void onBrokenAfterFall(BlockLevel level, Pos pos, boolean silent) {
         if (!silent) level.levelEvent(null, 1029, pos, 0);
+    }
+
+    /** 그 모루의 방향을 지킨 채 block(minecraft:anvil·chipped_anvil·damaged_anvil)의 모양으로 바꾼 상태. */
+    public static int withDamage(int state, String block) {
+        return FACING.with(B.defaultState(B.id(block.startsWith("minecraft:") ? block.substring(10) : block)), FACING.valueName(state));
     }
 
     /** damage: 멀쩡 → 금 간 → 많이 손상된(그다음은 없음 = -1). */

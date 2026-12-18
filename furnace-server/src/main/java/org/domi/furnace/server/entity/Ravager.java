@@ -11,6 +11,7 @@ import org.domi.furnace.server.entity.ai.goal.*;
 import org.domi.furnace.server.entity.ai.navigation.PathType;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Ravager")
 public class Ravager extends Raider {
     private static final double BASE_MOVEMENT_SPEED = 0.3, ATTACK_MOVEMENT_SPEED = 0.35;
     private int attackTick, stunnedTick, roarTick;
@@ -78,7 +79,9 @@ public class Ravager extends Raider {
             int x1 = (int) Math.floor(box.maxX()), y1 = (int) Math.floor(box.maxY()), z1 = (int) Math.floor(box.maxZ());
             for (int bx = x0; bx <= x1; bx++) for (int by = y0; by <= y1; by++) for (int bz = z0; bz <= z1; bz++) {
                 Pos p = new Pos(bx, by, bz);
-                if (B.isTag(level.getBlockState(p), "minecraft:leaves")) destroyed = level.destroyBlock(p, true, null, 512) || destroyed;
+                int st = level.getBlockState(p);
+                // CraftBukkit(+Paper 새 상태): EntityChangeBlockEvent 를 막은 잎은 건너뛴다
+                if (B.isTag(st, "minecraft:leaves") && B.entityChange(level, this, p, B.fluidLeftover(st))) destroyed = level.destroyBlock(p, true, null, 512) || destroyed;
             }
             if (!destroyed && onGround()) jumpFromGround();
         }
@@ -116,6 +119,7 @@ public class Ravager extends Raider {
         double d = Math.max(dx * dx + dz * dz, 0.001);
         e.addDeltaMovement(dx / d * 4.0, 0.2, dz / d * 4.0);
         if (e instanceof Entity en) en.hurtMarked = true;
+        else if (e instanceof Player pl) pl.markHurt();   // 바닐라 target.hurtMarked = true — 다음 틱 머리에서 보낸다
     }
 
     /** Ravager.blockedByShield: 포효 중이 아니면 절반 확률로 40틱 기절(소리·이벤트 39·방패 쥔 쪽을 밀기), 아니면 강한 밀치기. */
@@ -182,6 +186,12 @@ public class Ravager extends Raider {
         playSound("entity.ravager.attack", 1.0F, 1.0F);
         return super.doHurtTarget(t);
     }
+
+    public void setAttackTick(int t) { attackTick = t; }
+
+    public void setStunnedTick(int t) { stunnedTick = t; }
+
+    public void setRoarTick(int t) { roarTick = t; }
 
     public int getAttackTick() { return attackTick; }
 

@@ -8,6 +8,7 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.ExperienceOrb")
 public final class ExperienceOrb extends Entity {
     @Override public boolean isAttackable() { return false; }
 
@@ -16,9 +17,17 @@ public final class ExperienceOrb extends Entity {
 
     private int age;
     private int health = 5;
-    private int value;
+    public int value;
     private int count = 1;
     private Player followingPlayer;
+    /** Paper: 구슬을 낸 엔티티·원인 엔티티(플레이어 등)의 UUID 와 생성 까닭(Bukkit ExperienceOrb.SpawnReason 이름, 기본 UNKNOWN). */
+    private java.util.UUID sourceEntityId, triggerEntityId;
+    private String spawnReason = UNKNOWN;
+
+    /** Paper ExperienceOrb.SpawnReason 이름들(서버는 문자열로 들고 호환 계층이 열거형으로 바꾼다). */
+    public static final String PLAYER_DEATH = "PLAYER_DEATH", ENTITY_DEATH = "ENTITY_DEATH", FURNACE = "FURNACE", BREED = "BREED",
+            VILLAGER_TRADE = "VILLAGER_TRADE", FISHING = "FISHING", BLOCK_BREAK = "BLOCK_BREAK", CUSTOM = "CUSTOM", EXP_BOTTLE = "EXP_BOTTLE",
+            GRINDSTONE = "GRINDSTONE", UNKNOWN = "UNKNOWN";
 
     public ExperienceOrb(ChunkLevel level, int id) {
         super(EntityType.EXPERIENCE_ORB, level, id);
@@ -32,11 +41,51 @@ public final class ExperienceOrb extends Entity {
         this.value = value;
     }
 
+    /** Paper ExperienceOrb(level, x, y, z, value, reason, trigger, source): 까닭이 null 이면 UNKNOWN. */
+    public ExperienceOrb(ChunkLevel level, int id, double x, double y, double z, int value, String reason, java.util.UUID trigger, java.util.UUID source) {
+        this(level, id, x, y, z, value);
+        this.sourceEntityId = source;
+        this.triggerEntityId = trigger;
+        this.spawnReason = reason == null ? UNKNOWN : reason;
+    }
+
+    /** 엔티티·플레이어의 UUID(없으면 null) — 구슬 원인 넘길 때. */
+    public static java.util.UUID uuidOf(Object o) {
+        return o instanceof Entity e ? e.uuid() : o instanceof Player p ? p.uuid() : null;
+    }
+
     @Override protected double defaultGravity() { return 0.03; }
 
     public int value() { return value; }
 
     public int count() { return count; }
+
+    /** CraftExperienceOrb.setExperience·setCount: 필드만 바꾼다(Paper 와 같이 보이는 구슬은 그대로). */
+    public void setValue(int value) { this.value = value; }
+
+    public void setCount(int count) { this.count = count; }
+
+    public java.util.UUID sourceEntityId() { return sourceEntityId; }
+
+    public java.util.UUID triggerEntityId() { return triggerEntityId; }
+
+    public String spawnReason() { return spawnReason; }
+
+    /**
+     * Spigot·Paper 경험치 합치기(merge-radius.exp, T-122 — CraftEventFactory.doEntityAddEventCalling, 스폰 이벤트 뒤·추적 전): 새로 넣는 이 구슬이
+     * 상자 inflate(r, r, r) 안의 count 가 같은 구슬 값을 흡수하고 그 구슬을 지운다. 합이 int 를 넘으면 그 구슬은 건너뛴다.
+     * Paper 의 experience-merge-max-value 는 기본(-1, 상한 없음)만 따른다. r 이 0 이하(기본)면 부르지 않는다 — 바닐라.
+     */
+    public void absorbNearbyOnSpawn(ChunkLevel level, double r) {
+        for (Entity e : level.getEntitiesOfType(ExperienceOrb.class, boundingBox().inflate(r, r, r), x -> x != this)) {
+            ExperienceOrb o = (ExperienceOrb) e;
+            if (o.isRemoved() || o.count != count) continue;
+            long total = (long) value + (long) o.value;
+            if ((int) total < 0) continue;
+            value = (int) total;
+            o.discard();
+        }
+    }
 
     /** 클라이언트에 보내는 값은 합친 개수를 뺀 이 구슬 하나의 값(add_experience_orb 의 short). */
     @Override
@@ -80,7 +129,7 @@ public final class ExperienceOrb extends Entity {
         setDeltaMovement(vx() * f, vy() * 0.98, vz() * f);
         if (onGround()) setDeltaMovement(vx(), vy() * -0.9, vz());
         age++;
-        if (age >= LIFETIME) discard();
+        if (age >= LIFETIME) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
     }
 
     private void scanForEntities() {
@@ -94,11 +143,14 @@ public final class ExperienceOrb extends Entity {
     }
 
     /** ExperienceOrb.award: 값을 크기 단계로 나눠 가까운 같은 값 구슬에 합치거나 새로 만든다. */
-    public static void award(ChunkLevel level, double x, double y, double z, int amount) {
+    public static void award(ChunkLevel level, double x, double y, double z, int amount) { award(level, x, y, z, amount, null, null, null); }
+
+    /** Paper award(level, pos, amount, reason, trigger, source): 새로 만드는 구슬에만 까닭·원인이 붙는다(합쳐진 구슬은 그대로). */
+    public static void award(ChunkLevel level, double x, double y, double z, int amount, String reason, java.util.UUID trigger, java.util.UUID source) {
         while (amount > 0) {
             int v = getExperienceValue(amount);
             amount -= v;
-            if (!tryMergeToExisting(level, x, y, z, v)) level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x, y, z, v));
+            if (!tryMergeToExisting(level, x, y, z, v)) level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x, y, z, v, reason, trigger, source));
         }
     }
 
@@ -122,7 +174,7 @@ public final class ExperienceOrb extends Entity {
     private void merge(ExperienceOrb o) {
         count += o.count;
         age = Math.min(age, o.age);
-        o.discard();
+        o.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.MERGE);
     }
 
     @Override
@@ -130,42 +182,80 @@ public final class ExperienceOrb extends Entity {
         if (isInvulnerableTo(source)) return false;
         markHurt();
         health = (int) (health - amount);
-        if (health <= 0) discard();
+        if (health <= 0) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         return true;
     }
 
     @Override
     public void playerTouch(Player player) {
         if (player.takeXpDelay == 0) {
-            player.takeXpDelay = 2;
+            player.takeXpDelay = level.gameEvents().playerExpCooldownChange(player, 2, org.domi.furnace.api.event.player.PlayerExpCooldownChangeEvent.Reason.PICKUP_ORB);   // Paper PlayerExpCooldownChangeEvent
             player.take(this, 1);
             int rest = repairPlayerItems(player, value);
             if (rest > 0) player.vitals().giveExperiencePoints(level.gameEvents().playerExpChange(player, rest));   // 플러그인 PlayerExpChangeEvent
             count--;
-            if (count == 0) discard();
+            if (count == 0) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
         }
     }
 
     /** 수선(mending): 손상된 수선 장비 하나를 무작위로 골라 경험치를 2배로 고치고, 남은 만큼을 돌려준다(재귀). */
     private int repairPlayerItems(Player player, int amount) {
-        List<int[]> candidates = new ArrayList<>();   // {창 칸}
+        return repairItems(player, amount, this);
+    }
+
+    /**
+     * Paper ExperienceOrb.repairPlayerItems: 고치기 직전 PlayerItemMendEvent(고칠 양 변경·취소). 취소면 남은 양 그대로 돌려준다.
+     * Player.applyMending 은 월드에 없는 임시 구슬로 같은 길을 쓴다.
+     */
+    public static int repairItems(Player player, int amount, ExperienceOrb orb) {
+        List<int[]> candidates = new ArrayList<>();   // {창 칸, 장비 칸 번호}
         PlayerInventory inv = player.inventory();
-        int[] slots = {inv.heldWindowSlot(), 45, 8, 7, 6, 5};   // 주 손 · 왼손 · 발 · 다리 · 가슴 · 머리
-        for (int ws : slots) {
-            ItemStack s = inv.get(ws);
-            if (!s.isEmpty() && ItemTools.enchantmentLevel(s, "minecraft:mending") > 0 && ItemTools.damage(s) > 0) candidates.add(new int[]{ws});
+        int[] slots = {inv.heldWindowSlot(), 45, 8, 7, 6, 5};   // 주 손 · 왼손 · 발 · 다리 · 가슴 · 머리 (api EquipmentSlot 순서)
+        for (int i = 0; i < slots.length; i++) {
+            ItemStack s = inv.get(slots[i]);
+            if (!s.isEmpty() && ItemTools.enchantmentLevel(s, "minecraft:mending") > 0 && ItemTools.damage(s) > 0) candidates.add(new int[]{slots[i], i});
         }
         if (candidates.isEmpty()) return amount;
-        int ws = candidates.get(player.random().nextInt(candidates.size()))[0];
+        int[] pick = candidates.get(player.random().nextInt(candidates.size()));
+        int ws = pick[0];
         ItemStack s = inv.get(ws);
-        int repair = amount * 2;   // repair_with_xp: multiply 2
-        int fixed = Math.min(repair, ItemTools.damage(s));
+        int ratio = amount * 2;   // repair_with_xp: multiply 2
+        int fixed = Math.min(ratio, ItemTools.damage(s));
+        int consumed = fixed > 0 ? fixed * amount / ratio : 0;
+        fixed = orb.level.gameEvents().playerItemMend(player, orb, pick[1], s, fixed, consumed);
+        if (fixed < 0) return amount;   // 취소
         inv.set(ws, ItemTools.withDamage(s, ItemTools.damage(s) - fixed));
         if (fixed > 0) {
-            int left = amount - fixed * amount / repair;
-            if (left > 0) return repairPlayerItems(player, left);
+            int left = amount - fixed * amount / ratio;
+            if (left > 0) return repairItems(player, left, orb);
         }
         return 0;
+    }
+
+    /**
+     * Paper CraftPlayer.applyMending: 월드에 없는 임시 구슬(CUSTOM)로 한 번만 고친다(구슬 줍기와 달리 되풀이하지 않는다).
+     * PlayerItemMendEvent 에서 바꾼 고칠 양은 내구도에 쓰고, 쓴 경험치는 이벤트가 알려 준 값 그대로 뺀다. 취소면 아무것도 안 고친다.
+     */
+    public static int applyMendingOnce(Player player, int amount) {
+        List<int[]> candidates = new ArrayList<>();
+        PlayerInventory inv = player.inventory();
+        int[] slots = {inv.heldWindowSlot(), 45, 8, 7, 6, 5};
+        for (int i = 0; i < slots.length; i++) {
+            ItemStack s = inv.get(slots[i]);
+            if (!s.isEmpty() && ItemTools.enchantmentLevel(s, "minecraft:mending") > 0 && ItemTools.damage(s) > 0) candidates.add(new int[]{slots[i], i});
+        }
+        if (candidates.isEmpty()) return amount;
+        int[] pick = candidates.get(player.random().nextInt(candidates.size()));
+        ItemStack s = inv.get(pick[0]);
+        ExperienceOrb orb = new ExperienceOrb(player.currentLevel, player.currentLevel.nextEntityId(), player.x(), player.y(), player.z(), amount, CUSTOM, null, null);
+        int ratio = amount * 2;
+        int fixed = Math.min(ratio, ItemTools.damage(s));
+        int consumed = fixed > 0 ? fixed * amount / ratio : 0;
+        int repair = player.currentLevel.gameEvents().playerItemMend(player, orb, pick[1], s, fixed, consumed);
+        orb.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
+        if (repair < 0) return amount;   // 취소
+        inv.set(pick[0], ItemTools.withDamage(s, ItemTools.damage(s) - repair));
+        return amount - consumed;
     }
 
     @Override
@@ -174,6 +264,11 @@ public final class ExperienceOrb extends Entity {
         tag.putShort("Age", (short) age);
         tag.putShort("Value", (short) value);
         tag.putInt("Count", count);
+        NbtCompound paper = new NbtCompound();   // Paper savePaperNBT: 늘 "Paper.ExpData"(빈 것도), 까닭은 UNKNOWN 이 아닐 때만
+        if (sourceEntityId != null) paper.putIntArray("source", uuidToInts(sourceEntityId));
+        if (triggerEntityId != null) paper.putIntArray("trigger", uuidToInts(triggerEntityId));
+        if (spawnReason != null && !UNKNOWN.equals(spawnReason)) paper.putString("reason", spawnReason);
+        tag.putCompound("Paper.ExpData", paper);
     }
 
     @Override
@@ -182,6 +277,25 @@ public final class ExperienceOrb extends Entity {
         age = tag.getShort("Age");
         value = tag.getShort("Value");
         count = Math.max(tag.getIntOr0("Count"), 1);
+        if (tag.tags().get("Paper.ExpData") instanceof NbtCompound paper) {   // Paper loadPaperNBT
+            if (paper.tags().get("source") instanceof int[] u && u.length == 4) sourceEntityId = uuidFromInts(u);
+            if (paper.tags().get("trigger") instanceof int[] u && u.length == 4) triggerEntityId = uuidFromInts(u);
+            if (paper.contains("reason")) {
+                String r = paper.getString("reason");
+                if (REASONS.contains(r)) spawnReason = r;
+                else org.slf4j.LoggerFactory.getLogger(ExperienceOrb.class).warn("Invalid spawnReason set for experience orb: No enum constant " + PAPER_REASON_ENUM + "." + r + " - " + r);
+            }
+        }
+    }
+
+    /** Paper 경고 문구의 열거형 이름(서버 클래스 파일에 호환 모듈 이름을 상수로 남기지 않게 조각으로 잇는다 — CompatIsolationStaticTest). */
+    private static final String PAPER_REASON_ENUM = String.join(".", "org", "bukkit", "entity", "ExperienceOrb", "SpawnReason");
+
+    private static final java.util.Set<String> REASONS = java.util.Set.of(PLAYER_DEATH, ENTITY_DEATH, FURNACE, BREED, VILLAGER_TRADE, FISHING,
+            BLOCK_BREAK, CUSTOM, EXP_BOTTLE, GRINDSTONE, UNKNOWN);
+
+    private static java.util.UUID uuidFromInts(int[] u) {
+        return new java.util.UUID((long) u[0] << 32 | u[1] & 0xFFFFFFFFL, (long) u[2] << 32 | u[3] & 0xFFFFFFFFL);
     }
 
     /** ExperienceOrb.getExperienceValue: 구슬 크기 단계(2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1). */

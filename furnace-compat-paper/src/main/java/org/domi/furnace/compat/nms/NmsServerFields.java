@@ -1,0 +1,180 @@
+package org.domi.furnace.compat.nms;
+
+import net.minecraft.commands.CommandSource;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerPlayerGameMode;
+import net.minecraft.server.network.ServerCommonPacketListenerImpl;
+
+/**
+ * 필드 리다이렉트 대상(명세 {@code =>} 줄 — 서버·명령·속성 영역, 읽기 전용): 서버에 같은 상태가 있는 NMS 인스턴스 필드를 보여 준다.
+ * 서버 객체는 하나({@link MinecraftServer#getServer()})라 접속 연결·명령 출처의 {@code server} 는 늘 그것이다.
+ */
+public final class NmsServerFields {
+
+    private NmsServerFields() {}
+
+    /** {@code ServerCommonPacketListenerImpl.server}. */
+    public static MinecraftServer packetListenerServer(ServerCommonPacketListenerImpl self) { return MinecraftServer.getServer(); }
+
+    /** {@code CommandSourceStack.server}. */
+    public static MinecraftServer stackServer(CommandSourceStack self) { return MinecraftServer.getServer(); }
+
+    /**
+     * {@code CommandSourceStack.source}: 바닐라처럼 엔티티 보낸이는 그 엔티티, 콘솔은 서버 자신(둘 다 {@code CommandSource}).
+     * 명령 블록·그 밖 보낸이는 바닐라의 출처 객체(BaseCommandBlock 등)가 shim 에 없어 값을 줄 수 없다 — 지어내지 않고 거절한다.
+     */
+    public static CommandSource stackSource(CommandSourceStack self) {
+        if (self.furnaceSourceOverride() != null) return self.furnaceSourceOverride();
+        var entity = self.getEntity();
+        if (entity != null) return entity;
+        if (self.getBukkitSender() instanceof org.bukkit.command.ConsoleCommandSender) return MinecraftServer.getServer();
+        throw new UnsupportedNmsCall("CommandSourceStack.source", "the command source of a " + self.getBukkitSender().getClass().getSimpleName()
+                + " has no NMS object here (only entity and console sources do)");
+    }
+
+    /** {@code CommandSourceStack.silent}: Furnace 가 만든 출처는 늘 소리를 낸다(바닐라 {@code /execute run} 의 silent 는 명령 안에서만 켜진다). */
+    public static boolean stackSilent(CommandSourceStack self) { return self.furnaceSilentOverride(); }
+
+    /**
+     * {@code CommandSourceStack.permissionLevel}: 플레이어는 그 플레이어의 권한 단계(서버 op 목록), 콘솔은 4, 명령 블록은 바닐라 값 2, 엔티티가 아닌 그 밖의 보낸이는 값을
+     * 알 수 없어 거절, 플레이어가 아닌 엔티티는 바닐라 {@code Entity#getPermissionLevel} 처럼 0.
+     */
+    public static int stackPermissionLevel(CommandSourceStack self) {
+        if (self.furnacePermissionOverride() != null) return self.furnacePermissionOverride();
+        var sender = self.getBukkitSender();
+        if (sender instanceof org.bukkit.entity.Player p) return org.domi.furnace.compat.paper.Compat.furnace().offlinePlayer(p.getUniqueId()).opLevel();
+        if (sender instanceof org.bukkit.command.ConsoleCommandSender) return 4;
+        if (sender instanceof org.bukkit.command.BlockCommandSender) return 2;
+        if (sender instanceof org.bukkit.entity.Entity) return 0;
+        throw new UnsupportedNmsCall("CommandSourceStack.permissionLevel", "the permission level of a " + sender.getClass().getSimpleName() + " source is unknown here");
+    }
+
+    /** {@code CommandSourceStack.textName}: 바닐라 콘솔 출처 이름은 "Server", 엔티티는 그 이름. */
+    public static String stackTextName(CommandSourceStack self) {
+        if (self.furnaceNameOverride() != null) return self.furnaceNameOverride();
+        var sender = self.getBukkitSender();
+        if (sender instanceof org.bukkit.command.ConsoleCommandSender) return "Server";
+        if (sender instanceof org.bukkit.entity.Entity) return sender.getName();
+        throw new UnsupportedNmsCall("CommandSourceStack.textName", "the name of a " + sender.getClass().getSimpleName() + " source is unknown here");
+    }
+
+    /** {@code MinecraftServer.console}: Bukkit 콘솔 보낸이(CraftBukkit 이 더한 필드). */
+    public static org.bukkit.command.ConsoleCommandSender console(MinecraftServer self) { return org.bukkit.craftbukkit.CraftServer.INSTANCE.getConsoleSender(); }
+
+    /** {@code MinecraftServer.isDemo}: Furnace 서버는 체험판 모드가 없다(바닐라 {@code --demo} 를 주지 않은 서버와 같다). */
+    public static boolean isDemo(MinecraftServer self) { return false; }
+
+    /** {@code MinecraftServer.ticksUntilAutosave}: 서버의 다음 자동 저장까지 남은 틱. */
+    public static int ticksUntilAutosave(MinecraftServer self) { return org.domi.furnace.api.internal.Internals.get().ticksUntilAutosave(); }
+
+    /** {@code MinecraftServer.isSaving}: 저장이 돌거나 줄에서 기다리는 동안 참. */
+    public static boolean isSaving(MinecraftServer self) { return org.domi.furnace.api.internal.Internals.get().isSaving(); }
+
+    /** {@code ServerPlayerGameMode.level}: 그 플레이어가 있는 월드(바닐라는 월드를 옮길 때 이 필드를 맞춘다). */
+    public static ServerLevel gameModeLevel(ServerPlayerGameMode self) { return self.compatPlayer().serverLevel(); }
+
+    /** {@code CommandSourceStack.worldPosition}: 손 getPosition 과 같은 값(출처의 위치). */
+    public static net.minecraft.world.phys.Vec3 stackWorldPosition(CommandSourceStack self) { return self.getPosition(); }
+
+    /** {@code CommandSourceStack.level}: 손 getLevel 과 같은 값. */
+    public static ServerLevel stackLevel(CommandSourceStack self) { return self.getLevel(); }
+
+    /** {@code CommandSourceStack.entity}: 손 getEntity 와 같은 값(엔티티 출처가 아니면 null). */
+    public static net.minecraft.world.entity.Entity stackEntity(CommandSourceStack self) { return self.getEntity(); }
+
+    /** {@code CommandSourceStack.rotation}: 손 getRotation 과 같은 값. */
+    public static net.minecraft.world.phys.Vec2 stackRotation(CommandSourceStack self) { return self.getRotation(); }
+
+    /**
+     * {@code CommandSourceStack.displayName}: 콘솔은 바닐라 {@code MinecraftServer#createCommandSourceStack} 처럼 글자 "Server".
+     * 엔티티 출처는 바닐라 {@code Entity#getDisplayName}(팀 꾸밈·마우스 올림 글)이 여기 없어 거절한다.
+     */
+    public static net.minecraft.network.chat.Component stackDisplayName(CommandSourceStack self) {
+        if (self.furnaceDisplayNameOverride() != null) return self.furnaceDisplayNameOverride();
+        var sender = self.getBukkitSender();
+        if (sender instanceof org.bukkit.command.ConsoleCommandSender && self.getEntity() == null) return net.minecraft.network.chat.Component.literal("Server");
+        throw new UnsupportedNmsCall("CommandSourceStack.displayName", "the display name of a " + sender.getClass().getSimpleName() + " source is not linked here (only the console)");
+    }
+
+    /** {@code ServerPlayer.server}. */
+    public static MinecraftServer playerServer(ServerPlayer self) { return MinecraftServer.getServer(); }
+
+    /**
+     * {@code ServerPlayer.camera}: 관전 중이면 보는 엔티티, 아니면 자기 자신(바닐라·Paper 처럼 늘 값이 있다).
+     * 월드 밖 플레이어(바닐라 생성자로 만든 것)는 관전할 수 없으니 자기 자신이다.
+     */
+    public static net.minecraft.world.entity.Entity playerCamera(ServerPlayer self) {
+        if (self.furnaceDetached()) return self;
+        var target = self.getBukkitEntity().furnaceHandle().spectatorTarget();
+        if (target == null) return self;
+        return ((org.bukkit.craftbukkit.entity.CraftEntity) org.domi.furnace.compat.paper.Compat.entity(target)).getHandle();
+    }
+
+    /** {@code ServerPlayer.chatVisibility}: 클라이언트가 보낸 채팅 설정(월드 밖 플레이어는 바닐라 기본 FULL). */
+    public static net.minecraft.world.entity.player.ChatVisiblity playerChatVisibility(ServerPlayer self) {
+        if (self.furnaceDetached()) return net.minecraft.world.entity.player.ChatVisiblity.FULL;
+        return net.minecraft.world.entity.player.ChatVisiblity.valueOf(self.getBukkitEntity().furnaceHandle().chatVisibility());
+    }
+
+    /** {@code ServerPlayer.language}: 클라이언트 언어(소문자, 모르면 바닐라 기본 en_us — {@code Player#getLocale} 과 같은 값). */
+    public static String playerLanguage(ServerPlayer self) {
+        if (self.furnaceDetached()) return "en_us";
+        var locale = self.getBukkitEntity().furnaceHandle().locale();
+        return locale == null ? "en_us" : locale.toString().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** {@code MinecraftServer.onlineMode}: server.properties online-mode. */
+    public static boolean onlineMode(MinecraftServer self) { return org.domi.furnace.compat.paper.Compat.furnace().onlineMode(); }
+
+    /** {@code MinecraftServer.port}: 서버가 듣는 포트(바닐라 전용 서버는 시작 때 설정 값으로 맞춘다). */
+    public static int port(MinecraftServer self) { return org.domi.furnace.api.internal.Internals.get().serverSettings().port(); }
+
+    /** {@code MinecraftServer.singleplayerProfile}: 전용 서버는 늘 null(싱글플레이 열기 서버가 아니다). */
+    public static com.mojang.authlib.GameProfile singleplayerProfile(MinecraftServer self) { return null; }
+
+    private static final java.util.Map<java.util.UUID, net.minecraft.stats.ServerStatsCounter> STATS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** {@code ServerPlayer.stats}: 그 플레이어의 통계 보기(서버 통계로 이어진다, 플레이어마다 하나). 월드 밖 플레이어는 바닐라 생성자처럼 통계를 들지 않는다(S3). */
+    public static net.minecraft.stats.ServerStatsCounter playerStats(ServerPlayer self) {
+        return STATS.computeIfAbsent(self.getUUID(), id -> new net.minecraft.stats.ServerStatsCounter(id));
+    }
+
+    private static final java.util.Map<java.util.UUID, net.minecraft.stats.ServerRecipeBook> RECIPE_BOOKS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** {@code ServerPlayer.recipeBook}: 그 플레이어의 레시피 책 보기(서버가 발견 목록을 가진다, 플레이어마다 하나). */
+    public static net.minecraft.stats.ServerRecipeBook playerRecipeBook(ServerPlayer self) {
+        return RECIPE_BOOKS.computeIfAbsent(self.getUUID(), id -> new net.minecraft.stats.ServerRecipeBook(id));
+    }
+
+    private static final java.util.Set<net.minecraft.resources.ResourceLocation> NO_KEYS = java.util.Set.of();
+
+    /** {@code RecipeBook.known}: 서버 레시피 책이면 발견 목록의 산 보기, 아니면 빈 집합. */
+    public static java.util.Set<net.minecraft.resources.ResourceLocation> recipeBookKnown(net.minecraft.stats.RecipeBook self) {
+        return self instanceof net.minecraft.stats.ServerRecipeBook s ? s.furnaceKnown() : NO_KEYS;
+    }
+
+    /** {@code RecipeBook.highlight}. */
+    public static java.util.Set<net.minecraft.resources.ResourceLocation> recipeBookHighlight(net.minecraft.stats.RecipeBook self) {
+        return self instanceof net.minecraft.stats.ServerRecipeBook s ? s.furnaceHighlight() : NO_KEYS;
+    }
+
+    /** {@code RecipeBook.bookSettings}: 서버 설정을 모은 사본(바꿔도 서버에 안 들어간다 — 바꾸는 길은 {@code setBookSetting}). */
+    public static net.minecraft.stats.RecipeBookSettings recipeBookSettings(net.minecraft.stats.RecipeBook self) {
+        return self instanceof net.minecraft.stats.ServerRecipeBook s ? s.getBookSettings() : new net.minecraft.stats.RecipeBookSettings();
+    }
+
+    /** {@code ServerPlayer.textFilter}: Furnace 는 채팅 필터 서비스를 쓰지 않아 바닐라·Paper 의 "필터 없음" 값(DUMMY)이다. */
+    public static net.minecraft.server.network.TextFilter playerTextFilter(ServerPlayer self) {
+        try {   // 인터페이스 필드는 ref 틀에 적을 수 없어 진짜 껍데기의 DUMMY 를 이름으로 읽는다
+            return (net.minecraft.server.network.TextFilter) net.minecraft.server.network.TextFilter.class.getField("DUMMY").get(null);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** {@code ServerPlayer.chatSession}: Furnace 는 서명된 채팅 세션을 받지 않아 바닐라의 "세션 없음"(null)이다. */
+    public static net.minecraft.network.chat.RemoteChatSession playerChatSession(ServerPlayer self) { return null; }
+}

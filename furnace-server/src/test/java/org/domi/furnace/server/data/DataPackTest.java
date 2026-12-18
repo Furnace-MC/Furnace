@@ -1,6 +1,7 @@
 // 데이터 팩: 덮어쓰기·filter·오버레이·zip·태그 replace·새 팩 자동 켜기·level.dat 반영.
 package org.domi.furnace.server.data;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
@@ -124,24 +125,25 @@ class DataPackTest {
         LevelData ld = LevelData.create("world", 1L, true, false, org.domi.furnace.server.world.GameMode.SURVIVAL, false,
             org.domi.furnace.server.world.Difficulty.EASY, List.of("vanilla"), List.of());
         try (DataPackManager m = DataPackManager.start(vanilla, worldDir, ld,
-                org.domi.furnace.server.net.registry.RegistrySet.load("registries/1.21.1.txt"), true, List.of("vanilla"), List.of())) {
-            assertEquals(List.of("vanilla", "file/mine"), m.repository().selectedIds());
-            assertEquals(List.of("vanilla", "file/mine"), ld.enabledPacks);
+                org.domi.furnace.server.net.registry.RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt"), true, List.of("vanilla"), List.of())) {
+            assertEquals(List.of("vanilla", "file/mine", "paper"), m.repository().selectedIds());   // Paper 내장 팩은 늘 켜져 맨 위
+            assertEquals(List.of("vanilla", "file/mine", "paper"), ld.enabledPacks);
             assertEquals(List.of("bundle"), ld.disabledPacks);
             assertEquals(List.of("minecraft:vanilla"), ld.enabledFeatures);
-            // 켜기: bundle 은 기본 자리(위)에 들어간다.
+            // 켜기: bundle 은 기본 자리(위)에 들어간다 — 위쪽에 고정된 Paper 내장 팩 아래.
             List<Pack> l = new java.util.ArrayList<>(m.repository().selected());
             Pack.insert(l, m.repository().pack("bundle"), false);
-            assertEquals(List.of("vanilla", "file/mine", "bundle"), l.stream().map(Pack::id).toList());
+            assertEquals(List.of("vanilla", "file/mine", "bundle", "paper"), l.stream().map(Pack::id).toList());
             // 다시 찾기: 끄지 않은 새 팩만 붙는다.
             write(worldDir.resolve("datapacks/later/pack.mcmeta"), meta(48, ""));
-            assertEquals(List.of("vanilla", "file/mine", "file/later"), m.discoverNewPacks(m.repository().selectedIds()));
+            // 켜진 목록 순서 그대로 뒤에 붙는다(바닐라 configurePackRepository — 고정 팩 자리를 다시 맞추지 않는다)
+            assertEquals(List.of("vanilla", "file/mine", "paper", "file/later"), m.discoverNewPacks(m.repository().selectedIds()));
         }
     }
 
     @Test
     void vanillaDataExtractsFromLocalJar() throws IOException {
-        Path jar = Path.of("../tools/vanilla-data/minecraft_server.1.21.1.jar");
+        Path jar = Path.of("../tools/vanilla-data/minecraft_server." + GameVersion.MINECRAFT + ".jar");
         org.junit.jupiter.api.Assumptions.assumeTrue(Files.isRegularFile(jar), "로컬 바닐라 jar 없음");
         System.setProperty("furnace.vanillaJar", jar.toString());
         try {

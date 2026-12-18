@@ -2,6 +2,7 @@
 // 킥, 경험치 구슬, 레벨 변화, 서버 목록 핑. 패킷으로만 일어나는 것(웅크림·달리기·비행·칸·손 바꾸기)은 봇 시험(tools/bot-test/round4).
 package org.domi.furnace.server.plugin;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -15,6 +16,8 @@ import org.domi.furnace.api.event.entity.EntityBreedEvent;
 import org.domi.furnace.api.event.entity.EntityExplodeEvent;
 import org.domi.furnace.api.event.entity.EntitySpawnEvent;
 import org.domi.furnace.api.event.entity.EntityTameEvent;
+import org.domi.furnace.api.event.entity.EntityPoseChangeEvent;
+import org.domi.furnace.api.event.entity.EntityToggleSitEvent;
 import org.domi.furnace.api.event.entity.EntityTargetEvent;
 import org.domi.furnace.api.event.entity.ItemSpawnEvent;
 import org.domi.furnace.api.event.entity.ProjectileHitEvent;
@@ -37,6 +40,7 @@ import org.domi.furnace.server.entity.ItemEntity;
 import org.domi.furnace.server.entity.Player;
 import org.domi.furnace.server.entity.PlayerInventory;
 import org.domi.furnace.server.entity.Snowball;
+import org.domi.furnace.server.entity.Fox;
 import org.domi.furnace.server.entity.Wolf;
 import org.domi.furnace.server.entity.Zombie;
 import org.domi.furnace.server.item.ItemContext;
@@ -62,7 +66,7 @@ class PluginApiStage3Test {
 
     @BeforeAll
     static void install() {
-        ItemContext.install(new TagRegistries(RegistrySet.load("registries/1.21.1.txt")));
+        ItemContext.install(new TagRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     @BeforeEach
@@ -70,7 +74,7 @@ class PluginApiStage3Test {
         sched = new FurnaceSchedulerImpl(50_000_000L, 1);
         core = TestServers.core(tmp, sched);
         host = core.plugins();
-        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/1.21.1.txt"), org.domi.furnace.server.world.ItemRegistry.load("items/1.21.1.txt"));
+        core.world().setRegistries(org.domi.furnace.server.world.BlockRegistry.load("blocks/" + GameVersion.RESOURCE_TAG + ".txt"), org.domi.furnace.server.world.ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt"));
         plugin.setEnabled(true);
         core.world().submitAtChunk(C00, r -> r.chunkAtBlocking(C00)).get(30, TimeUnit.SECONDS);
     }
@@ -261,6 +265,63 @@ class PluginApiStage3Test {
     }
 
     @Test
+    void toggleSitCancelKeepsPoseAndLoadDoesNotFire() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(EntityToggleSitEvent.class, e -> {
+            log.add(e.entity().type() + ":" + e.sitting());
+            e.setCancelled(true);
+        });
+        boolean[] res = at(r -> {
+            Wolf w = new Wolf(r.level(), r.level().nextEntityId());
+            w.moveTo(9, -60, 9, 0, 0);
+            r.level().addFreshEntity(w);
+            w.setInSittingPose(true);                 // Paper: 이벤트 → 취소 → 그대로
+            boolean wolfCancelled = w.isInSittingPose();
+            w.setInSittingPose(true, false);          // 이벤트 없이 앉는다
+            boolean wolfQuiet = w.isInSittingPose();
+            var tag = w.saveWithoutId(new org.domi.furnace.server.net.io.nbt.NbtCompound());
+            tag.putBoolean("Sitting", true);         // 저장된 앉으라는 명령(orderedToSit)
+            Wolf loaded = new Wolf(r.level(), r.level().nextEntityId());
+            loaded.load(tag);                         // 불러오기는 이벤트를 내지 않는다
+            Fox f = new Fox(r.level(), r.level().nextEntityId());
+            f.moveTo(10, -60, 10, 0, 0);
+            r.level().addFreshEntity(f);
+            f.setSitting(true);
+            boolean foxCancelled = f.isSitting();
+            f.setSitting(true, false);
+            return new boolean[] {wolfCancelled, wolfQuiet, loaded.isInSittingPose(), foxCancelled, f.isSitting()};
+        });
+        assertEquals(List.of("minecraft:wolf:true", "minecraft:fox:true"), log, "한 인자 꼴만 이벤트를 낸다");
+        assertFalse(res[0], "취소하면 늑대가 앉지 않는다");
+        assertTrue(res[1], "이벤트 없는 꼴은 앉는다");
+        assertTrue(res[2], "불러온 늑대는 저장된 앉음 그대로");
+        assertFalse(res[3], "취소하면 여우가 앉지 않는다");
+        assertTrue(res[4], "이벤트 없는 꼴은 여우도 앉는다");
+    }
+
+    @Test
+    void poseChangeEventAndFixedPose() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(EntityPoseChangeEvent.class, e -> log.add(e.entity().pose() + ">" + e.pose()));
+        int[] res = at(r -> {
+            Cow c = new Cow(r.level(), r.level().nextEntityId());
+            c.moveTo(11, -60, 11, 0, 0);
+            r.level().addFreshEntity(c);
+            c.setPose(org.domi.furnace.server.entity.Entity.POSE_SITTING);       // 이벤트 → 바뀜
+            c.setPose(org.domi.furnace.server.entity.Entity.POSE_SITTING);       // 같은 자세: 이벤트 없음
+            c.fixedPose = true;
+            c.setPose(org.domi.furnace.server.entity.Entity.POSE_STANDING);      // 고정: 그대로, 이벤트 없음
+            int fixed = c.getPose();
+            c.fixedPose = false;
+            c.setPose(org.domi.furnace.server.entity.Entity.POSE_STANDING);
+            return new int[] {fixed, c.getPose()};
+        });
+        assertEquals(List.of("STANDING>SITTING", "SITTING>STANDING"), log, "바뀔 때만, 고정이면 내지 않는다(엔티티는 바뀌기 전 자세)");
+        assertEquals(org.domi.furnace.server.entity.Entity.POSE_SITTING, res[0], "고정된 자세는 setPose 로 안 바뀐다");
+        assertEquals(org.domi.furnace.server.entity.Entity.POSE_STANDING, res[1]);
+    }
+
+    @Test
     void breedCancelKeepsParentsInLoveAndNoChild() throws Exception {
         List<String> log = new CopyOnWriteArrayList<>();
         on(EntityBreedEvent.class, e -> {
@@ -290,9 +351,11 @@ class PluginApiStage3Test {
     void targetEventFiresOnChangeOnlyAndCancelKeepsOldTarget() throws Exception {
         List<String> log = new CopyOnWriteArrayList<>();
         boolean[] cancel = {false};
+        org.domi.furnace.api.entity.Entity[] redirect = {null};
         on(EntityTargetEvent.class, e -> {
-            log.add(e.entity().type() + "->" + (e.target() == null ? "null" : e.target().type()));
+            log.add(e.entity().type() + "->" + (e.target() == null ? "null" : e.target().type()) + ":" + e.reason());
             e.setCancelled(cancel[0]);
+            if (redirect[0] != null) e.target(redirect[0]);
         });
         Object[] res = at(r -> {
             var level = r.level();
@@ -300,19 +363,35 @@ class PluginApiStage3Test {
             z.moveTo(8, -60, 8, 0, 0);
             Cow c = new Cow(level, level.nextEntityId());
             c.moveTo(10, -60, 8, 0, 0);
+            Cow c2 = new Cow(level, level.nextEntityId());
+            c2.moveTo(12, -60, 8, 0, 0);
             level.addFreshEntity(z);
             level.addFreshEntity(c);
+            level.addFreshEntity(c2);
             boolean first = z.setTarget(c);
-            boolean same = z.setTarget(c);   // 같은 대상: 묻지 않는다
+            boolean same = z.setTarget(c);   // 같은 대상: 묻지 않고 false(Paper)
             cancel[0] = true;
             boolean cleared = z.setTarget(null);
-            return new Object[] {first, same, cleared, z.getTarget() == c};
+            boolean keptOld = z.getTarget() == c;
+            cancel[0] = false;
+            boolean reason = z.setTarget(null, EntityTargetEvent.TargetReason.CUSTOM, true);
+            redirect[0] = EntityHandle.of(core.plugins(), c2);
+            boolean redirected = z.setTarget(c, EntityTargetEvent.TargetReason.CLOSEST_ENTITY, true);
+            String now = z.getTarget() == c2 ? "c2" : "?";
+            boolean silent = z.setTarget(c, EntityTargetEvent.TargetReason.CUSTOM, false);
+            return new Object[] {first, same, cleared, keptOld, reason, redirected, now, silent, z.getTarget() == c};
         });
-        assertEquals(List.of("minecraft:zombie->minecraft:cow", "minecraft:zombie->null"), log);
+        assertEquals(List.of("minecraft:zombie->minecraft:cow:UNKNOWN", "minecraft:zombie->null:FORGOT_TARGET", "minecraft:zombie->null:CUSTOM",
+                "minecraft:zombie->minecraft:cow:CLOSEST_ENTITY"), log, "같은 대상·이벤트 없이 정하기는 묻지 않는다. 대상을 잃으면 UNKNOWN 대신 FORGOT_TARGET");
         assertEquals(true, res[0]);
-        assertEquals(true, res[1]);
+        assertEquals(false, res[1], "같은 대상이면 false(Paper)");
         assertEquals(false, res[2], "취소되면 false");
         assertEquals(true, res[3], "취소되면 이전 대상이 남는다");
+        assertEquals(true, res[4]);
+        assertEquals(true, res[5]);
+        assertEquals("c2", res[6], "처리기가 바꾼 대상");
+        assertEquals(true, res[7]);
+        assertEquals(true, res[8], "fireEvent 거짓이면 이벤트 없이 바로");
     }
 
     // ------------------------------------------------------------------ 플레이어
@@ -337,6 +416,96 @@ class PluginApiStage3Test {
     }
 
     @Test
+    void kickEventCarriesCauseAndCancelReturnsFalse() throws Exception {
+        var seen = new java.util.ArrayList<PlayerKickEvent.Cause>();
+        on(PlayerKickEvent.class, e -> {
+            seen.add(e.cause());
+            if (e.cause() == PlayerKickEvent.Cause.DUPLICATE_LOGIN) e.setCancelled(true);
+        });
+        var ch = new EmbeddedChannel();
+        Player p = new Player(core.world().entityIds().next(), UUID.randomUUID(), "A", ch);
+        p.inventory(new PlayerInventory());
+        p.vitals().env(core.vitalsEnv());
+        assertFalse(p.kick(new org.domi.furnace.server.net.protocol.play.Disconnect(Text.text("dup")), PlayerKickEvent.Cause.DUPLICATE_LOGIN),
+                "중복 로그인 킥을 플러그인이 취소하면 false(호출 쪽이 새 접속을 막는다)");
+        ch.runPendingTasks();
+        assertTrue(ch.isOpen());
+        assertTrue(p.kick(new org.domi.furnace.server.net.protocol.play.Disconnect(Text.text("t")), PlayerKickEvent.Cause.TIMEOUT));
+        assertEquals(java.util.List.of(PlayerKickEvent.Cause.DUPLICATE_LOGIN, PlayerKickEvent.Cause.TIMEOUT), seen);
+    }
+
+    @Test
+    void mendEventAdjustsOrCancelsRepair() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        int[] mode = {0};   // 0 그대로 · 1 고칠 양 4 로 · 2 취소
+        on(org.domi.furnace.api.event.player.PlayerItemMendEvent.class, e -> {
+            log.add(e.slot() + " " + e.repairAmount() + "/" + e.consumedExperience());
+            if (mode[0] == 1) e.setRepairAmount(4);
+            if (mode[0] == 2) e.setCancelled(true);
+        });
+        Player p = player(8.5, -60, 8.5);
+        var items = core.world().itemRegistry();
+        Object[] out = at(r -> {
+            r.adopt(p);
+            p.currentLevel = r.level();
+            var pick = new org.domi.furnace.server.entity.ItemStack(items.idOf("minecraft:diamond_pickaxe"), 1, org.domi.furnace.server.item.ComponentPatch.of(
+                    java.util.Map.of("minecraft:enchantments", java.util.Map.of("levels", java.util.Map.of("minecraft:mending", 1)), "minecraft:damage", 100)));
+            int ws = p.inventory().heldWindowSlot();
+            p.inventory().set(ws, pick);
+            int[] rest = new int[3];
+            int[] dmg = new int[3];
+            for (int i = 0; i < 3; i++) {
+                mode[0] = i;
+                p.inventory().set(ws, pick);
+                rest[i] = org.domi.furnace.server.entity.ExperienceOrb.applyMendingOnce(p, 10);
+                dmg[i] = org.domi.furnace.server.item.ItemTools.damage(p.inventory().get(ws));
+            }
+            return new Object[] {rest, dmg};
+        });
+        assertArrayEquals(new int[] {0, 0, 10}, (int[]) out[0], "쓴 경험치는 이벤트가 알려 준 값 그대로, 취소면 그대로 돌려준다");
+        assertArrayEquals(new int[] {80, 96, 100}, (int[]) out[1], "20 고침 · 바꾼 4만 고침 · 취소면 그대로");
+        assertEquals(3, log.size());
+        assertTrue(log.get(0).endsWith("MAIN_HAND 20/10"), log.get(0));
+    }
+
+    @Test
+    void spectateEventsCancelKeepCamera() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        boolean[] cancel = {true};
+        on(org.domi.furnace.api.event.player.PlayerStartSpectatingEntityEvent.class, e -> {
+            log.add("start");
+            if (cancel[0]) e.setCancelled(true);
+        });
+        on(org.domi.furnace.api.event.player.PlayerStopSpectatingEntityEvent.class, e -> {
+            log.add("stop");
+            if (cancel[0]) e.setCancelled(true);
+        });
+        Player p = player(8.5, -60, 8.5);
+        Object[] cams = at(r -> {
+            r.adopt(p);
+            Cow cow = new Cow(r.level(), r.level().nextEntityId());
+            cow.moveTo(9.5, -60, 9.5, 0, 0);
+            r.level().addFreshEntity(cow);
+            r.setCamera(p, cow);
+            Object cancelledStart = p.cameraTarget();       // 취소하면 그대로(null)
+            cancel[0] = false;
+            r.setCamera(p, cow);
+            Object started = p.cameraTarget();
+            cancel[0] = true;
+            r.setCamera(p, null);
+            Object cancelledStop = p.cameraTarget();         // 취소하면 소 시점 그대로
+            cancel[0] = false;
+            r.setCamera(p, null);
+            return new Object[] {cancelledStart, started, cancelledStop, p.cameraTarget(), cow};
+        });
+        assertNull(cams[0]);
+        assertSame(cams[4], cams[1]);
+        assertSame(cams[4], cams[2]);
+        assertNull(cams[3]);
+        assertEquals(List.of("start", "start", "stop", "stop"), log);
+    }
+
+    @Test
     void expOrbAmountCanBeChanged() throws Exception {
         on(PlayerExpChangeEvent.class, e -> e.setAmount(e.amount() * 10));
         Player p = player(8.5, -60, 8.5);
@@ -349,6 +518,119 @@ class PluginApiStage3Test {
             return p.vitals().xpTotal();
         });
         assertEquals(30, total);
+    }
+
+    @Test
+    void regainHealthCancelKeepsHealthAndAmountIsUsed() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.entity.EntityRegainHealthEvent.class, e -> {
+            log.add(e.reason() + ":" + e.amount());
+            if (e.reason() == org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.MAGIC) e.setCancelled(true);
+            else e.amount(4.0);
+        });
+        float[] res = at(r -> {
+            Cow c = new Cow(r.level(), r.level().nextEntityId());
+            c.moveTo(12, -60, 12, 0, 0);
+            r.level().addFreshEntity(c);
+            c.setHealth(5.0F);
+            c.heal(2.0F, org.domi.furnace.api.event.entity.EntityRegainHealthEvent.RegainReason.MAGIC);
+            float cancelled = c.health();
+            c.heal(1.0F);
+            return new float[] {cancelled, c.health()};
+        });
+        assertEquals(List.of("MAGIC:2.0", "CUSTOM:1.0"), log);
+        assertEquals(5.0F, res[0], "취소하면 회복하지 않는다");
+        assertEquals(9.0F, res[1], "처리기가 바꾼 양만큼");
+    }
+
+    @Test
+    void explosionPrimeCancelKeepsCreeperAndTntIsStillRemoved() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.entity.ExplosionPrimeEvent.class, e -> {
+            log.add(e.entity().type() + ":" + e.radius() + ":" + e.fire());
+            e.setCancelled(true);
+        });
+        boolean[] res = at(r -> {
+            var c = new org.domi.furnace.server.entity.Creeper(r.level(), r.level().nextEntityId());
+            c.moveTo(13, -60, 13, 0, 0);
+            r.level().addFreshEntity(c);
+            c.setIgnited(true);
+            c.setSwell(20);
+            c.explodeCreeper();
+            var t = new org.domi.furnace.server.entity.PrimedTnt(r.level(), r.level().nextEntityId(), 14.5, -60, 14.5, null);
+            r.level().addFreshEntity(t);
+            t.setFuse(1);
+            t.tick();
+            return new boolean[] {c.isRemoved(), c.isIgnited(), c.swell() == 0, t.isRemoved()};
+        });
+        assertEquals(List.of("minecraft:creeper:3.0:false", "minecraft:tnt:4.0:false"), log);
+        assertFalse(res[0], "취소하면 크리퍼가 남는다");
+        assertFalse(res[1], "취소하면 점화가 꺼진다");
+        assertTrue(res[2], "취소하면 도화선이 처음으로");
+        assertTrue(res[3], "취소해도 TNT 는 사라진다(Paper)");
+    }
+
+    @Test
+    void creeperPowerAndIgniteCancelKeepState() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.entity.CreeperPowerEvent.class, e -> {
+            log.add("power:" + e.cause() + ":" + (e.lightning() != null));
+            e.setCancelled(true);
+        });
+        on(org.domi.furnace.api.event.entity.CreeperIgniteEvent.class, e -> {
+            log.add("ignite:" + e.ignited());
+            e.setCancelled(true);
+        });
+        boolean[] res = at(r -> {
+            var c = new org.domi.furnace.server.entity.Creeper(r.level(), r.level().nextEntityId());
+            c.moveTo(15, -60, 15, 0, 0);
+            r.level().addFreshEntity(c);
+            var bolt = new org.domi.furnace.server.entity.LightningBolt(r.level(), r.level().nextEntityId());
+            bolt.moveTo(15, -60, 15, 0, 0);
+            c.thunderHit(r.level(), bolt);
+            boolean powered = c.isPowered();
+            c.ignite();
+            boolean ignited = c.isIgnited();
+            var tag = new org.domi.furnace.server.net.io.nbt.NbtCompound();
+            tag.putBoolean("ignited", true);
+            var loaded = new org.domi.furnace.server.entity.Creeper(r.level(), r.level().nextEntityId());
+            loaded.load(tag);                         // 불러오기는 이벤트를 내지 않는다
+            return new boolean[] {powered, ignited, loaded.isIgnited()};
+        });
+        assertEquals(List.of("power:LIGHTNING:true", "ignite:true"), log);
+        assertFalse(res[0], "취소하면 충전되지 않는다");
+        assertFalse(res[1], "취소하면 점화되지 않는다");
+        assertTrue(res[2], "불러온 크리퍼는 저장된 점화 그대로");
+    }
+
+    @Test
+    void pigZombieAngerCancelClearsTargetAndSetsTime() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicBoolean cancel = new java.util.concurrent.atomic.AtomicBoolean();
+        on(org.domi.furnace.api.event.entity.PigZombieAngerEvent.class, e -> {
+            log.add("anger:" + (e.newAnger() >= 400 && e.newAnger() <= 780) + ":" + (e.target() != null));
+            if (cancel.get()) e.setCancelled(true);
+            else e.newAnger(1234);
+        });
+        Object[] res = at(r -> {
+            var z = new org.domi.furnace.server.entity.ZombifiedPiglin(r.level(), r.level().nextEntityId());
+            z.moveTo(15, -60, 15, 0, 0);
+            r.level().addFreshEntity(z);
+            var cow = new org.domi.furnace.server.entity.Cow(r.level(), r.level().nextEntityId());
+            cow.moveTo(16, -60, 15, 0, 0);
+            r.level().addFreshEntity(cow);
+            z.setPersistentAngerTarget(cow.uuid());
+            z.startPersistentAngerTimer();
+            int time = z.getRemainingPersistentAngerTime();
+            cancel.set(true);
+            z.setRemainingPersistentAngerTime(0);
+            z.startPersistentAngerTimer();
+            return new Object[] {time, z.getPersistentAngerTarget(), z.getRemainingPersistentAngerTime()};
+        });
+        assertEquals(List.of("anger:true:true", "anger:true:true"), log);
+        assertEquals(1234, res[0], "처리기가 정한 화남 시간");
+        assertEquals(null, res[1], "취소하면 화난 대상을 지운다");
+        assertEquals(0, res[2], "취소하면 화남 시간은 그대로");
     }
 
     // ------------------------------------------------------------------ 서버 목록

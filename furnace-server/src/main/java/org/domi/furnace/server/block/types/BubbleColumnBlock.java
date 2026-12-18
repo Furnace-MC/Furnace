@@ -2,6 +2,7 @@
 // 아래부터 물 원천이 이어지는 동안 위로 기둥을 세운다.
 package org.domi.furnace.server.block.types;
 
+import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockBehavior;
 import org.domi.furnace.server.block.BlockLevel;
@@ -11,6 +12,7 @@ import org.domi.furnace.server.block.Pos;
 import org.domi.furnace.server.block.Prop;
 import org.domi.furnace.server.block.RandomSource;
 
+@VanillaPort("net.minecraft.world.level.block.BubbleColumnBlock")
 public class BubbleColumnBlock extends BlockBehavior {
 
     private static final Prop DRAG = B.prop("drag");
@@ -25,16 +27,29 @@ public class BubbleColumnBlock extends BlockBehavior {
         boolean drag = DRAG.is(state);
         if (B.isAir(level.getBlockState(pos.above()))) {
             entity.onAboveBubbleCol(drag);
-            for (int i = 0; i < 2; i++) {   // sendParticles(SPLASH)·(BUBBLE) — 입자는 아직 보내지 않지만 난수는 같은 수만큼
-                level.random().nextDouble();
-                level.random().nextDouble();
-                level.random().nextDouble();
-                level.random().nextDouble();
-            }
+            aboveParticleDraws(level);
         } else {
             entity.onInsideBubbleColumn(drag);
         }
     }
+
+    /** sendParticles(SPLASH)·(BUBBLE) — 입자는 아직 보내지 않지만 난수는 같은 수만큼(몹·플레이어 공통). */
+    public static void aboveParticleDraws(BlockLevel level) {
+        for (int i = 0; i < 2; i++) {
+            level.random().nextDouble();
+            level.random().nextDouble();
+            level.random().nextDouble();
+            level.random().nextDouble();
+        }
+    }
+
+    /** onAboveBubbleCol 의 새 세로 속도. */
+    public static double aboveVy(boolean down, double vy) { return down ? Math.max(-0.9, vy - 0.03) : Math.min(1.8, vy + 0.1); }
+
+    /** onInsideBubbleColumn 의 새 세로 속도. */
+    public static double insideVy(boolean down, double vy) { return down ? Math.max(-0.3, vy - 0.03) : Math.min(0.7, vy + 0.06); }
+
+    public static boolean isDrag(int state) { return DRAG.is(state); }
 
     @Override
     public void tick(int state, BlockLevel level, Pos pos, RandomSource random) {

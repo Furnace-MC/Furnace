@@ -29,6 +29,7 @@ import org.domi.furnace.server.entity.ai.brain.SensorType;
 import org.domi.furnace.server.world.poi.PoiType;
 import org.domi.furnace.server.world.poi.PoiTypes;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.npc.Villager")
 public final class Villager extends AgeableMob implements Merchant, InventoryCarrier {
     /** canBeLeashed(디컴파일 y): AbstractVillager(cmf)는 못 맨다. */
     @Override
@@ -39,7 +40,7 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
     public static boolean isAbstractVillager(Targetable t) { return t instanceof Villager || t instanceof WanderingTrader; }
 
     /** AgeableMob 16 아기 여부, AbstractVillager 17 불만 카운터, Villager 18 마을 사람 데이터. */
-    public static final int DATA_BABY = 16, DATA_UNHAPPY = 17, DATA_VILLAGER_DATA = 18;
+    public static final int DATA_BABY = EntityDataIds.AgeableMob_DATA_BABY_ID, DATA_UNHAPPY = EntityDataIds.AbstractVillager_DATA_UNHAPPY_COUNTER, DATA_VILLAGER_DATA = EntityDataIds.Villager_DATA_VILLAGER_DATA;
     public static final List<String> TYPES = List.of("desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga");
     public static final List<String> PROFESSIONS = List.of("none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher",
             "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith", "weaponsmith");
@@ -326,12 +327,16 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
     public void updateSpecialPrices(Player p) {
         int rep = getPlayerReputation(p);
         if (rep != 0) {
-            for (MerchantOffer o : offers()) o.addToSpecialPriceDiff(-org.domi.furnace.server.entity.ai.control.Mth.floor(rep * o.priceMultiplier()));
+            for (MerchantOffer o : offers()) {
+                if (o.ignoreDiscounts()) continue;
+                o.addToSpecialPriceDiff(-org.domi.furnace.server.entity.ai.control.Mth.floor(rep * o.priceMultiplier()));
+            }
         }
         var hero = p.vitals().getEffect(org.domi.furnace.server.effect.MobEffect.HERO_OF_THE_VILLAGE);
         if (hero != null) {
             int amp = hero.amplifier();
             for (MerchantOffer o : offers()) {
+                if (o.ignoreDiscounts()) continue;
                 double d = 0.3 + 0.0625 * amp;
                 int k = (int) Math.floor(d * o.baseCostA().count());
                 o.addToSpecialPriceDiff(-Math.max(k, 1));
@@ -573,7 +578,7 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
             witch.persistenceRequired = true;
             level.addFreshEntity(witch.spawnReason("LIGHTNING"));
             releaseAllPois();
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.TRANSFORMATION);
         } else {
             super.thunderHit(level, bolt);
         }
@@ -628,6 +633,31 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
 
     public void setOffers(MerchantOffers o) { offers = o; }
 
+    /**
+     * Paper Villager.updateTrades(int): 현재 직업·레벨의 후보에서 amount 개를 더한다. 거래표가 없으면(무직·바보) false.
+     * (실험 거래 기능은 켜져 있지 않아 일반 표만 쓴다.)
+     */
+    public boolean updateTrades(int amount) {
+        var table = VillagerTrades.TRADES.get(profession());
+        int lvl = villagerLevel();
+        if (table == null || lvl < 1 || lvl > table.length) return false;
+        VillagerTrades.ItemListing[] listings = table[lvl - 1];
+        if (listings == null) return false;
+        if (offers == null) offers = new MerchantOffers();
+        addOffersFromItemListings(offers, listings, amount, random);
+        return true;
+    }
+
+    /** Paper increaseLevel 이 보는 거래표: 현재 직업에 표가 있고 비어 있지 않은가. */
+    public boolean hasTradeTable() {
+        var table = VillagerTrades.TRADES.get(profession());
+        return table != null && table.length > 0;
+    }
+
+    public int restocksToday() { return numberOfRestocksToday; }
+
+    public void setRestocksToday(int v) { numberOfRestocksToday = v; }
+
     /** 바닐라 updateTrades: 현재 직업·레벨의 후보에서 2개를 거래 목록에 더한다. 거래표가 없는 직업(무직·바보)은 아무것도 안 한다. */
     protected void updateTrades() { updateTrades(random); }
 
@@ -661,7 +691,7 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
     }
 
     /** 바닐라 increaseMerchantCareer: 레벨을 하나 올리고 그 레벨의 거래를 더한다. */
-    private void increaseMerchantCareer() {
+    public void increaseMerchantCareer() {
         int[] d = villagerData();
         entityData.set(DATA_VILLAGER_DATA, new int[] {d[0], d[1], d[2] + 1});
         updateTrades();
@@ -732,7 +762,7 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
             xp += 5;
         }
         // 바닐라는 나누지 않고 구슬 하나(new ExperienceOrb)를 놓는다
-        if (offer.shouldRewardExp()) level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x(), y() + 0.5, z(), xp));
+        if (offer.shouldRewardExp()) level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x(), y() + 0.5, z(), xp, ExperienceOrb.VILLAGER_TRADE, ExperienceOrb.uuidOf(lastTradedPlayer), uuid()));
     }
 
     /** AbstractVillager.notifyTradeUpdated: 마지막 소리에서 20틱이 지났을 때만 예/아니요 소리(볼륨·목소리 높이). */
@@ -863,8 +893,23 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
 
     /** 바닐라 customServerAiStep: 브레인 → 구조물 직업 표시 끄기 → (거래 중 아니면) 레벨업 대기 → 거래 기쁨 표시 → 레이드 중 땀(42) → 무직 거래 중단. */
     @Override
-    protected void customServerAiStep() {
-        villagerBrain().tick(level, this);
+    protected void customServerAiStep() { customServerAiStep(false); }
+
+    /**
+     * Paper Villager.inactiveTick(활성 범위 밖): 불만 카운터 → (AI 가 켜졌으면) tick-inactive-villagers 면 바닐라 AI 단계 그대로, 아니면 두뇌·레이드 땀 없이 →
+     * 소문 감쇠 → 위(나이·목표 3번에 한 번).
+     */
+    @Override
+    public void inactiveTick() {
+        if (getUnhappyCounter() > 0) setUnhappyCounter(getUnhappyCounter() - 1);
+        if (isEffectiveAi()) customServerAiStep(!org.domi.furnace.server.config.EntityActivationSettings.current().tickInactiveVillagers());
+        maybeDecayGossip();
+        super.inactiveTick();
+    }
+
+    /** inactive: Paper customServerAiStep(true) — 두뇌 틱·레이드 땀(난수)을 건너뛰고 끝의 Mob 단계도 부르지 않는다. */
+    private void customServerAiStep(boolean inactive) {
+        if (!inactive) villagerBrain().tick(level, this);
         if (assignProfessionWhenSpawned) assignProfessionWhenSpawned = false;
         if (tradingPlayer == null && updateMerchantTimer > 0) {
             updateMerchantTimer--;
@@ -873,7 +918,7 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
                     increaseMerchantCareer();
                     increaseProfessionLevelOnUpdate = false;
                 }
-                addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.byName("regeneration"), 200, 0));
+                addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.byName("regeneration"), 200, 0), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.VILLAGER_TRADE);
             }
         }
         if (lastTradedPlayer != null) {
@@ -881,11 +926,12 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
             broadcastEntityEvent((byte) 14);
             lastTradedPlayer = null;
         }
-        if (!isNoAi() && random.nextInt(100) == 0) {
+        if (!inactive && !isNoAi() && random.nextInt(100) == 0) {
             var raid = level.raids() == null ? null : level.raids().getRaidAt(blockPosition());
             if (raid != null && raid.isActive() && !raid.isOver()) broadcastEntityEvent((byte) 42);
         }
         if (profession().equals("none") && tradingPlayer != null) setTradingPlayer(null);
+        if (inactive) return;
         super.customServerAiStep();
     }
 }

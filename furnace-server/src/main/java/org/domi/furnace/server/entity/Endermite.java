@@ -7,8 +7,13 @@ import org.domi.furnace.server.block.ChunkLevel;
 import org.domi.furnace.server.entity.ai.goal.*;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.monster.Endermite")
 public class Endermite extends Monster {
     private int life;
+
+    public int life() { return life; }
+
+    public void setLife(int l) { life = l; }
 
     public Endermite(ChunkLevel level, int id) {
         super(EntityType.ENDERMITE, level, id);
@@ -61,7 +66,7 @@ public class Endermite extends Monster {
     protected void aiStep() {
         super.aiStep();
         if (!hasCustomName()) life++;
-        if (life >= 2400) discard();
+        if (life >= 2400) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
     }
 
     /** Endermite.playStepSound: endermite.step 크기 0.15(블록 소리를 쓰지 않는다). */

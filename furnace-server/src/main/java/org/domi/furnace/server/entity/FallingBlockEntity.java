@@ -21,19 +21,34 @@ import org.domi.furnace.server.block.types.FallingBlock;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.item.FallingBlockEntity")
 public class FallingBlockEntity extends Entity {
     @Override public boolean onlyOpCanSetNbt() { return true; }
 
-    public static final int DATA_START_POS = 8;
+    public static final int DATA_START_POS = EntityDataIds.FallingBlockEntity_DATA_START_POS;
     private static final Prop WATERLOGGED = B.prop("waterlogged");
     private int blockState = B.defaultState("sand");
     public int time;
     public boolean dropItem = true;
-    private boolean cancelDrop, hurtEntities;
-    private int fallDamageMax = 40;
-    private float fallDamagePerDistance;
+    public boolean cancelDrop, hurtEntities;
+    public int fallDamageMax = 40;
+    public float fallDamagePerDistance;
+    /** Paper 필드: 오래 떠 있으면 저절로 사라지는가(기본 참). */
+    public boolean autoExpire = true;
     /** TileEntityData: 내려앉은 뒤 블록 엔티티에 덮어쓸 최상위 키들(없으면 null). */
     private NbtCompound blockData;
+
+    public NbtCompound blockData() { return blockData; }
+
+    public void setBlockData(NbtCompound tag) { blockData = tag; }
+
+    /** Paper CraftFallingBlock.setBlockData: 블록 상태를 바꾸고 타일 데이터를 비운다. 바뀌었으면 보는 사람에게 다시 스폰한다. */
+    public void setBlockStateByApi(int state) {
+        int old = blockState;
+        blockState = state;
+        blockData = null;
+        if (old != state && level != null) level.refreshViews(this, null, true);
+    }
 
     public FallingBlockEntity(ChunkLevel level, int id) { super(EntityType.FALLING_BLOCK, level, id); }
 
@@ -51,7 +66,10 @@ public class FallingBlockEntity extends Entity {
     /** FallingBlockEntity.fall(level, pos, state): 칸을 유체(없으면 공기)로 바꾸고 엔티티를 만든다. */
     public static FallingBlockEntity fall(ChunkLevel level, Pos pos, int state) {
         FallingBlockEntity e = new FallingBlockEntity(level, level.nextEntityId(), pos.x() + 0.5, pos.y(), pos.z() + 0.5, state);
-        level.setBlock(pos, Fluids.createLegacyBlock(level.getFluidState(pos)), 3);
+        int leftover = Fluids.createLegacyBlock(level.getFluidState(pos));
+        // CraftBukkit: 플러그인 EntityChangeBlockEvent 가 막으면 칸을 그대로 두고 엔티티는 월드에 넣지 않은 채 돌려준다
+        if (!B.entityChange(level, e, pos, leftover)) return e;
+        level.setBlock(pos, leftover, 3);
         level.addFreshEntity(e);
         return e;
     }
@@ -84,7 +102,7 @@ public class FallingBlockEntity extends Entity {
     @Override
     public void tick() {
         if (B.isAir(blockState)) {
-            discard();
+            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
             return;
         }
         BlockBehavior behavior = BlockBehaviors.of(blockState);
@@ -98,16 +116,16 @@ public class FallingBlockEntity extends Entity {
             boolean waterConcrete = concrete && Fluids.isWater(level.getFluidState(pos));
             double speed = vx() * vx() + vy() * vy() + vz() * vz();
             if (concrete && speed > 1.0) {
-                var hit = Clip.clipCollider(level, xo, yo, zo, x(), y(), z(), Clip.FluidMode.SOURCE_ONLY);
+                var hit = Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(this), xo, yo, zo, x(), y(), z(), Clip.FluidMode.SOURCE_ONLY);
                 if (!hit.miss() && Fluids.isWater(level.getFluidState(hit.pos()))) {
                     pos = hit.pos();
                     waterConcrete = true;
                 }
             }
             if (!onGround() && !waterConcrete) {
-                if (time > 100 && (pos.y() <= level.minBuildHeight() || pos.y() > level.maxBuildHeight()) || time > 600) {
+                if (autoExpire && (time > 100 && (pos.y() <= level.minBuildHeight() || pos.y() > level.maxBuildHeight()) || time > 600)) {
                     if (dropItem && level.gameRule("doEntityDrops")) spawnAtLocation(itemStack());
-                    discard();
+                    discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DROP);
                 }
             } else {
                 int replaced = level.getBlockState(pos);
@@ -120,24 +138,29 @@ public class FallingBlockEntity extends Entity {
                         if (canReplace && canLand) {
                             int place = blockState;
                             if (WATERLOGGED.has(place) && Fluids.isWater(level.getFluidState(pos))) place = WATERLOGGED.with(place, true);
+                            // CraftBukkit: EntityChangeBlockEvent 를 막으면 놓지 않고 엔티티만 사라진다(드롭 없음, SPIGOT-6586)
+                            if (!B.entityChange(level, this, pos, place)) {
+                                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
+                                return;
+                            }
                             if (level.setBlock(pos, place, 3)) {
-                                discard();
+                                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                                 behavior.onLand(level, pos, place, replaced, isSilent());
                                 applyBlockData(pos, place);
                             } else if (dropItem && level.gameRule("doEntityDrops")) {
-                                discard();
+                                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DROP);
                                 behavior.onBrokenAfterFall(level, pos, isSilent());
                                 spawnAtLocation(itemStack());
                             }
                         } else {
-                            discard();
+                            discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DROP);
                             if (dropItem && level.gameRule("doEntityDrops")) {
                                 behavior.onBrokenAfterFall(level, pos, isSilent());
                                 spawnAtLocation(itemStack());
                             }
                         }
                     } else {
-                        discard();
+                        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
                         behavior.onBrokenAfterFall(level, pos, isSilent());
                     }
                 }

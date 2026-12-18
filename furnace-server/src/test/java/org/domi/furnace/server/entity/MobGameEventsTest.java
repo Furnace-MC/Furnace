@@ -1,6 +1,7 @@
 // 몹 쪽 게임 이벤트 방출: 바닐라 호출 지점과 같은 종류·원인 엔티티·위치로 level.gameEvent 가 불리는가.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.GameVersion;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
@@ -17,7 +18,7 @@ class MobGameEventsTest {
     @BeforeAll
     static void install() {
         ItemContext.install(new org.domi.furnace.server.data.TagRegistries(
-                org.domi.furnace.server.net.registry.RegistrySet.load("registries/1.21.1.txt")));
+                org.domi.furnace.server.net.registry.RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt")));
     }
 
     record Ev(GameEvent event, Vec3 pos, GameEventContext ctx) {}
@@ -32,6 +33,14 @@ class MobGameEventsTest {
         }
 
         List<Ev> of(GameEvent e) { return events.stream().filter(x -> x.event == e).toList(); }
+
+        final List<double[]> teleportSounds = new ArrayList<>();
+
+        @Override
+        public void playSound(org.domi.furnace.server.block.BlockActor except, double x, double y, double z, String sound, String source, float volume, float pitch) {
+            if (sound.endsWith("entity.enderman.teleport")) teleportSounds.add(new double[] {x, y, z});
+            super.playSound(except, x, y, z, sound, source, volume, pitch);
+        }
     }
 
     private static final Entity.Damage MOB = new Entity.Damage("mob_attack", false, false, false);
@@ -121,6 +130,24 @@ class MobGameEventsTest {
         assertEquals(ox, evs.get(0).pos.x());
         assertEquals(oy, evs.get(0).pos.y());
         assertEquals(oz, evs.get(0).pos.z());
+    }
+
+    /** 바닐라 EnderMan.teleport(x, y, z): 첫 소리는 level.playSound(xo, yo, zo) — randomTeleport → moveTo 가 xo 를 새 자리로 맞춘 뒤라 도착 자리다. */
+    @Test
+    void endermanTeleportFirstSoundAtArrival() {
+        var level = new RecLevel();
+        Enderman e = spawn(level, "minecraft:enderman", 0.5, 0.5);
+        Zombie other = spawn(level, "minecraft:zombie", 6.5, 0.5);
+        double ox = e.x(), oz = e.z();
+        boolean ok = false;
+        for (int i = 0; i < 50 && !ok; i++) { ox = e.x(); oz = e.z(); level.teleportSounds.clear(); ok = e.teleportTowardsEntity(other); }
+        assertTrue(ok);
+        assertFalse(level.teleportSounds.isEmpty());
+        double[] at = level.teleportSounds.get(0);
+        assertEquals(e.x(), at[0]);
+        assertEquals(e.y(), at[1]);
+        assertEquals(e.z(), at[2]);
+        assertTrue(ox != e.x() || oz != e.z(), "the enderman actually moved");
     }
 
     /** 흡수 체력이 피해를 다 받으면 체력·ENTITY_DAMAGE 없음, 넘치는 만큼만 체력과 이벤트(btn.f). */

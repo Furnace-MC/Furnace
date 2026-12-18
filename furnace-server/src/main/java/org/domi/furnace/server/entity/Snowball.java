@@ -3,6 +3,7 @@ package org.domi.furnace.server.entity;
 
 import org.domi.furnace.server.block.ChunkLevel;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.projectile.Snowball")
 public class Snowball extends ThrowableProjectile {
     public Snowball(ChunkLevel level, int id) { super(EntityType.SNOWBALL, level, id); }
 
@@ -22,6 +23,6 @@ public class Snowball extends ThrowableProjectile {
     protected void onHit(Hit hit) {
         super.onHit(hit);
         broadcastEntityEvent((byte) 3);
-        discard();
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);
     }
 }

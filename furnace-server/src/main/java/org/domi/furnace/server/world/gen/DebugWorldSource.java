@@ -10,6 +10,7 @@ package org.domi.furnace.server.world.gen;
 import org.domi.furnace.server.world.BlockRegistry;
 import org.domi.furnace.server.world.ChunkColumn;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.levelgen.DebugLevelSource")
 public final class DebugWorldSource implements WorldSource {
 
     /** 바닐라 DebugLevelSource 가 층을 두는 높이. */
@@ -28,7 +29,7 @@ public final class DebugWorldSource implements WorldSource {
     /** minY..minY+16×sectionCount 가 60 과 70 을 품어야 한다(오버월드 높이). */
     public DebugWorldSource(BlockRegistry reg, int biomeId, int minY, int sectionCount) {
         if (minY > BARRIER_Y || minY + sectionCount * 16 <= STATE_Y) {
-            throw new IllegalArgumentException("디버그 월드는 y=" + BARRIER_Y + ".." + STATE_Y + " 를 품은 높이가 필요하다: " + minY + ".." + (minY + sectionCount * 16));
+            throw new IllegalArgumentException("a debug world needs a height range containing y=" + BARRIER_Y + ".." + STATE_Y + " but got: " + minY + ".." + (minY + sectionCount * 16));
         }
         this.totalStates = reg.totalStateCount();
         this.gridWidth = ceil((float) Math.sqrt((float) totalStates));
@@ -46,22 +47,53 @@ public final class DebugWorldSource implements WorldSource {
         return f > (float) i ? i + 1 : i;
     }
 
+    /** 모든 칸의 바이옴 번호(바닐라 디버그 월드는 평원 하나). */
+    public int biomeId() { return biomeId; }
+
     public int gridWidth() { return gridWidth; }
 
     public int gridHeight() { return gridHeight; }
 
     /** 바닐라 DebugLevelSource.getBlockStateFor(x, z): 상태 id(공기면 air 의 상태 id). */
     public int stateFor(int x, int z) {
+        return stateFor(totalStates, gridWidth, gridHeight, air, x, z);
+    }
+
+    /**
+     * 바닐라 DebugLevelSource 의 정적 getBlockStateFor(x, z)(플러그인이 이식 줄로 부른다): 바닐라는 클래스 정적 표(ALL_BLOCKS·GRID_WIDTH·GRID_HEIGHT)를 쓴다.
+     * 서버의 블록 표(바닐라 레지스트리 순서 = 상태 id 순서)로 같은 값을 낸다.
+     */
+    public static int vanillaStateFor(int x, int z) {
+        int total = org.domi.furnace.server.block.Blocks.get().stateCount();
+        int width = ceil((float) Math.sqrt((float) total));
+        int height = ceil((float) total / (float) width);
+        return stateFor(total, width, height, org.domi.furnace.server.world.StateIds.AIR, x, z);
+    }
+
+    private static int stateFor(int total, int width, int height, int air, int x, int z) {
         if (x > 0 && z > 0 && x % 2 != 0 && z % 2 != 0) {
             x /= 2;
             z /= 2;
-            if (x <= gridWidth && z <= gridHeight) {
-                int i = Math.abs(x * gridWidth + z);
-                if (i < totalStates) return i;
+            if (x <= width && z <= height) {
+                int i = Math.abs(x * width + z);
+                if (i < total) return i;
             }
         }
         return air;
     }
+
+    /** 장식 단계가 없다(바닐라 DebugLevelSource 가 applyBiomeDecoration 을 덮어쓴다) — 달아 둘 수는 있지만 돌지 않는다(T-217). */
+    private final ChunkDecorators chunkDecorators = new ChunkDecorators();
+
+    @Override
+    public ChunkDecorators chunkDecorators() { return chunkDecorators; }
+
+    /** 모든 상태를 격자로 늘어놓을 뿐 시드·상태가 없다(T-203). */
+    @Override
+    public DebugWorldSource freshCopy(long seed) { return this; }
+
+    @Override
+    public int noiseBiome(int quartX, int quartY, int quartZ) { return biomeId; }
 
     @Override
     public ChunkColumn generate(int chunkX, int chunkZ) {

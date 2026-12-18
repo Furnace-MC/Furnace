@@ -3,6 +3,7 @@
 // TODO(입자): 먹을 때·재채기 입자는 서버에서 난수 소비만 한다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.EntityTargetEvent.TargetReason;
 import java.util.EnumSet;
 import java.util.List;
 import org.domi.furnace.server.attribute.Attribute;
@@ -19,13 +20,14 @@ import org.domi.furnace.server.item.ItemTools;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Panda")
 public class Panda extends Animal {
     /** canBeLeashed(디컴파일 y): 판다(cft)는 못 맨다. */
     @Override
     public boolean canBeLeashed() { return false; }
 
 
-    public static final int DATA_UNHAPPY_COUNTER = 17, DATA_SNEEZE_COUNTER = 18, DATA_EAT_COUNTER = 19, DATA_MAIN_GENE_ID = 20, DATA_HIDDEN_GENE_ID = 21, DATA_ID_FLAGS = 22;
+    public static final int DATA_UNHAPPY_COUNTER = EntityDataIds.Panda_UNHAPPY_COUNTER, DATA_SNEEZE_COUNTER = EntityDataIds.Panda_SNEEZE_COUNTER, DATA_EAT_COUNTER = EntityDataIds.Panda_EAT_COUNTER, DATA_MAIN_GENE_ID = EntityDataIds.Panda_MAIN_GENE_ID, DATA_HIDDEN_GENE_ID = EntityDataIds.Panda_HIDDEN_GENE_ID, DATA_ID_FLAGS = EntityDataIds.Panda_DATA_ID_FLAGS;
     private static final int FLAG_SNEEZE = 2, FLAG_ROLL = 4, FLAG_SIT = 8, FLAG_ON_BACK = 16;
 
     public enum Gene {
@@ -137,9 +139,9 @@ public class Panda extends Animal {
 
     public void setSneezeCounter(int v) { entityData.set(DATA_SNEEZE_COUNTER, v); }
 
-    private int getEatCounter() { return (Integer) entityData.get(DATA_EAT_COUNTER); }
+    public int getEatCounter() { return (Integer) entityData.get(DATA_EAT_COUNTER); }
 
-    private void setEatCounter(int v) { entityData.set(DATA_EAT_COUNTER, v); }
+    public void setEatCounter(int v) { entityData.set(DATA_EAT_COUNTER, v); }
 
     private boolean getFlag(int f) { return ((Byte) entityData.get(DATA_ID_FLAGS) & f) != 0; }
 
@@ -157,7 +159,11 @@ public class Panda extends Animal {
 
     public boolean isSitting() { return getFlag(FLAG_SIT); }
 
-    public void sit(boolean v) { setFlag(FLAG_SIT, v); }
+    /** Paper: 앉기·일어서기 모두 먼저 EntityToggleSitEvent(취소면 그대로, 같은 값이어도 낸다). */
+    public void sit(boolean v) {
+        if (level != null && !level.gameEvents().entityToggleSit(this, v)) return;
+        setFlag(FLAG_SIT, v);
+    }
 
     public boolean isOnBack() { return getFlag(FLAG_ON_BACK); }
 
@@ -395,7 +401,7 @@ public class Panda extends Animal {
             onItemPickup(ie);
             setItemSlotAndDropWhenKilled(EquipmentSlot.MAINHAND, stack);
             ie.broadcastTake(this, stack.count());
-            ie.discard();
+            ie.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
         }
     }
 
@@ -433,7 +439,7 @@ public class Panda extends Animal {
                 ageUp((int) (-getAge() / 20 * 0.1F), true);
             } else if (getAge() == 0 && canFallInLove()) {
                 usePlayerItem(p, hand, held);
-                setInLove(p);
+                setInLove(p, held);
             } else {
                 if (isSitting() || isInWater()) return false;
                 tryToSit();
@@ -621,7 +627,7 @@ public class Panda extends Animal {
         @Override
         public boolean canUse() {
             if (panda.random().nextFloat() >= probability) return false;
-            if (lookAt == null) lookAt = panda.level().getNearestPlayer(panda, lookDistance);
+            if (lookAt == null) lookAt = panda.level().getNearestPlayer(lookAtContext, panda, panda.x(), panda.eyeY(), panda.z());
             return panda.canPerformAction() && lookAt != null;
         }
 
@@ -650,7 +656,7 @@ public class Panda extends Animal {
 
         @Override
         protected void alertOther(Mob other, Targetable target) {
-            if (other instanceof Panda && other.isAggressive()) other.setTarget(target);
+            if (other instanceof Panda && other.isAggressive()) other.setTarget(target, TargetReason.TARGET_ATTACKED_ENTITY, true);
         }
     }
 

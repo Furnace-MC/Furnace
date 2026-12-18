@@ -3,12 +3,14 @@ package org.domi.furnace.server.world;
 
 import java.util.Arrays;
 
-final class PaletteStorage {
+@org.domi.furnace.server.VanillaPort("net.minecraft.world.level.chunk.PalettedContainer")
+final class PaletteStorage implements org.domi.furnace.api.internal.ChunkInternals.PackedStates {
 
     private final int size;
     private final int minIndirect;
     private final int maxIndirect;
-    private final int directBits;
+    // 직접 저장 비트 수. 값이 안 들어가면 늘린다(시작 뒤 늦게 붙은 바이옴 번호 — RegistrySet 늦은 꼬리).
+    private int directBits;
     private int bits;
     private int[] palette;
     private int paletteSize;
@@ -76,6 +78,9 @@ final class PaletteStorage {
             initIndirect(Math.max(needed, minIndirect));
             for (int i = 0; i < size; i++) storage.set(i, idFor(src[offset + i]));
         } else {
+            int max = 0;
+            for (int i = 0; i < size; i++) max |= src[offset + i];
+            fitDirect(max);
             initDirect();
             for (int i = 0; i < size; i++) storage.set(i, src[offset + i]);
         }
@@ -127,6 +132,9 @@ final class PaletteStorage {
             paletteSize = n;
             for (int i = 0; i < size; i++) storage.set(i, cell[i]);
         } else {
+            int max = 0;
+            for (int j = 0; j < n; j++) max |= dv[j];
+            fitDirect(max);
             initDirect();
             for (int i = 0; i < size; i++) storage.set(i, dv[cell[i]]);
         }
@@ -150,8 +158,25 @@ final class PaletteStorage {
         return out;
     }
 
+    /**
+     * T-015: 펼치지 않고 첫 등장 순 색인을 out 에 채운다. 직접 저장(팔레트 없음)이면 false — 호출 측이 {@link #unpack} 경로로 간다.
+     * 읽기만 한다(스냅샷 읽기 사본에서 부른다).
+     */
+    boolean indexFirstSeen(FirstSeenIndex out) {
+        if (bits == 0) {
+            out.single(singleValue, size);
+            return true;
+        }
+        if (palette == null) return false;
+        out.indirect(palette, storage.data(), bits, size);
+        return true;
+    }
+
     private int idFor(int value) {
-        if (palette == null) return value;
+        if (palette == null) {
+            if ((value >>> bits) != 0) widenDirect(value);
+            return value;
+        }
         if (lookupKeys == null) {
             for (int i = 0; i < paletteSize; i++) {
                 if (palette[i] == value) return i;
@@ -185,9 +210,28 @@ final class PaletteStorage {
         for (int i = 0; i < size; i++) storage.set(i, old.get(i));
     }
 
+    /** 직접 저장 비트 수를 value(여러 값의 OR 도 된다)가 들어가게 늘린다. 음수 값은 그대로 둔다(BitStorage 가 거른다). */
+    private void fitDirect(int value) {
+        int need = 32 - Integer.numberOfLeadingZeros(value);
+        if (value > 0 && need > directBits) directBits = need;
+    }
+
+    /** 직접 저장 중 값이 안 들어가면 비트를 늘려 옮겨 담는다. */
+    private void widenDirect(int value) {
+        int oldDirect = directBits;
+        fitDirect(value);
+        if (directBits == oldDirect) return;
+        BitStorage old = storage;
+        initDirect();
+        for (int i = 0; i < size; i++) storage.set(i, old.get(i));
+    }
+
     private void growToDirect() {
         int[] oldPalette = palette;
         BitStorage old = storage;
+        int max = 0;
+        for (int i = 0; i < paletteSize; i++) max |= oldPalette[i];
+        fitDirect(max);
         initDirect();
         for (int i = 0; i < size; i++) storage.set(i, oldPalette[old.get(i)]);
     }
@@ -261,6 +305,23 @@ final class PaletteStorage {
         c.storage = storage == null ? null : storage.copy();
         return c;
     }
+
+    // ---- T-209: 읽기 사본을 그대로 내보이는 PackedStates(호환 계층 PalettedContainer.data 실체화). 읽기 사본(readCopy)에서만 부른다.
+
+    @Override
+    public int bits() { return bits; }
+
+    @Override
+    public int paletteSize() { return bits == 0 ? 1 : palette == null ? -1 : paletteSize; }
+
+    @Override
+    public int paletteValue(int i) {
+        if (i < 0 || i >= paletteSize()) throw new IndexOutOfBoundsException(i);
+        return bits == 0 ? singleValue : palette[i];
+    }
+
+    @Override
+    public long[] rawCopy() { return bits == 0 ? new long[0] : storage.data().clone(); }
 
     // 서로 다른 값 수(상한 cap 을 넘으면 cap+1). 해시 집합으로 세고 결과는 예전 선형 탐색과 같다.
     private int countDistinct(int[] src, int offset) {
