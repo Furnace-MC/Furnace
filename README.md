@@ -47,7 +47,7 @@ cd Furnace
 
 Furnace 를 지원해 준 곳입니다.
 
-- **에베베 호스팅** — [홈페이지](https://furrr.kr/) · [디스코드](https://discord.gg/Av6GzPMmkU)
+- **애베베호스팅** — [홈페이지](https://furrr.kr/) · [디스코드](https://discord.gg/Av6GzPMmkU)
 
 ### 라이선스
 
@@ -103,7 +103,7 @@ cd Furnace
 
 Those who support Furnace.
 
-- **에베베 호스팅** — [Website](https://furrr.kr/) · [Discord](https://discord.gg/Av6GzPMmkU)
+- **애베베호스팅** — [Website](https://furrr.kr/) · [Discord](https://discord.gg/Av6GzPMmkU)
 
 ### License
 
