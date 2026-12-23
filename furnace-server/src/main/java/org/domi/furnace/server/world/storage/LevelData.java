@@ -41,6 +41,12 @@ public final class LevelData {
      */
     public final java.util.concurrent.ConcurrentHashMap<String, Difficulty> dimensionDifficulty = new java.util.concurrent.ConcurrentHashMap<>();
     public static final String DIMENSION_DIFFICULTY = "furnace:dimension_difficulty";
+    /**
+     * 주 월드의 네더·엔드가 주 오버월드와 갈라진 상태(플러그인이 그 월드만 바꾼 규칙·시간·날씨·스폰, Paper 는 world_nether·world_the_end 의
+     * level.dat). 차원 → 갈라진 것만 든 compound({@link org.domi.furnace.server.world.DimensionState}). 갈라진 것이 없으면 키도 없다.
+     */
+    public final java.util.concurrent.ConcurrentHashMap<String, NbtCompound> dimensionState = new java.util.concurrent.ConcurrentHashMap<>();
+    public static final String DIMENSION_STATE = "furnace:dimension_state";
     public boolean hardcore;
     /** 주 월드의 네더·엔드 hardcore(Paper: 그 차원 level.dat 의 hardcore). 없으면 주 월드 값. */
     public final java.util.concurrent.ConcurrentHashMap<String, Boolean> dimensionHardcore = new java.util.concurrent.ConcurrentHashMap<>();
@@ -69,6 +75,15 @@ public final class LevelData {
 
     /** 예약된 함수(/schedule, level.dat ScheduledEvents) — 서버가 저장 때 갈아 끼운다. null 이면 읽은 값(없으면 빈 목록). */
     public volatile NbtList scheduledEvents;
+
+    /** 월드 PDC(Paper CraftWorld#storeBukkitValues: level.dat Data.BukkitValues, 비면 키 없음). 처음 쓸 때 읽은 값에서 만든다. */
+    private NbtCompound bukkitValues;
+
+    /** 이 level.dat 의 살아 있는 BukkitValues compound — 고칠 때는 이 객체로 synchronized. */
+    public synchronized NbtCompound bukkitValues() {
+        if (bukkitValues == null) bukkitValues = raw.contains("BukkitValues") ? raw.getCompound("BukkitValues").copy() : new NbtCompound();
+        return bukkitValues;
+    }
 
     /** 읽은(또는 빈) 예약 이벤트 목록. */
     public NbtList scheduledEventsData() {
@@ -136,6 +151,11 @@ public final class LevelData {
                 if (e.getValue() instanceof Number n) d.dimensionDifficulty.put(e.getKey(), Difficulty.byId(n.intValue()));
             }
         }
+        if (data.contains(DIMENSION_STATE)) {
+            for (var e : data.getCompound(DIMENSION_STATE).tags().entrySet()) {
+                if (e.getValue() instanceof NbtCompound c) d.dimensionState.put(e.getKey(), c.copy());
+            }
+        }
         d.hardcore = bool(data, "hardcore", false);
         if (data.contains("FurnaceDimensionHardcore")) {
             for (var e : data.getCompound("FurnaceDimensionHardcore").tags().entrySet()) {
@@ -175,6 +195,24 @@ public final class LevelData {
         if (!dims.contains("minecraft:overworld")) return null;
         NbtCompound ow = dims.getCompound("minecraft:overworld");
         return ow.contains("generator") ? ow.getCompound("generator") : null;
+    }
+
+    /** level.dat 에 적힌 차원 이름들(WorldGenSettings.dimensions). */
+    public java.util.List<String> dimensionKeys() {
+        NbtCompound wgs = raw.contains("WorldGenSettings") ? raw.getCompound("WorldGenSettings") : null;
+        return wgs == null || !wgs.contains("dimensions") ? java.util.List.of() : java.util.List.copyOf(wgs.getCompound("dimensions").tags().keySet());
+    }
+
+    /** level.dat 에 적힌 그 차원의 정의({@code type}, {@code generator}). 있는 이름({@link #dimensionKeys})만. */
+    public NbtCompound dimension(String key) { return raw.getCompound("WorldGenSettings").getCompound("dimensions").getCompound(key); }
+
+    /** 데이터 팩이 더한 차원의 정의를 적는다(바닐라는 띄운 차원을 모두 level.dat 에 남긴다). */
+    public void dimension(String key, NbtCompound definition) {
+        NbtCompound wgs = raw.contains("WorldGenSettings") ? raw.getCompound("WorldGenSettings") : new NbtCompound();
+        NbtCompound dims = wgs.contains("dimensions") ? wgs.getCompound("dimensions") : defaultDimensions();
+        dims.putCompound(key, definition);
+        wgs.putCompound("dimensions", dims);
+        raw.putCompound("WorldGenSettings", wgs);
     }
 
     /** 새 평지 월드: 오버월드 생성기를 바닐라 flat 생성기(설정 compound)로 기록한다. 네더·엔드는 기본값. */
@@ -255,6 +293,18 @@ public final class LevelData {
     }
 
     /**
+     * 오버월드 노이즈 생성기가 바닐라 프리셋으로 못 만드는 꼴인가 — 노이즈 설정을 바로 적었거나, 바이옴 원천이 오버월드 multi_noise 프리셋도
+     * fixed 도 아니다(데이터 팩의 월드 프리셋이나 사용자 설정으로 만든 월드).
+     */
+    public boolean overworldNeedsSpec() {
+        NbtCompound gen = overworldGenerator();
+        if (gen == null || !"minecraft:noise".equals(gen.tags().get("type"))) return false;
+        if (gen.tags().get("settings") instanceof NbtCompound) return true;
+        if (!(gen.tags().get("biome_source") instanceof NbtCompound src) || "minecraft:fixed".equals(src.tags().get("type"))) return false;
+        return !("minecraft:multi_noise".equals(src.tags().get("type")) && "minecraft:overworld".equals(src.tags().get("preset")));
+    }
+
+    /**
      * 오버월드 노이즈 생성기의 noise_settings id(네임스페이스 없으면 minecraft:). 생성기가 없으면(새 월드 기본) minecraft:overworld,
      * 노이즈 생성기가 아니거나 settings 가 id 가 아닌 직접 정의(compound)면 null.
      */
@@ -268,6 +318,19 @@ public final class LevelData {
 
     /** Furnace 추가 월드 설명서 키(바닐라·Paper 는 모르는 키라 무시한다). */
     public static final String FURNACE_WORLD = "furnace:world";
+
+    /**
+     * 추가 월드 level.dat 의 GameRules·시간·날씨가 그 월드 것이라는 표시. 이 표시가 없는 Furnace 추가 월드 파일은 서버 전체 규칙·날씨를 쓰던 때의
+     * 것이라 규칙·날씨 칸이 처음 값 그대로다(WorldManager 가 올릴 때 주 월드 값으로 채운다).
+     */
+    public static final String FURNACE_OWN_STATE = "furnace:own_state";
+
+    public boolean ownState() { return raw.contains(FURNACE_OWN_STATE); }
+
+    public void markOwnState() { raw.put(FURNACE_OWN_STATE, (byte) 2); }
+
+    /** 보더까지 이 월드 것인가(표식 2). 표식 1 은 규칙·시간·날씨만 따로이고 보더는 주 월드를 따라가던 때의 파일이다. */
+    public boolean ownBorder() { return raw.tags().get(FURNACE_OWN_STATE) instanceof Number n && n.intValue() >= 2; }
 
     /** 추가 월드 설명서(level.dat 의 furnace:world 사본, 없으면 null). */
     public NbtCompound furnaceWorld() {
@@ -311,6 +374,12 @@ public final class LevelData {
             new java.util.TreeMap<>(dimensionDifficulty).forEach((k, v) -> dims.put(k, (byte) v.id()));
             d.putCompound(DIMENSION_DIFFICULTY, dims);
         }
+        d.tags().remove(DIMENSION_STATE);
+        if (!dimensionState.isEmpty()) {
+            NbtCompound dims = new NbtCompound();
+            new java.util.TreeMap<>(dimensionState).forEach((k, v) -> dims.putCompound(k, v.copy()));
+            d.putCompound(DIMENSION_STATE, dims);
+        }
         if (!dimensionHardcore.isEmpty()) {
             NbtCompound dims = new NbtCompound();
             new java.util.TreeMap<>(dimensionHardcore).forEach((k, v) -> dims.put(k, b(v)));
@@ -347,6 +416,13 @@ public final class LevelData {
         NbtList events = scheduledEvents;
         if (events != null) d.putList("ScheduledEvents", events.copy());
         else putIfAbsent(d, "ScheduledEvents", new NbtList(NbtIo.TAG_END));
+        NbtCompound pdc;
+        NbtCompound live = bukkitValues;
+        if (live != null) synchronized (live) { pdc = live.copy(); } else pdc = null;
+        if (pdc != null) {
+            if (pdc.tags().isEmpty()) d.tags().remove("BukkitValues");
+            else d.putCompound("BukkitValues", pdc);
+        }
         NbtCompound fight = dragonFight;
         if (fight != null) d.putCompound("DragonFight", fight);
         else if (!d.contains("DragonFight")) d.putCompound("DragonFight", defaultDragonFight(seed));

@@ -90,11 +90,32 @@ public class InventoryMenu extends RecipeBookMenu<net.minecraft.world.item.craft
         return super.incrementStateId();
     }
 
-    /** 접속한 플레이어의 인벤토리 창: 그 플레이어가 지금 보는 Bukkit 창(열린 창이 없으면 플레이어 인벤토리 보기). 제 칸의 인벤토리 창은 Bukkit 창이 없다. */
+    /** 결과 칸은 모아 담기에서 뺀다. */
+    public boolean canTakeItemForPickAll(net.minecraft.world.item.ItemStack stack, Slot slot) { return slot.index != RESULT_SLOT; }
+
+    /** 접속한 플레이어의 인벤토리 창: 그 플레이어가 지금 보는 Bukkit 창(열린 창이 없으면 플레이어 인벤토리 보기). 제 칸의 인벤토리 창은 제 칸을 보이는 창이 없다. */
     @Override
     public org.bukkit.inventory.InventoryView getBukkitView() {
-        if (live == null) return super.getBukkitView();
+        if (live == null) {
+            if (outsideView == null) outsideView = org.domi.furnace.compat.paper.CompatInventories.outsideView(this, owner.getBukkitEntity());
+            return outsideView;
+        }
         return org.domi.furnace.compat.nms.NmsMenus.bukkitView(owner, live);
+    }
+
+    private org.bukkit.inventory.InventoryView outsideView;
+    private CraftingContainer craftGrid;
+
+    /** 바닐라 getCraftSlots: 2×2 제작 격자(창 칸 1..4) — 같은 객체를 준다. */
+    public CraftingContainer getCraftSlots() {
+        if (craftGrid == null) craftGrid = new org.domi.furnace.compat.nms.NmsCraftingGrid(this, CRAFT_SLOT_START, 2, 2);
+        return craftGrid;
+    }
+
+    /** 바닐라 slotsChanged: 제작 격자를 다시 셈해 결과 칸을 고친다 — 셈은 서버 창의 주인 스레드에서 한다. */
+    public void slotsChanged(net.minecraft.world.Container container) {
+        if (live == null) throw new UnsupportedNmsCall("InventoryMenu#slotsChanged", "an inventory window a plugin made has no server recipes");
+        live.handle().pluginCraftGridChanged();
     }
 
     @Override

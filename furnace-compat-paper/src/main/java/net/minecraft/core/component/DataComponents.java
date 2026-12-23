@@ -24,7 +24,7 @@ public final class DataComponents {
     private DataComponents() {}
 
     public static final DataComponentType<CustomData> CUSTOM_DATA = new Type<String, CustomData>("minecraft:custom_data", ItemComponent.raw("custom_data"),
-            snbt -> CustomData.of(net.minecraft.nbt.TagParser.parseTag(snbt)), d -> d.copyTag().toString());
+            snbt -> CustomData.of(net.minecraft.nbt.CompoundTag.fromFurnace(org.domi.furnace.api.nbt.NbtCompound.parse(snbt))), d -> d.copyTag().toString());
     public static final DataComponentType<Integer> MAX_STACK_SIZE = same("minecraft:max_stack_size", ItemComponents.MAX_STACK_SIZE);
     public static final DataComponentType<Integer> MAX_DAMAGE = same("minecraft:max_damage", ItemComponents.MAX_DAMAGE);
     public static final DataComponentType<Integer> DAMAGE = same("minecraft:damage", ItemComponents.DAMAGE);
@@ -52,15 +52,20 @@ public final class DataComponents {
             snbt -> profileFromNbt(org.domi.furnace.api.nbt.Snbt.parse(snbt)), p -> org.domi.furnace.api.nbt.Snbt.write(profileToNbt(p)));
 
     /** 값 클래스를 두지 않은 종류(값은 {@link RawComponentValue}): 번들 내용·컨테이너·컨테이너 loot. */
-    public static final DataComponentType<RawComponentValue> BUNDLE_CONTENTS = raw("minecraft:bundle_contents");
-    public static final DataComponentType<RawComponentValue> CONTAINER = raw("minecraft:container");
-    public static final DataComponentType<RawComponentValue> CONTAINER_LOOT = raw("minecraft:container_loot");
+    // 꾸러미·상자 내용·상자 전리품(2026-12-20): 전체 껍데기에서는 Paper 값(BundleContents·ItemContainerContents·SeededContainerLoot)을 그 코덱으로
+    // 서버 저장 꼴과 주고받는다 — Paper 몸통(ItemStack.validateComponents 가 모든 아이템 코덱 읽기에서 CONTAINER 를 본다 등)이 그 값 클래스를 기대한다.
+    // 값 클래스가 없는 얇은 호환 모듈에서는 저장 꼴 SNBT 값({@link RawComponentValue}).
+    public static final DataComponentType<Object> BUNDLE_CONTENTS = paperValue("minecraft:bundle_contents", "net.minecraft.world.item.component.BundleContents");
+    public static final DataComponentType<Object> CONTAINER = paperValue("minecraft:container", "net.minecraft.world.item.component.ItemContainerContents");
+    public static final DataComponentType<Object> CONTAINER_LOOT = paperValue("minecraft:container_loot", "net.minecraft.world.item.component.SeededContainerLoot");
+    // 방어구 장식(2026-12-21): Paper 값 클래스(ArmorTrim)를 그 코덱으로 저장 꼴과 주고받는다.
+    public static final DataComponentType<Object> TRIM = paperValue("minecraft:trim", "net.minecraft.world.item.armortrim.ArmorTrim");
 
     private static final java.util.concurrent.ConcurrentHashMap<String, DataComponentType<?>> BY_KEY = new java.util.concurrent.ConcurrentHashMap<>();
 
     static {
         for (DataComponentType<?> t : new DataComponentType<?>[] {CUSTOM_DATA, MAX_STACK_SIZE, MAX_DAMAGE, DAMAGE, REPAIR_COST, CUSTOM_NAME, ITEM_NAME,
-                CUSTOM_MODEL_DATA, UNBREAKABLE, LORE, PROFILE, BUNDLE_CONTENTS, CONTAINER, CONTAINER_LOOT}) {
+                CUSTOM_MODEL_DATA, UNBREAKABLE, LORE, PROFILE, BUNDLE_CONTENTS, CONTAINER, CONTAINER_LOOT, TRIM}) {
             BY_KEY.put(t.furnaceKey(), t);
         }
     }
@@ -79,7 +84,30 @@ public final class DataComponents {
         return new org.domi.furnace.compat.paper.ProfileValue(p.id().orElse(null), p.name().orElse(null), props).toNbt();
     }
 
-    private static DataComponentType<RawComponentValue> raw(String key) { return new Raw(key); }
+    /** Paper 값 클래스의 코덱(그 클래스가 없으면 null — 얇은 호환 모듈). 처음 쓸 때 찾는다(값 클래스 초기화가 이 클래스를 읽을 수 있다). */
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<com.mojang.serialization.Codec<Object>>> PAPER_CODECS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    @SuppressWarnings("unchecked")
+    private static com.mojang.serialization.Codec<Object> paperCodec(String valueClass) {
+        return PAPER_CODECS.computeIfAbsent(valueClass, n -> {
+            try {
+                Class<?> c = Class.forName(n, true, DataComponents.class.getClassLoader());
+                return java.util.Optional.of((com.mojang.serialization.Codec<Object>) c.getField("CODEC").get(null));
+            } catch (ClassNotFoundException | NoSuchFieldException e) {
+                return java.util.Optional.empty();
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(n + ".CODEC", e);
+            }
+        }).orElse(null);
+    }
+
+    private static DataComponentType<Object> paperValue(String key, String valueClass) {
+        return new Type<String, Object>(key, ItemComponent.raw(key), snbt -> {
+            var codec = paperCodec(valueClass);
+            return codec == null ? new RawComponentValue(snbt) : org.domi.furnace.compat.nms.NmsComponentCodecs.decode(codec, key, snbt);
+        }, v -> v instanceof RawComponentValue r ? r.snbt() : org.domi.furnace.compat.nms.NmsComponentCodecs.encode(paperCodec(valueClass), key, v));
+    }
 
     /**
      * 호환 모듈 전용: 그 키의 종류(값 변환이 있으면 {@link Type}, 아니면 늘 같은 {@link Raw} 객체). 서버 레지스트리에 없는 키는

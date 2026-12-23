@@ -65,6 +65,8 @@ public final class OptionKeys {
             new Option("chunks-per-tick", "auto|number", "auto"),
             new Option("velocity-secret", "text", ""),
             new Option("bungeecord", "ON/OFF", "false"),
+            new Option("proxy-required-message", "text", ""),
+            new Option("hide-hashed-seed", "ON/OFF", "false"),
             // 운영 옵션(O1)
             new Option("chat.strict-order", "ON/OFF", "true"),
             new Option("chat.unsigned-as-system", "ON/OFF", "false"),
@@ -81,6 +83,7 @@ public final class OptionKeys {
             new Option("connection.read-timeout-seconds", "number", "30"),
             new Option("limits.chat-length", "number", "256"),
             new Option("limits.command-length", "number", "256"),
+            new Option("limits.use-window-ms", "number", "300"),
             new Option("limits.item.display-name", "number", "0"),
             new Option("limits.item.item-name", "number", "0"),
             new Option("limits.item.lore-line", "number", "0"),
@@ -98,6 +101,10 @@ public final class OptionKeys {
             new Option("worldgen-hooks.overworld", "key", ""),
             new Option("worldgen-hooks.the_nether", "key", ""),
             new Option("worldgen-hooks.the_end", "key", ""),
+            new Option("world-storage.overworld", "key", ""),
+            new Option("world-storage.the_nether", "key", ""),
+            new Option("world-storage.the_end", "key", ""),
+            new Option("player-storage", "key", ""),
             new Option("world-generator.overworld", "plugin[:id]", ""),
             new Option("world-generator.the_nether", "plugin[:id]", ""),
             new Option("world-generator.the_end", "plugin[:id]", ""),
@@ -147,7 +154,7 @@ public final class OptionKeys {
             new Option("plugins.libraries.require-checksum", "ON/OFF", "false"),
             new Option("plugins.libraries.cache", "path", ""),
             new Option("plugins.libraries.timeout-seconds", "number", "30"),
-            new Option("plugins.libraries.max-size-mb", "number", "64"),
+            new Option("plugins.libraries.max-size-mb", "number", "256"),
             // 설정 자체(O2)
             new Option(ConfigMigration.KEY, "number", Integer.toString(ConfigMigration.CURRENT)),
             new Option(ConfigPresets.KEY, "text", "none"),
@@ -174,6 +181,7 @@ public final class OptionKeys {
         out.add(new Option(EntityHandleSettings.ITEM_MERGE_INTO_TICKING, "ON/OFF", "true"));
         out.add(new Option(EntityHandleSettings.SKIP_UNPUSHABLE, "ON/OFF", "true"));
         out.add(new Option(EntityHandleSettings.PLAYER_CRAMMING, "ON/OFF", "false"));
+        out.add(new Option(EntityHandleSettings.WINDOW_HEAL, "ON/OFF", "false"));
         for (String[] k : LootableSettings.KEYS) out.add(new Option(LootableSettings.PREFIX + k[0], k[1], k[2]));   // Paper lootables.*
         for (String s : STATES) {
             out.add(new Option("connection." + s + ".packets-per-second", "number", "200"));

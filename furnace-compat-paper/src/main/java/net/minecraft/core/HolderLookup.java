@@ -25,11 +25,17 @@ public interface HolderLookup<T> extends HolderGetter<T> {
 
         ResourceKey<? extends Registry<? extends T>> key();
 
+        /** 바닐라 registryLifecycle: 서버 레지스트리는 모두 안정이다(실험 데이터 팩의 레지스트리도 서버는 나누지 않는다). */
+        default com.mojang.serialization.Lifecycle registryLifecycle() { return com.mojang.serialization.Lifecycle.stable(); }
+
         default RegistryLookup<T> filterElements(java.util.function.Predicate<T> filter) {
             RegistryLookup<T> self = this;
-            return new RegistryLookup<>() {
+            class FurnaceFiltered implements RegistryLookup<T> {
                 @Override
                 public ResourceKey<? extends Registry<? extends T>> key() { return self.key(); }
+
+                @Override
+                public com.mojang.serialization.Lifecycle registryLifecycle() { return self.registryLifecycle(); }
 
                 @Override
                 public Stream<Holder.Reference<T>> listElements() { return self.listElements().filter(h -> filter.test(h.value())); }
@@ -42,7 +48,8 @@ public interface HolderLookup<T> extends HolderGetter<T> {
 
                 @Override
                 public Optional<HolderSet.Named<T>> get(TagKey<T> tag) { return self.get(tag); }
-            };
+            }
+            return new FurnaceFiltered();
         }
     }
 
@@ -64,12 +71,13 @@ public interface HolderLookup<T> extends HolderGetter<T> {
 
         default HolderGetter.Provider asGetterLookup() {
             Provider self = this;
-            return new HolderGetter.Provider() {
+            class FurnaceGetter implements HolderGetter.Provider {
                 @Override
                 public <T> Optional<HolderGetter<T>> lookup(ResourceKey<? extends Registry<? extends T>> registry) {
                     return self.<T>lookup(registry).map(l -> (HolderGetter<T>) l);
                 }
-            };
+            }
+            return new FurnaceGetter();
         }
     }
 }

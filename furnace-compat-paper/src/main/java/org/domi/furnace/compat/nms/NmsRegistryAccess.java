@@ -10,9 +10,9 @@ import net.minecraft.resources.ResourceKey;
 
 /**
  * 서버의 레지스트리 묶음 shim({@link RegistryAccess#SERVER}, N2b-6). 키 이름으로 {@link Registry} 를 꺼낸다 —
- * 블록·아이템·유체·소리·상태 효과·지도 표시 종류·주민 종류·직업·고양이/개구리 무늬(내장), 늑대·그림 무늬(데이터 팩, {@link NmsVariants}), 피해 형식(데이터 팩, {@link NmsDamageTypes}), 마법 부여(데이터 팩, {@link NmsEnchantments}), 바이옴({@link NmsBiomes}), 설정된/배치된 지형지물·구조물({@link NmsWorldgen}),
+ * 블록·아이템·유체·소리·상태 효과·지도 표시 종류·주민 종류·직업·고양이/개구리 무늬(내장), 늑대·그림 무늬(데이터 팩, {@link NmsVariants}), 피해 형식(데이터 팩, {@link NmsDamageTypes}), 마법 부여(데이터 팩, {@link NmsEnchantments}), 차원 타입({@link NmsDimensionTypes}), 바이옴({@link NmsBiomes}), 설정된/배치된 지형지물·구조물·설정된 카버({@link NmsWorldgen}),
  * 그 밖의 내장 레지스트리(속성·데이터 성분·블록 엔티티 종류·청크 단계·관심 지점 — 바닐라처럼 내장 레지스트리 전부가 보인다),
- * 다시 읽히는 전리품 표·조건·아이템 수정자({@link NmsLootRegistries}).
+ * 다시 읽히는 전리품 표·조건·아이템 수정자({@link NmsLootRegistries}), 값 클래스가 Paper 몸통에만 있는 데이터 팩 레지스트리({@link NmsDataDrivenRegistries}).
  * 그 밖의 키는 비어 있다({@code registryOrThrow} 는 바닐라 문구 {@code Missing registry: …} 로 던진다).
  */
 public final class NmsRegistryAccess implements RegistryAccess.Frozen {
@@ -20,7 +20,7 @@ public final class NmsRegistryAccess implements RegistryAccess.Frozen {
     private static final java.util.List<ResourceKey<? extends Registry<?>>> KEYS = java.util.List.of(
             Registries.BLOCK, Registries.ITEM, Registries.ENTITY_TYPE, Registries.FLUID, Registries.SOUND_EVENT, Registries.MOB_EFFECT, Registries.MAP_DECORATION_TYPE,
             Registries.VILLAGER_TYPE, Registries.VILLAGER_PROFESSION, Registries.CAT_VARIANT, Registries.FROG_VARIANT, Registries.WOLF_VARIANT, Registries.PAINTING_VARIANT, Registries.DAMAGE_TYPE, Registries.ENCHANTMENT,
-            Registries.BIOME, Registries.CONFIGURED_FEATURE, Registries.PLACED_FEATURE, Registries.STRUCTURE,
+            Registries.DIMENSION_TYPE, Registries.BIOME, Registries.CONFIGURED_FEATURE, Registries.PLACED_FEATURE, Registries.STRUCTURE, Registries.CONFIGURED_CARVER, NmsWorldgen.PROCESSOR_LIST,
             Registries.ATTRIBUTE, Registries.DATA_COMPONENT_TYPE, Registries.BLOCK_ENTITY_TYPE, Registries.CHUNK_STATUS, Registries.POINT_OF_INTEREST_TYPE);
 
     /** 다시 읽히는 층(바닐라 RegistryLayer.RELOADABLE — 서버 registryAccess 에 함께 보인다, {@link NmsLootRegistries}). */
@@ -49,10 +49,13 @@ public final class NmsRegistryAccess implements RegistryAccess.Frozen {
             case "minecraft:painting_variant" -> NmsVariants.paintings();
             case "minecraft:damage_type" -> NmsDamageTypes.registry();
             case "minecraft:enchantment" -> NmsEnchantments.registry();
+            case "minecraft:dimension_type" -> NmsDimensionTypes.registry();
             case "minecraft:worldgen/biome" -> NmsBiomes.registry();
             case "minecraft:worldgen/configured_feature" -> NmsWorldgen.configuredFeatures();
             case "minecraft:worldgen/placed_feature" -> NmsWorldgen.placedFeatures();
             case "minecraft:worldgen/structure" -> NmsWorldgen.structures();
+            case "minecraft:worldgen/configured_carver" -> NmsWorldgen.configuredCarvers();
+            case "minecraft:worldgen/processor_list" -> NmsWorldgen.processorLists();
             // 바닐라 서버 묶음의 STATIC 층은 내장 레지스트리 전부다 — 호환 계층에 있는 내장 레지스트리는 모두 여기서도 보인다(T-264 P4)
             case "minecraft:attribute" -> BuiltInRegistries.ATTRIBUTE;
             case "minecraft:data_component_type" -> BuiltInRegistries.DATA_COMPONENT_TYPE;
@@ -60,6 +63,12 @@ public final class NmsRegistryAccess implements RegistryAccess.Frozen {
             case "minecraft:chunk_status" -> BuiltInRegistries.CHUNK_STATUS;
             case "minecraft:point_of_interest_type" -> BuiltInRegistries.POINT_OF_INTEREST_TYPE;
             case "minecraft:loot_table", "minecraft:predicate", "minecraft:item_modifier" -> NmsLootRegistries.registry(key.location().toString());
+            case "minecraft:chat_type", "minecraft:banner_pattern", "minecraft:trim_material", "minecraft:trim_pattern", "minecraft:jukebox_song", "minecraft:worldgen/structure_set",
+                    "minecraft:worldgen/template_pool", "minecraft:worldgen/noise_settings", "minecraft:worldgen/noise", "minecraft:worldgen/density_function",
+                    "minecraft:worldgen/multi_noise_biome_source_parameter_list" ->
+                    NmsDataDrivenRegistries.registry(key.location().toString()).orElse(null);
+            case "minecraft:worldgen/world_preset", "minecraft:worldgen/flat_level_generator_preset", "minecraft:enchantment_provider", "minecraft:dimension" ->
+                    NmsBootstrapRegistries.registry(key.location().toString()).orElse(null);
             default -> builtIn().get(key.location().toString());
         };
         return Optional.ofNullable((Registry<E>) r);
@@ -90,7 +99,11 @@ public final class NmsRegistryAccess implements RegistryAccess.Frozen {
 
     @Override
     public Stream<RegistryEntry<?>> registries() {
-        return Stream.concat(KEYS.stream(), RELOADABLE.stream()).<RegistryEntry<?>>map(this::entry);
+        // 값 클래스가 Paper 몸통에만 있는 데이터 팩 레지스트리는 전체 껍데기에서만 있다(NmsDataDrivenRegistries)
+        Stream<ResourceKey<? extends Registry<?>>> dataDriven = Stream.concat(NmsDataDrivenRegistries.ORDER.stream().filter(n -> NmsDataDrivenRegistries.registry(n).isPresent()),
+                        NmsBootstrapRegistries.LISTED.stream().filter(n -> NmsBootstrapRegistries.registry(n).isPresent()))
+                .map(n -> ResourceKey.createRegistryKey(net.minecraft.resources.ResourceLocation.parse(n)));
+        return Stream.of(KEYS.stream(), dataDriven, RELOADABLE.stream()).flatMap(x -> x).<RegistryEntry<?>>map(this::entry);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

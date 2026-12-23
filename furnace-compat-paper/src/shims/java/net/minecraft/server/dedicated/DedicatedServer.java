@@ -12,12 +12,24 @@ class DedicatedServer {
 
     public boolean isDedicatedServer() { return true; }
 
+    /** Paper: 플러그인 폴더(Bukkit 의 것과 같다). */
+    public java.io.File getPluginsFolder() { return org.bukkit.craftbukkit.CraftServer.INSTANCE.getPluginsFolder(); }
+
+    /** 창(GUI)은 띄우지 않는다. */
+    public boolean hasGui() { return false; }
+
     /** 바닐라 전용 서버와 같다: 콘솔 명령 결과를 관리자에게도 알린다. */
     @Override
     public boolean shouldInformAdmins() { return true; }
 
     /** 바닐라: server.properties sync-chunk-writes(지역 파일을 쓸 때마다 디스크에 내리는가). */
     public boolean forceSynchronousWrites() { return org.domi.furnace.api.Furnace.server().internals().chunks().syncChunkWrites(); }
+
+    /** 바닐라: server.properties 의 debug(기본 false). */
+    @Override
+    public boolean isDebugging() {
+        return Boolean.parseBoolean(org.domi.furnace.api.internal.Internals.get().serverProperties().getProperty("debug", "false"));
+    }
 
     /** 바닐라: server.properties 의 white-list 만 저장한다 — Furnace 서버 설정 파일로(Paper 몸통은 따로 쥔 사본을 써서 서버가 모른다). */
     public void storeUsingWhiteList(boolean value) { org.domi.furnace.api.internal.Internals.get().storeWhiteList(value); }
@@ -29,4 +41,13 @@ class DedicatedServer {
     /** Paper 처럼 반환형이 전용 서버 목록이다(공변). */
     @Override
     public DedicatedPlayerList getPlayerList() { return DedicatedPlayerList.INSTANCE; }
+
+    /** 바닐라 handleConsoleInput: 콘솔에 친 명령처럼 주 스레드(전역)에 줄 세워 돌린다. */
+    public void handleConsoleInput(String command, net.minecraft.commands.CommandSourceStack source) {
+        var sender = source.getBukkitSender();
+        execute(() -> org.bukkit.craftbukkit.CraftServer.INSTANCE.dispatchCommand(sender, command));
+    }
+
+    /** 바닐라: 틱 시간 기록을 구독한 클라이언트가 없으면 거짓 — Furnace 는 그 구독을 받지 않는다. */
+    public boolean isTickTimeLoggingEnabled() { return false; }
 }

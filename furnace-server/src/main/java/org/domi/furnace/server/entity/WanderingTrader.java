@@ -32,7 +32,7 @@ import org.domi.furnace.server.trade.MerchantOffers;
 import org.domi.furnace.server.trade.VillagerTrades;
 
 @org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.npc.WanderingTrader")
-public final class WanderingTrader extends PathfinderMob implements Merchant, InventoryCarrier {
+public final class WanderingTrader extends PathfinderMob implements AbstractVillager, Merchant, InventoryCarrier {
     /** canBeLeashed(디컴파일 y): AbstractVillager(cmf)는 못 맨다. */
     @Override
     public boolean canBeLeashed() { return false; }
@@ -66,11 +66,8 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
         setTradingPlayer(null);
     }
 
-    @Override
-    protected void createAttributes(org.domi.furnace.server.attribute.AttributeMap map) {
-        super.createAttributes(map);
-        map.add(org.domi.furnace.server.attribute.Attribute.MOVEMENT_SPEED, 0.5);
-    }
+    /** 바닐라 AbstractVillager.changeDimension: 떠나기 전에 stopTrading. */
+    @Override protected void beforeDimensionChange() { setTradingPlayer(null); }
 
     @Override
     protected void defineSynchedData() {
@@ -117,6 +114,8 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
     /** 바닐라 getOffers: 아직 없으면 거래표로 만든다. */
     @Override
     public MerchantOffers offers() {
+        var pull = offersPull;
+        if (pull != null) pull.run();
         if (offers == null) {
             offers = new MerchantOffers();
             updateTrades(random);
@@ -126,6 +125,15 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
 
     public void setOffers(MerchantOffers o) { offers = o; }
 
+    /** 껍데기(NMS 보기)가 거래 목록을 고쳤을 수 있다 — 목록을 읽기 전에 서버로 되쓰게 하는 갈고리(호환 계층이 건다). */
+    private volatile Runnable offersPull;
+
+    @Override
+    public void setOffersPull(Runnable pull) { offersPull = pull; }
+
+    /** 서버 거래 목록의 지금 값(갈고리를 거치지 않는다 — 갈고리 안에서 부른다). */
+    public MerchantOffers offersRaw() { return offers; }
+
     /**
      * 바닐라 updateTrades(trade_rebalance 끔): 첫 묶음에서 5개(addOffersFromItemListings), 둘째 묶음에서 nextInt(길이)로 1개.
      * 지도 거래는 locate 가 없어 표에서 null 을 돌려주므로 더해지지 않는다. 난수는 넘긴 것을 쓴다(시험·재현용).
@@ -134,16 +142,20 @@ public final class WanderingTrader extends PathfinderMob implements Merchant, In
         if (offers == null) offers = new MerchantOffers();
         VillagerTrades.ItemListing[] first = VillagerTrades.WANDERING_TRADER_TRADES[0], second = VillagerTrades.WANDERING_TRADER_TRADES[1];
         var ctx = new VillagerTrades.TradeContext("plains", level.lootData());
-        Villager.addOffersFromItemListings(offers, first, NUMBER_OF_TRADE_OFFERS, r, ctx);
+        Villager.addOffersFromItemListings(offers, first, NUMBER_OF_TRADE_OFFERS, r, ctx, this);
         MerchantOffer offer = second[r.nextInt(second.length)].getOffer(ctx, r);
+        if (offer != null) offer = Villager.acquire(this, offer);
         if (offer != null) offers.add(offer);
     }
 
     /** 바닐라 notifyTrade + rewardTradeXp(WanderingTrader): 경험치를 줄 거래면 3+nextInt(4) 짜리 구슬. */
     @Override
-    public void notifyTrade(MerchantOffer offer) {
-        offer.increaseUses();
-        if (offer.shouldRewardExp()) {
+    public void notifyTrade(MerchantOffer offer) { processTrade(offer, true, true); }
+
+    @Override
+    public void processTrade(MerchantOffer offer, boolean rewardExp, boolean increaseUses) {
+        if (increaseUses) offer.increaseUses();
+        if (rewardExp && offer.shouldRewardExp()) {
             int xp = 3 + random.nextInt(4);
             ExperienceOrb.award(level, x(), y() + 0.5, z(), xp, ExperienceOrb.VILLAGER_TRADE, tradingPlayer == null ? null : ExperienceOrb.uuidOf(tradingPlayer.entityPlayer()), uuid());
         }

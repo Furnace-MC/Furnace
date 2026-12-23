@@ -97,9 +97,9 @@ public abstract class Raider extends Monster {
 
     /** Raider.hurt: 습격 중이면 맞기 전에 보스바를 갱신한다. */
     @Override
-    public boolean hurt(Damage source, float amount) {
+    protected boolean hurtBody(Damage source, float amount) {
         if (hasActiveRaid()) currentRaid.updateBossbar();
-        return super.hurt(source, amount);
+        return super.hurtBody(source, amount);
     }
 
     /** Raider.isCaptain: 머리에 불길한 깃발을 쓴 순찰 지도자. */
@@ -122,6 +122,7 @@ public abstract class Raider extends Monster {
         ItemStack item = ie.getItem();
         boolean hasLeader = hasActiveRaid() && currentRaid.getLeader(wave) != null;
         if (hasActiveRaid() && !hasLeader && matches(item, leaderBanner())) {
+            if (!level.gameEvents().mobPickup(this, ie, 0, false)) return;
             ItemStack cur = getItemBySlot(EquipmentSlot.HEAD);
             double d = getEquipmentDropChance(EquipmentSlot.HEAD);
             if (!cur.isEmpty() && Math.max(random.nextFloat() - 0.1F, 0.0F) < d) spawnAtLocation(cur);
@@ -189,6 +190,9 @@ public abstract class Raider extends Monster {
     public Pos getPatrolTarget() { return patrolTarget; }
 
     public void setPatrolTarget(Pos p) { patrolTarget = p; patrolling = true; }
+
+    /** 호환 필드 리다이렉트(Paper patrolTarget 대입): 순찰 중 표시는 건드리지 않고 목표만 바꾼다(null 이면 비움). */
+    public void setPatrolTargetRaw(Pos p) { patrolTarget = p; }
 
     public boolean hasPatrolTarget() { return patrolTarget != null; }
 
@@ -452,7 +456,7 @@ public abstract class Raider extends Monster {
                 Raider leader = raid.getLeader(mob.getWave());
                 if (leader == null || !leader.isAlive()) {
                     List<ItemEntity> list = mob.level().getEntitiesOfClass(ItemEntity.class, mob.boundingBox().inflate(16.0, 8.0, 16.0), ObtainRaidLeaderBannerGoal::allowed);
-                    if (!list.isEmpty()) return mob.getNavigation().moveToEntityAt(list.get(0).blockPosition(), 1.15F);
+                    if (!list.isEmpty()) return mob.getNavigation().moveToEntity(list.get(0), 1.15F);
                 }
             }
             return false;

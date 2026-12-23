@@ -133,6 +133,8 @@ public class Phantom extends FlyingMob implements Enemy {
     @Override
     protected float getSoundVolume() { return 1.0F; }
 
+    @Override public String soundSource() { return "hostile"; }
+
     @Override public String getAmbientSound() { return "entity.phantom.ambient"; }
 
     @Override protected String getHurtSound(Damage source) { return "entity.phantom.hurt"; }
@@ -393,4 +395,8 @@ public class Phantom extends FlyingMob implements Enemy {
             return t != null && canAttack(t, DEFAULT_TARGETING);
         }
     }
+
+    /** 공중을 나는 동안 날갯짓 진동(FLAP)을 내는 때(Entity.applyMovementEmission). */
+    @Override
+    protected boolean isFlapping() { return (id() * 3 + tickCount) % 25 == 0; }
 }

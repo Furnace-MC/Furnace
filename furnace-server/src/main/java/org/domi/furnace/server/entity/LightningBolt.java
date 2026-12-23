@@ -22,6 +22,8 @@ public class LightningBolt extends Entity {
     public long seed;
     private int flashes;
     private boolean visualOnly;
+    /** CraftBukkit isEffect(World#strikeLightningEffect): 모양과 소리뿐 — 불·피뢰침·구리·피해·진동이 없다. visualOnly 는 피뢰침과 구리는 그대로 한다. */
+    private boolean isEffect;
     private final Set<Object> hitEntities = new HashSet<>();
     private int blocksSetOnFire;
 
@@ -45,6 +47,10 @@ public class LightningBolt extends Entity {
     public int flashes() { return flashes; }
 
     public void setFlashes(int v) { flashes = v; }
+
+    public boolean isEffect() { return isEffect; }
+
+    public void setEffect(boolean v) { isEffect = v; }
 
     public boolean isVisualOnly() { return visualOnly; }
 
@@ -72,11 +78,12 @@ public class LightningBolt extends Entity {
     @Override
     public void tick() {
         super.tick();
-        if (life == 2) {
+        if (!isEffect && life == 2) {
             int diff = level.difficulty();
             if (diff == 2 || diff == 3) spawnFire(4);
             powerLightningRod();
             clearCopperOnLightningStrike(level, strikePosition(), this);
+            gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.LIGHTNING_STRIKE, this);
         }
         life--;
         if (life < 0) {
@@ -90,7 +97,7 @@ public class LightningBolt extends Entity {
                 spawnFire(0);
             }
         }
-        if (life >= 0 && !visualOnly) {
+        if (life >= 0 && !isEffect && !visualOnly) {
             AABB box = new AABB(x() - 3.0, y() - 3.0, z() - 3.0, x() + 3.0, y() + 6.0 + 3.0, z() + 3.0);
             List<Entity> list = level.getEntities(this, box, Entity::isAlive);
             for (Entity e : list) e.thunderHit(level, this);
@@ -100,11 +107,15 @@ public class LightningBolt extends Entity {
             List<Rider> victims = new ArrayList<>(list);
             for (Player p : players) {
                 if (p.vitals().isSpectator()) continue;
-                p.runOnOwner(() -> {   // Entity.thunderHit: 불 틱 +1(0 이면 8초 붙임)
+                p.runOnOwner(() -> {   // Entity.thunderHit: 불 틱 +1(0 이면 EntityCombustByEntityEvent(번개, 8초), 취소면 +1 되돌림)
                     p.setRemainingFireTicks(p.remainingFireTicks() + 1);
-                    if (p.remainingFireTicks() == 0) p.igniteForSeconds(8.0F);
+                    if (p.remainingFireTicks() == 0) {
+                        float d = Combust.event(p.gameEvents(), p, 8.0F, this, null, false);
+                        if (Float.isNaN(d)) p.setRemainingFireTicks(p.remainingFireTicks() - 1);
+                        else p.igniteForSeconds(d, false);
+                    }
                 });
-                p.vitals().hurt(DamageType.byKey("lightning_bolt"), 5.0F, null);
+                org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.damager(this), () -> p.vitals().hurt(DamageType.byKey("lightning_bolt"), 5.0F, null));   // Paper customEventDamager(번개)
                 victims.add(p);
                 hitEntities.add(p);
             }
@@ -131,17 +142,17 @@ public class LightningBolt extends Entity {
     }
 
     private void spawnFire(int extra) {
-        if (visualOnly || !level.gameRule("doFireTick")) return;
+        if (visualOnly || isEffect || !level.gameRule("doFireTick")) return;
         Pos pos = blockPosition();
         int fire = BaseFireBlock.getState(level, pos);
-        if (B.isAir(level.getBlockState(pos)) && B.canSurvive(fire, level, pos)) {
+        if (B.isAir(level.getBlockState(pos)) && B.canSurvive(fire, level, pos) && level.gameEvents().blockIgnite(level.dimension(), pos, this)) {
             level.setBlockAndUpdate(pos, fire);
             blocksSetOnFire++;
         }
         for (int i = 0; i < extra; i++) {
             Pos p = pos.offset(random.nextInt(3) - 1, random.nextInt(3) - 1, random.nextInt(3) - 1);
             int f = BaseFireBlock.getState(level, p);
-            if (B.isAir(level.getBlockState(p)) && B.canSurvive(f, level, p)) {
+            if (B.isAir(level.getBlockState(p)) && B.canSurvive(f, level, p) && level.gameEvents().blockIgnite(level.dimension(), p, this)) {
                 level.setBlockAndUpdate(p, f);
                 blocksSetOnFire++;
             }
@@ -202,4 +213,6 @@ public class LightningBolt extends Entity {
     @Override protected void addAdditionalSaveData(NbtCompound tag) {}
 
     @Override protected void readAdditionalSaveData(NbtCompound tag) {}
+
+    @Override public String soundSource() { return "weather"; }
 }

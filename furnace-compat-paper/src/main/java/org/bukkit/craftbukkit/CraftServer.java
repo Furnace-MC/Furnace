@@ -299,7 +299,12 @@ public final class CraftServer implements Server {
     public String getName() { return "Furnace"; }
 
     @Override
-    public String getVersion() { return "git-Furnace-" + f().version() + " (MC: " + f().minecraftVersion() + ")"; }
+    public String getVersion() {
+        // Paper 처럼 "-" 앞이 마크 버전이다. 공개 빌드 이름은 이미 마크 버전으로 시작한다.
+        String mc = f().minecraftVersion();
+        String build = f().version();
+        return (build.startsWith(mc + "-") ? build : mc + "-DEV") + " (MC: " + mc + ")";
+    }
 
     @Override
     public String getBukkitVersion() { return f().minecraftVersion() + "-R0.1-SNAPSHOT"; }
@@ -460,7 +465,7 @@ public final class CraftServer implements Server {
     @Override
     public Player getPlayerExact(String name) {
         if (name == null) return null;
-        return Compat.player(f().player(name));
+        return org.domi.furnace.compat.nms.NmsPlayerFiles.lookup(name, () -> Compat.player(f().player(name)));
     }
 
     @Override
@@ -486,7 +491,7 @@ public final class CraftServer implements Server {
     }
 
     @Override
-    public Player getPlayer(UUID id) { return id == null ? null : Compat.player(f().player(id)); }
+    public Player getPlayer(UUID id) { return id == null ? null : org.domi.furnace.compat.nms.NmsPlayerFiles.lookup(id, () -> Compat.player(f().player(id))); }
 
     /** 월드 순서대로 찾는다(찾는 규칙은 Compat.entityByUuid — 틱 스레드에서는 그 엔티티를 가진 region 에서만 보인다). */
     @Override
@@ -504,6 +509,11 @@ public final class CraftServer implements Server {
         if (id == null) throw new IllegalArgumentException("UUID id cannot be null");
         Player online = getPlayer(id);
         return online != null ? online : new CraftOfflinePlayer(id, null);
+    }
+
+    /** Paper CraftServer 전용: 그 프로필의 오프라인 플레이어(접속 중이어도 {@code CraftOfflinePlayer}). */
+    public org.bukkit.OfflinePlayer getOfflinePlayer(com.mojang.authlib.GameProfile profile) {
+        return new CraftOfflinePlayer(profile.getId(), profile.getName());
     }
 
     /** Paper: playerdata 의 .dat 파일 UUID 마다 getOfflinePlayer(접속자는 Player) + 접속자 전부(집합이라 겹치지 않는다). */
@@ -634,9 +644,12 @@ public final class CraftServer implements Server {
         // Paper: 폴더에 level.dat 이 있으면 저장된 생성기·구조물·시드를 쓴다(설명서의 type·generatorSettings·generateStructures·seed 는 새 월드만)
         var stored = f().storedWorldCreator(name);
         // 공급자·생성기의 WorldInfo: 서버가 생성기를 만들기 직전에 채우고(prepare — 시드는 level.dat 의 것), 월드가 생기면 그 CraftWorld 를 따른다
+        // 높이는 그 환경의 기본 월드와 같다(Paper: 같은 LevelStem 의 차원 타입 — 데이터 팩이 바꿨을 수 있다)
+        World base = getWorlds().stream().filter(w -> w.getEnvironment() == creator.environment()).findFirst().orElse(null);
+        boolean normal = env == org.domi.furnace.api.world.WorldEnvironment.NORMAL;
         var info = provider == null && generator == null ? null : org.domi.furnace.compat.paper.BukkitBiomeProviders.worldInfo(name,
                 creator.environment(), stored != null && stored.seed().isPresent() ? stored.seed().getAsLong() : creator.seed(),
-                env == org.domi.furnace.api.world.WorldEnvironment.NORMAL ? -64 : 0, env == org.domi.furnace.api.world.WorldEnvironment.NORMAL ? 320 : 256);
+                base != null ? base.getMinHeight() : normal ? -64 : 0, base != null ? base.getMaxHeight() : normal ? 320 : 256);
         if (provider == null && generator != null) provider = generator.getDefaultBiomeProvider(info);   // CraftServer: 생성기의 기본 공급자
         var biomes = provider == null ? null : org.domi.furnace.compat.paper.BukkitBiomeProviders.adapt(provider, info);
         var hooks = generator == null ? null : org.domi.furnace.compat.paper.BukkitChunkGenerators.adapt(generator, info);   // CustomChunkGenerator
@@ -654,7 +667,7 @@ public final class CraftServer implements Server {
                 LOG.warning(CompatLang.t("compat.create-world-generator-dropped", name, stored.generationHooksObjectName()));
             }
             warnHardcore(creator, name);
-            return bound(Compat.world(f().createWorldNow(b.build())), info);
+            return bound(Compat.world(keepSpawn(creator, f().createWorldNow(b.build()))), info);
         }
         var b = org.domi.furnace.api.world.WorldCreator.named(name).key(creator.key().toString()).environment(env)
                 .seed(creator.seed()).generateStructures(creator.generateStructures()).biomeProvider(biomes).generationHooksObject(hooks);
@@ -667,7 +680,7 @@ public final class CraftServer implements Server {
             }
         }
         warnHardcore(creator, name);
-        return bound(Compat.world(f().createWorldNow(b.build())), info);
+        return bound(Compat.world(keepSpawn(creator, f().createWorldNow(b.build()))), info);
     }
 
     /**
@@ -686,6 +699,17 @@ public final class CraftServer implements Server {
     }
 
     /** 공급자의 WorldInfo 를 생긴 월드에 묶는다(CraftBukkit 은 CustomWorldChunkManager 에 그 CraftWorld 를 넘긴다). */
+    /** Paper: keepSpawnLoaded 가 FALSE 면 새로 만들든 다시 열든 그 월드의 spawnChunkRadius 를 이벤트 없이 0 으로. */
+    private static org.domi.furnace.api.world.World keepSpawn(org.bukkit.WorldCreator creator, org.domi.furnace.api.world.World w) {
+        if (creator.keepSpawnLoaded() == net.kyori.adventure.util.TriState.FALSE) {
+            w.setGameRule(org.domi.furnace.api.world.GameRule.integer("spawnChunkRadius"), 0);
+        }
+        // Paper CraftServer.createWorld → prepareLevels: 만든(다시 연) 월드도 spawnChunkRadius 만큼 스폰 둘레를 올려 둔다
+        // (없으면 만든 직후 그 월드의 블록을 읽는 플러그인이 실패한다 — Multiverse-Portals 의 안전 위치 검사)
+        w.enableSpawnChunks();
+        return w;
+    }
+
     private static World bound(World w, org.bukkit.craftbukkit.generator.CraftWorldInfo info) {
         if (info != null && w != null) org.domi.furnace.compat.paper.BukkitBiomeProviders.bind(info, w);
         return w;
@@ -839,7 +863,9 @@ public final class CraftServer implements Server {
     }
 
     @Override
-    public boolean isPrimaryThread() { return org.domi.furnace.compat.thread.PrimaryThread.isPrimary(); }
+    public boolean isPrimaryThread() {
+        return org.domi.furnace.compat.thread.PrimaryThread.isPrimary() || org.domi.furnace.compat.thread.PrimaryThread.inRegionEvent();
+    }
 
     private final org.bukkit.Server.Spigot spigot = new org.bukkit.Server.Spigot();
 
@@ -848,7 +874,20 @@ public final class CraftServer implements Server {
 
     @Override
     /** Paper 처럼 좁은 반환형(SimpleCommandMap — Paper 는 그 하위 CraftCommandMap). 넓게 두면 합친 껍데기 getCommandMap()SimpleCommandMap 이 리플렉션 getMethod 에 먼저 잡혀 던진다(T-264 덫 계측 11-23, 9개 플러그인). */
-    public org.bukkit.command.SimpleCommandMap getCommandMap() { return Compat.commandMap(); }
+    public org.bukkit.command.SimpleCommandMap getCommandMap() {
+        org.bukkit.command.SimpleCommandMap m = Compat.commandMap();
+        commandMap = m;
+        return m;
+    }
+
+    /**
+     * Paper 의 private 필드 commandMap(CraftCommandMap). 명령 관리 플러그인(PlugMan 류 등)이 리플렉션으로 읽는다.
+     * 지금 서버의 지도를 가리키게 서버 상태가 바뀔 때마다 다시 채운다({@link Compat}).
+     */
+    private volatile org.bukkit.command.SimpleCommandMap commandMap;
+
+    /** Paper: 명령 트리를 다시 만들어 접속한 플레이어 모두에게 보낸다(명령을 손으로 넣고 뺀 플러그인이 부른다). */
+    public void syncCommands() { f().commands().updateCommands(); }
 
     @Override
     public org.bukkit.command.PluginCommand getPluginCommand(String name) {
@@ -909,7 +948,10 @@ public final class CraftServer implements Server {
     public boolean hasWhitelist() { return f().access().isWhitelistEnabled(); }
 
     @Override
-    public void setWhitelist(boolean value) { f().access().setWhitelistEnabled(value); }
+    /** Paper {@code PlayerList#setUsingWhiteList}: 이벤트(WhitelistToggleEvent)는 서버의 화이트리스트가 바꾸기 직전에 낸다. */
+    public void setWhitelist(boolean value) {
+        f().access().setWhitelistEnabled(value);
+    }
 
     @Override
     public boolean isWhitelistEnforced() { return settings().enforceWhitelist(); }
@@ -987,6 +1029,11 @@ public final class CraftServer implements Server {
 
     @Override
     public org.bukkit.packs.DataPackManager getDataPackManager() { return dataPackManager; }
+
+    private final org.bukkit.structure.StructureManager structureManager = org.domi.furnace.compat.paper.CompatStructures.newManager();
+
+    @Override
+    public org.bukkit.structure.StructureManager getStructureManager() { return this.structureManager; }
 
     @Override
     public String getResourcePackHash() { var p = settings().resourcePack(); return p == null ? "" : p.hash().toUpperCase(Locale.ROOT); }
@@ -1142,6 +1189,12 @@ public final class CraftServer implements Server {
     @Deprecated
     public boolean shouldSendChatPreviews() { return false; }
 
+    /** Paper: bukkit.yml settings.query-plugins(기본 true) — Furnace 는 bukkit.yml 이 없어 기본값. 쿼리 응답에 플러그인 목록을 싣는가. */
+    public boolean getQueryPlugins() { return true; }
+
+    /** Paper: 접속자 목록(DedicatedPlayerList). 늘 같은 shim 이다. */
+    public net.minecraft.server.dedicated.DedicatedPlayerList getHandle() { return DedicatedServer.INSTANCE.getPlayerList(); }
+
     // Furnace 는 bukkit.yml 이 없어 settings.* 는 Paper 기본값이다.
     @Override
     public String getUpdateFolder() { return "update"; }
@@ -1168,6 +1221,19 @@ public final class CraftServer implements Server {
 
     @Override
     public void reloadData() { org.domi.furnace.compat.nms.NmsChunks.bridge().reloadData(); }
+
+    /**
+     * Paper CraftServer.reload: 설정 → 데이터 팩 → 플러그인 전체 → ServerLoadEvent(RELOAD). Furnace 는 전역 스레드의 다음 차례에 돌고 기다리지 않는다
+     * (부른 플러그인도 다시 읽히므로 그 코드가 스택에 있는 동안 바꾸지 않는다 — 다른 점은 user-todo 2026-12-18-plugin-reload).
+     */
+    @Override
+    public void reload() {
+        reloadCount++;
+        f().reload().thenRun(() -> org.spigotmc.SpigotConfig.sendNamespaced = f().sendNamespacedCommands()).exceptionally(t -> {
+            LOG.log(java.util.logging.Level.SEVERE, CompatLang.t("compat.reload-failed"), t);
+            return null;
+        });
+    }
 
     @Override
     public void updateResources() { org.domi.furnace.compat.nms.NmsChunks.bridge().updateResources(); }
@@ -1262,6 +1328,11 @@ public final class CraftServer implements Server {
     @Override
     public io.papermc.paper.potion.PaperPotionBrewer getPotionBrewer() { return potionBrewer; }
 
+    private com.destroystokyo.paper.entity.ai.MobGoals mobGoals = new com.destroystokyo.paper.entity.ai.PaperMobGoals();
+
+    @Override
+    public com.destroystokyo.paper.entity.ai.MobGoals getMobGoals() { return mobGoals; }
+
     @Override
     public org.bukkit.craftbukkit.entity.CraftEntityFactory getEntityFactory() { return org.bukkit.craftbukkit.entity.CraftEntityFactory.instance(); }
 
@@ -1293,6 +1364,9 @@ public final class CraftServer implements Server {
             default -> getAmbientSpawnLimit();
         };
     }
+
+    /** Paper: {@link #getSpawnLimit} 에서 검사를 뺀 것 — 한도가 없는 종류(MISC)는 -1. */
+    public int getSpawnLimitUnsafe(org.bukkit.entity.SpawnCategory spawnCategory) { return validForLimits(spawnCategory) ? getSpawnLimit(spawnCategory) : -1; }
 
     @Override
     public int getTicksPerSpawns(org.bukkit.entity.SpawnCategory spawnCategory) {

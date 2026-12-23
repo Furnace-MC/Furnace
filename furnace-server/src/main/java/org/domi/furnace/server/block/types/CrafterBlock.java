@@ -101,7 +101,7 @@ public class CrafterBlock extends BaseEntityBlock {
     }
 
     /** dispenseFrom: 레시피를 찾지 못하거나 결과가 비면 1050. */
-    protected void dispenseFrom(int state, BlockLevel level, Pos pos) {
+    public void dispenseFrom(int state, BlockLevel level, Pos pos) {
         if (!(level.getBlockEntity(pos) instanceof CrafterBlockEntity be)) return;
         var input = be.asCraftInput();
         var rm = level.recipes() instanceof org.domi.furnace.server.recipe.RecipeManager m ? m : null;
@@ -114,6 +114,10 @@ public class CrafterBlock extends BaseEntityBlock {
         if (result.isEmpty()) {
             level.levelEvent(null, 1050, pos, 0);
             return;
+        }
+        if (level.gameEvents().has(org.domi.furnace.api.event.block.CrafterCraftEvent.class)) {   // Paper CrafterCraftEvent
+            result = level.gameEvents().crafterCraft(level.dimension(), pos, entry.id(), be.items.clone(), result);
+            if (result == null) return;
         }
         be.setCraftingTicksRemaining(6);
         level.setBlock(pos, CRAFTING.with(state, true), 2);
@@ -166,12 +170,27 @@ public class CrafterBlock extends BaseEntityBlock {
 
     /** DefaultDispenseItemBehavior.spawnItem: 높이 보정, ItemEntity 생성(속도 난수 2번), 속도 nextDouble·triangle 3번. */
     public static void spawnItem(BlockLevel level, ItemStack stack, int speed, int dir, double x, double y, double z) {
+        spawnItem(level, stack, speed, dir, x, y, z, null);
+    }
+
+    /**
+     * gate 가 있으면 개체를 만들고 속도를 정한 뒤 놓기 전에 부른다(CraftBukkit BlockDispenseEvent): 돌려준 값으로 아이템·속도를 바꾸고, null 이면 놓지 않고 false.
+     * 난수는 gate 와 상관없이 같은 수를 쓴다.
+     */
+    public static boolean spawnItem(BlockLevel level, ItemStack stack, int speed, int dir, double x, double y, double z,
+                                    java.util.function.UnaryOperator<org.domi.furnace.server.plugin.GameEvents.Dispensed> gate) {
         double yy = y - (Dir.axis(dir) == Dir.AXIS_Y ? 0.125 : 0.15625);
         RandomSource r = level.random();
         if (level instanceof org.domi.furnace.server.block.ChunkLevel cl) {
             var ie = new org.domi.furnace.server.entity.ItemEntity(cl, cl.nextEntityId(), x, yy, z, stack);
             double d = r.nextDouble() * 0.1 + 0.2;
             ie.setDeltaMovement(r.triangle(Dir.DX[dir] * d, 0.0172275 * speed), r.triangle(0.2, 0.0172275 * speed), r.triangle(Dir.DZ[dir] * d, 0.0172275 * speed));
+            if (gate != null) {
+                var out = gate.apply(new org.domi.furnace.server.plugin.GameEvents.Dispensed(stack, ie.vx(), ie.vy(), ie.vz()));
+                if (out == null) return false;
+                ie.setItem(out.item());
+                ie.setDeltaMovement(out.vx(), out.vy(), out.vz());
+            }
             cl.addFreshEntity(ie);
         } else {   // 엔티티를 담지 못하는 레벨: 같은 수의 난수만
             r.nextDouble();
@@ -181,5 +200,6 @@ public class CrafterBlock extends BaseEntityBlock {
             r.triangle(0.2, 0.0172275 * speed);
             r.triangle(Dir.DZ[dir] * d, 0.0172275 * speed);
         }
+        return true;
     }
 }

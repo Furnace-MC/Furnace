@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.Collection;
 import java.util.function.Supplier;
 import org.bukkit.Bukkit;
@@ -102,15 +103,22 @@ class BlockEntityWorldAdapterTest {
     }
 
     @Test
-    void setBlockDataWithStateAndTheRejectedPhysicsFlag() {
+    void setBlockDataWithStateAndWithoutPhysics() {
         owner(() -> {
             Block b = block(2, 0, 0);
             b.setBlockData(Bukkit.createBlockData("oak_stairs[facing=south,half=top]"));
             assertEquals("minecraft:oak_stairs[facing=south,half=top,shape=straight,waterlogged=false]", b.getBlockData().getAsString());
-            assertThrows(UnsupportedFeature.class, () -> b.setType(Material.STONE, false));
-            assertEquals(Material.OAK_STAIRS, b.getType(), "거절된 호출은 아무것도 바꾸지 않는다");
+            b.setType(Material.STONE, false);
+            assertEquals(Material.STONE, b.getType());
+            block(2, 6, 0).setType(Material.SAND, false);   // 놓기 반응이 없으면 받침 없는 모래도 떨어지지 않는다
             assertThrows(IllegalArgumentException.class, () -> b.setType(Material.DIAMOND_SWORD));
             b.setType(Material.AIR);
+            return null;
+        });
+        server.tick(10);
+        owner(() -> {
+            assertEquals(Material.SAND, block(2, 6, 0).getType());
+            block(2, 6, 0).setType(Material.AIR);
             return null;
         });
     }
@@ -130,10 +138,14 @@ class BlockEntityWorldAdapterTest {
     }
 
     @Test
-    void readsNeedTheOwnerThreadAndWritesAreDeferredElsewhere() {
+    void offThreadReadsSucceedAndWritesAreDeferredElsewhere() {
         Block b = block(4, 0, 0);
-        assertThrows(ThreadOwnershipException.class, b::getType);
-        assertThrows(ThreadOwnershipException.class, b::getBlockData);
+        server.tick(2);
+        // Paper 는 틱 밖 스레드의 블록 읽기를 막지 않는다(AsyncBlockReadTest) — 이 시험 스레드도 읽힌다
+        CompletableFuture<Material> read = CompletableFuture.supplyAsync(b::getType);
+        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (!read.isDone() && System.nanoTime() < until) server.tick();
+        assertEquals(owner(b::getType), read.getNow(null));
         // 소유 스레드가 아닌 쓰기는 예약된다
         b.setType(Material.GOLD_BLOCK);
         server.tick(2);

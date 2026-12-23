@@ -55,10 +55,45 @@ public enum InventoryType {
     @Deprecated
     public String getDefaultTitle() { return title; }
 
+    /** Paper: 기본 제목(Component.text(제목)). */
+    public net.kyori.adventure.text.Component defaultTitle() { return net.kyori.adventure.text.Component.text(title); }
+
     /** Bukkit.createInventory 로 만들 수 있는 종류인가(Paper 의 표 — Furnace 가 실제로 만들 수 있는 것은 그 일부다). */
     public boolean isCreatable() { return creatable; }
 
     /** 창 안 칸의 쓰임. */
+    /** Paper: 이 형을 여는 창 종류(없으면 null). enum.name() 문자열 switch 라 합성 클래스가 없다. */
+    public org.bukkit.inventory.MenuType getMenuType() {
+        return switch (name()) {
+            case "CHEST" -> org.bukkit.inventory.MenuType.GENERIC_9X3;
+            case "DISPENSER" -> org.bukkit.inventory.MenuType.GENERIC_3X3;
+            case "DROPPER" -> org.bukkit.inventory.MenuType.GENERIC_3X3;
+            case "FURNACE" -> org.bukkit.inventory.MenuType.FURNACE;
+            case "WORKBENCH" -> org.bukkit.inventory.MenuType.CRAFTING;
+            case "ENCHANTING" -> org.bukkit.inventory.MenuType.ENCHANTMENT;
+            case "BREWING" -> org.bukkit.inventory.MenuType.BREWING_STAND;
+            case "PLAYER" -> org.bukkit.inventory.MenuType.GENERIC_9X4;
+            case "MERCHANT" -> org.bukkit.inventory.MenuType.MERCHANT;
+            case "ENDER_CHEST" -> org.bukkit.inventory.MenuType.GENERIC_9X3;
+            case "ANVIL" -> org.bukkit.inventory.MenuType.ANVIL;
+            case "SMITHING" -> org.bukkit.inventory.MenuType.SMITHING;
+            case "BEACON" -> org.bukkit.inventory.MenuType.BEACON;
+            case "HOPPER" -> org.bukkit.inventory.MenuType.HOPPER;
+            case "SHULKER_BOX" -> org.bukkit.inventory.MenuType.SHULKER_BOX;
+            case "BARREL" -> org.bukkit.inventory.MenuType.GENERIC_9X3;
+            case "BLAST_FURNACE" -> org.bukkit.inventory.MenuType.BLAST_FURNACE;
+            case "LECTERN" -> org.bukkit.inventory.MenuType.LECTERN;
+            case "SMOKER" -> org.bukkit.inventory.MenuType.SMOKER;
+            case "LOOM" -> org.bukkit.inventory.MenuType.LOOM;
+            case "CARTOGRAPHY" -> org.bukkit.inventory.MenuType.CARTOGRAPHY_TABLE;
+            case "GRINDSTONE" -> org.bukkit.inventory.MenuType.GRINDSTONE;
+            case "STONECUTTER" -> org.bukkit.inventory.MenuType.STONECUTTER;
+            case "CRAFTER" -> org.bukkit.inventory.MenuType.CRAFTER_3X3;
+            case "SMITHING_NEW" -> org.bukkit.inventory.MenuType.SMITHING;
+            default -> null;
+        };
+    }
+
     public enum SlotType {
         RESULT, CRAFTING, ARMOR, CONTAINER, QUICKBAR, OUTSIDE, FUEL
     }

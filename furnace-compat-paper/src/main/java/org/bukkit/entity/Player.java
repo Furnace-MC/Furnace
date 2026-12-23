@@ -143,6 +143,17 @@ public interface Player extends HumanEntity, org.bukkit.conversations.Conversabl
 
     // ---- 패킷만 보내는 연출(Paper Player)
 
+    /** 엔티티 연출(EntityEffect)을 이 플레이어에게만 보낸다. 그 엔티티에 맞지 않는 연출이면 아무 일도 없다. */
+    void sendEntityEffect(@org.jetbrains.annotations.NotNull org.bukkit.EntityEffect effect, @org.jetbrains.annotations.NotNull Entity target);
+
+    /** @deprecated {@link #fireworkBoost} 를 쓴다. 겉날개로 날고 있지 않으면 IllegalStateException. */
+    @Deprecated
+    @org.jetbrains.annotations.Nullable
+    default Firework boostElytra(@org.jetbrains.annotations.NotNull org.bukkit.inventory.ItemStack firework) {
+        com.google.common.base.Preconditions.checkState(this.isGliding(), "Player must be gliding");
+        return this.fireworkBoost(firework);
+    }
+
     /** 자기 몸이 맞는 모습(yaw 방향으로 기울어짐)을 이 플레이어에게만 보낸다. */
     void sendHurtAnimation(float yaw);
 
@@ -210,6 +221,9 @@ public interface Player extends HumanEntity, org.bukkit.conversations.Conversabl
     java.util.Set<org.bukkit.Chunk> getSentChunks();
 
     boolean isChunkSent(long chunkKey);
+
+    /** Paper 1.21.1: 그 청크의 키로 {@link #isChunkSent(long)}. */
+    default boolean isChunkSent(org.bukkit.Chunk chunk) { return isChunkSent(chunk.getChunkKey()); }
 
     int getExpCooldown();
 
@@ -395,6 +409,9 @@ public interface Player extends HumanEntity, org.bukkit.conversations.Conversabl
 
     /** 클라이언트 브랜드(minecraft:brand — 아직 안 보냈으면 null). */
     String getClientBrandName();
+
+    /** 접속한 클라이언트의 프로토콜 번호(Furnace 는 1.21.1 인 767 만 받는다). */
+    default int getProtocolVersion() { return 767; }
 
     boolean hasSeenWinScreen();
 

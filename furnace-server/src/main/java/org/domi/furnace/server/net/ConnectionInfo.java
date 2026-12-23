@@ -109,6 +109,9 @@ final class ConnectionInfo implements PlayerConnection {
     public CompletableFuture<byte[]> requestCookie(String key) { return handler.apiRequestCookie(key); }
 
     @Override
+    public CompletableFuture<java.util.Optional<byte[]>> loginQuery(String channel, byte[] data) { return handler.apiLoginQuery(channel, data); }
+
+    @Override
     public void storeCookie(String key, byte[] value) { handler.apiStoreCookie(key, value); }
 
     @Override
@@ -116,4 +119,11 @@ final class ConnectionInfo implements PlayerConnection {
 
     @Override
     public String toString() { return "PlayerConnection#" + id + (name != null ? "(" + name + ")" : ""); }
+
+    /** 이 연결의 keep-alive 상태(NMS 접속 처리기 다리가 읽고 쓴다). */
+    KeepAliveState keepAlive() { return handler.keepAlive; }
+
+    boolean awaitingTeleport() { return handler.awaitingTeleport(); }
+
+    public boolean allowUse(long now) { return handler.allowUse(now); }
 }

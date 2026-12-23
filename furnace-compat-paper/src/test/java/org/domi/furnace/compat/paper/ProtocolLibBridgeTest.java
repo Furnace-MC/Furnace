@@ -103,6 +103,56 @@ class ProtocolLibBridgeTest {
         return a;
     }
 
+    /** 라이브러리와 다른 플러그인의 netty 처리기가 한 접속에 함께 있으면(TAB + ProtocolLib) 둘 다 한 번씩 보고, 처리기는 라이브러리가 바꾼 것을 본다. */
+    @Test
+    void libraryAndPlainPipelineHandlerBothSeeEachPacketOnce() throws Exception {
+        try (FurnaceTestServer server = start()) {
+            TestPlayer tp = server.join("Both");
+            server.tick(2);
+            tp.sync();
+            Set<Class<?>> listened = new CopyOnWriteArraySet<>(List.of(net.minecraft.network.protocol.game.ClientboundSetTimePacket.class));
+            ProtocolLibBridge bridge = ProtocolLibBridge.start(owner(), () -> (Collection<Class<?>>) (Collection<?>) listened);
+            try {
+                bridge.resync();
+                Connection c = connectionOf("Both");
+                List<Seen> library = install(c, packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSetTimePacket t && t.getGameTime() == 1L
+                        ? new net.minecraft.network.protocol.game.ClientboundSetTimePacket(2L, 2L, true) : packet);
+                List<Seen> handler = new CopyOnWriteArrayList<>();
+                c.channel.pipeline().addBefore("packet_handler", "plain", new io.netty.channel.ChannelDuplexHandler() {
+                    @Override
+                    public void write(io.netty.channel.ChannelHandlerContext ctx, Object msg, io.netty.channel.ChannelPromise promise) throws Exception {
+                        handler.add(new Seen(msg, Bukkit.isPrimaryThread()));
+                        super.write(ctx, msg, promise);
+                    }
+                });
+                assertTrue(c.compatHandlersSeeOutbound());
+                tp.clearReceived();
+                Furnace.server().packets().send(tp.player(), new ClientboundSetTimePacket(1L, 2L));                                     // 서버가 보낸 것
+                c.send(new net.minecraft.network.protocol.game.ClientboundSetTimePacket(42L, 43L, true));   // 플러그인이 보낸 것
+                tp.awaitPacket(PacketTypes.Clientbound.SET_TIME, t -> t.gameTime() == 42L);
+                assertEquals(List.of(1L, 42L), times(library).stream().sorted().toList(), "한 번씩 본다(플러그인이 보낸 것은 부른 스레드에서 먼저 볼 수 있다)");
+                assertEquals(List.of(2L, 42L), times(handler));
+                assertTrue(handler.stream().noneMatch(Seen::primary), "처리기는 네트워크 스레드로 돈다");
+                assertEquals(List.of(2L, 42L), tp.received(PacketTypes.Clientbound.SET_TIME).stream().map(ClientboundSetTimePacket::gameTime)
+                        .filter(t -> t == 1L || t == 2L || t == 42L).toList());
+
+                // 처리기를 빼면 라이브러리는 다시 자기 다리로 본다
+                c.channel.pipeline().remove("plain");
+                library.clear();
+                Furnace.server().packets().send(tp.player(), new ClientboundSetTimePacket(1L, 2L));
+                tp.awaitPacket(PacketTypes.Clientbound.SET_TIME, t -> t.gameTime() == 2L);
+                assertEquals(List.of(1L), times(library));
+            } finally {
+                bridge.stop();
+            }
+        }
+    }
+
+    private static List<Long> times(List<Seen> seen) {
+        return seen.stream().filter(s -> s.packet() instanceof net.minecraft.network.protocol.game.ClientboundSetTimePacket)
+                .map(s -> ((net.minecraft.network.protocol.game.ClientboundSetTimePacket) s.packet()).getGameTime()).filter(t -> t == 1L || t == 2L || t == 42L).toList();
+    }
+
     @Test
     void serverSentPacketsPassTheLibraryWhichCanChangeCancelOrReplaceThem() throws Exception {
         try (FurnaceTestServer server = start()) {
@@ -453,13 +503,13 @@ class ProtocolLibBridgeTest {
             var loc = Bukkit.getPlayer("Lib").getLocation();
             int cx = loc.getBlockX() >> 4, cz = loc.getBlockZ() >> 4;
             // 접속 직후라 주변 청크가 아직 흘러 들어온다: 다시 보낸 그 청크만 본다
-            java.util.function.Predicate<GenericPacket> here = p -> Integer.valueOf(cx).equals(p.get("x")) && Integer.valueOf(cz).equals(p.get("z"));
+            java.util.function.Predicate<org.domi.furnace.api.packet.clientbound.ClientboundLevelChunkWithLightPacket> here = p -> p.x() == cx && p.z() == cz;
 
             // 바탕: 라이브러리 없이 다시 보낸 청크
             tp.clearReceived();
             assertTrue(world.refreshChunk(cx, cz));
             server.tick(2);
-            GenericPacket plain = tp.awaitPacket(PacketTypes.Clientbound.LEVEL_CHUNK_WITH_LIGHT, here);
+            var plain = tp.awaitPacket(PacketTypes.Clientbound.LEVEL_CHUNK_WITH_LIGHT, here);
 
             var shimClass = net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket.class;
             ProtocolLibBridge bridge = ProtocolLibBridge.start(owner(), () -> List.of(shimClass));
@@ -488,7 +538,7 @@ class ProtocolLibBridgeTest {
                 tp.clearReceived();
                 assertTrue(world.refreshChunk(cx, cz));
                 server.tick(2);
-                GenericPacket same = tp.awaitPacket(PacketTypes.Clientbound.LEVEL_CHUNK_WITH_LIGHT, here);
+                var same = tp.awaitPacket(PacketTypes.Clientbound.LEVEL_CHUNK_WITH_LIGHT, here);
                 assertEquals(plain, same, "손대지 않으면 원래 값 그대로");
                 assertTrue(seen.stream().anyMatch(s -> shimClass.isInstance(s.packet())), "라이브러리가 청크 패킷을 본다");
 
@@ -510,11 +560,11 @@ class ProtocolLibBridgeTest {
                 tp.clearReceived();
                 assertTrue(world.refreshChunk(cx, cz));
                 server.tick(2);
-                GenericPacket changed = tp.awaitPacket(PacketTypes.Clientbound.LEVEL_CHUNK_WITH_LIGHT, here);
-                var chunkData = (PacketStruct) changed.get("chunk_data");
+                var changed = tp.awaitPacket(PacketTypes.Clientbound.LEVEL_CHUNK_WITH_LIGHT, here);
+                var chunkData = changed.chunkData();
                 org.junit.jupiter.api.Assertions.assertArrayEquals(rewrite[0], (byte[]) chunkData.get("buffer"), "라이브러리가 바꾼 구역 데이터가 나간다");
-                assertEquals(((PacketStruct) plain.get("chunk_data")).get("heightmaps"), chunkData.get("heightmaps"), "다른 값은 그대로");
-                assertEquals(plain.get("light_data"), changed.get("light_data"));
+                assertEquals(plain.chunkData().get("heightmaps"), chunkData.get("heightmaps"), "다른 값은 그대로");
+                assertEquals(plain.lightData(), changed.lightData());
 
                 // 변환 비용: 되돌리기(Furnace → shim) + 비교용 변환(shim → Furnace) 한 번씩
                 int n = 50;
@@ -524,7 +574,7 @@ class ProtocolLibBridgeTest {
                     org.domi.furnace.compat.nms.PacketDelivery.convert(s);
                 }
                 System.out.printf("[T-182] 청크 패킷 하나 변환(되돌리기+비교 변환) 평균 %.1f µs, buffer %d 바이트%n",
-                        (System.nanoTime() - t0) / 1000.0 / n, ((byte[]) ((PacketStruct) plain.get("chunk_data")).get("buffer")).length);
+                        (System.nanoTime() - t0) / 1000.0 / n, ((byte[]) plain.chunkData().get("buffer")).length);
             } finally {
                 bridge.stop();
             }

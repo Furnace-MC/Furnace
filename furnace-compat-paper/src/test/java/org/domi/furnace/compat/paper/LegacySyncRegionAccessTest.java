@@ -88,6 +88,25 @@ class LegacySyncRegionAccessTest {
     }
 
     @Test
+    void syncTaskLoadsAnUnloadedChunkInPlaceLikePaper() {
+        // Paper: 주 스레드에서 안 올라온 청크의 블록을 읽으면 그 자리에서 올려(동기 getChunk) 값을 돌려준다(Multiverse 의 스폰 안전 검사 등)
+        int x = origin.x() + 16 * 64, z = origin.z() + 16 * 64;
+        List<Object> seen = new CopyOnWriteArrayList<>();
+        p.legacy.runTask(p, () -> {
+            try {
+                seen.add(world.isChunkLoaded(x >> 4, z >> 4));
+                seen.add(world.getBlockAt(x, -64, z).getType());
+                seen.add(world.isChunkLoaded(x >> 4, z >> 4));
+                seen.add(world.getBlockAt(x, world.getMaxHeight(), z).getType());   // 높이 밖은 청크를 보지 않고 void_air(Paper Level#getBlockState)
+            } catch (Throwable t) {
+                seen.add(t);
+            }
+        });
+        server.tick();
+        assertEquals(List.of(false, Material.BEDROCK, true, Material.VOID_AIR), seen);
+    }
+
+    @Test
     void tasksOfOneBeatShareOneBorrow_andTheRegionTicksAgainAfterwards() {
         Block a = block(2, 0, 0), c = block(3, 0, 0);
         long before = RegionBorrow.stats()[0];
@@ -133,16 +152,17 @@ class LegacySyncRegionAccessTest {
     @Test
     void outsideLegacyCodeTheOwnershipRuleStays() {
         Block b = block(5, 0, 0);
-        assertThrows(ThreadOwnershipException.class, b::getType, "시험 스레드");
+        // 블록 종류 읽기는 Paper 처럼 어느 스레드에서나 되므로(AsyncBlockReadTest), 규칙이 남는 읽기(밝기)로 본다
+        assertThrows(ThreadOwnershipException.class, b::getLightLevel, "시험 스레드");
         // Furnace 전역 작업(옛 코드 표시가 없는 곳)은 빌리지 않는다 — Furnace 플러그인 규칙 그대로
-        RuntimeException e = assertThrows(RuntimeException.class, () -> server.onGlobal(b::getType));
+        RuntimeException e = assertThrows(RuntimeException.class, () -> server.onGlobal(b::getLightLevel));
         assertInstanceOf(ThreadOwnershipException.class, e instanceof ThreadOwnershipException ? e : e.getCause());
         // 비동기 작업도 마찬가지(Bukkit 에서도 비동기에서 월드를 만지면 안 된다)
         AtomicReference<Throwable> async = new AtomicReference<>();
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
         p.legacy.runTaskAsynchronously(p, () -> {
             try {
-                b.getType();
+                b.getLightLevel();
             } catch (Throwable t) {
                 async.set(t);
             } finally {

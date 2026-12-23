@@ -39,15 +39,15 @@ public class BeehiveBlock extends BaseEntityBlock {
 
     /** playerDestroy: #prevents_bee_spawns_when_mining(실크 터치) 인챈트가 없으면 안의 벌을 비상으로 내보내고 근처 벌이 부순 사람을 노린다. */
     @Override
-    public void playerDestroy(BlockLevel level, BlockActor player, Pos pos, int state, Object blockEntity, ItemStack tool) {
-        super.playerDestroy(level, player, pos, state, blockEntity, tool);
+    public void playerDestroy(BlockLevel level, BlockActor player, Pos pos, int state, Object blockEntity, ItemStack tool, boolean includeDrops, boolean includeExp) {
+        super.playerDestroy(level, player, pos, state, blockEntity, tool, includeDrops, includeExp);
         if (blockEntity instanceof BeehiveBlockEntity hive) {
             if (!org.domi.furnace.server.item.ItemTools.hasEnchantmentTag(tool, "minecraft:prevents_bee_spawns_when_mining")) {
                 hive.emptyAllLivingFromHive(level, player != null && player.handle() instanceof Player p ? p : null, state, BeeReleaseStatus.EMERGENCY);
                 level.updateNeighbourForOutputSignal(pos, block());
                 angerNearbyBees(level, pos);
             }
-            if (player != null && player.handle() instanceof Player sp) {   // 바닐라: 내보낸 뒤의 남은 벌 수로 bee_nest_destroyed
+            if (includeDrops && player != null && player.handle() instanceof Player sp) {   // 바닐라: 내보낸 뒤의 남은 벌 수로 bee_nest_destroyed(Paper: 드롭을 껐으면 안 준다)
                 var block = org.domi.furnace.server.ServerCore.lootBlockState(state);
                 var toolSnap = org.domi.furnace.server.ServerCore.lootStackOf(tool);
                 int bees = hive.getOccupantCount();
@@ -78,8 +78,13 @@ public class BeehiveBlock extends BaseEntityBlock {
         boolean used = false;
         if (HONEY_LEVEL.intValue(state) >= MAX_HONEY_LEVELS) {
             if (B.holds(stack, "shears")) {
+                var drops = java.util.List.of(B.stack("honeycomb", 3));
+                if (player.handle() instanceof Player p) {
+                    drops = level.gameEvents().shearBlock(level.dimension(), pos, p, stack, hand, drops);
+                    if (drops == null) return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
+                }
                 level.playSound(player, player.x(), player.y(), player.z(), "minecraft:block.beehive.shear", "blocks", 1.0F, 1.0F);
-                dropHoneycomb(level, pos);
+                for (ItemStack drop : drops) level.popResource(pos, drop);
                 org.domi.furnace.server.block.BlockBreaking.hurtAndBreak(level, player, hand, stack, 1);
                 used = true;
                 level.gameEvent("minecraft:shear", pos, player, -1);

@@ -199,9 +199,9 @@ public class Shulker extends AbstractGolem implements Enemy, HardCollider {
     @Override public void setDeltaMovement(double vx, double vy, double vz) { }
 
     @Override
-    public void move(int mover, double dx, double dy, double dz) {
+    protected void moveBody(int mover, double dx, double dy, double dz) {
         if (mover == MOVER_SHULKER_BOX) teleportSomewhere();   // 바닐라 MoverType.SHULKER_BOX 일 때만(피스톤은 그냥 밀린다)
-        else super.move(mover, dx, dy, dz);
+        else super.moveBody(mover, dx, dy, dz);
     }
 
     @Override
@@ -257,6 +257,10 @@ public class Shulker extends AbstractGolem implements Enemy, HardCollider {
                         && level.noCollision(this, new AABB(p.x(), p.y(), p.z(), p.x() + 1.0, p.y() + 1.0, p.z() + 1.0).deflate(1.0E-6))) {
                     int d = findAttachableSurface(p);
                     if (d >= 0) {
+                        var to = level.gameEvents().entityTeleport(this,
+                                new org.domi.furnace.server.plugin.GameEvents.TeleportTarget(dimensionKey(), p.x(), p.y(), p.z(), yRot(), xRot()));
+                        if (to == null) return false;
+                        p = new Pos(floor(to.x()), floor(to.y()), floor(to.z()));   // Paper: 이벤트가 정한 칸(월드는 버린다)
                         setAttachFace(d);
                         playSound("entity.shulker.teleport", 1.0F, 1.0F);
                         setPos(p.x() + 0.5, p.y(), p.z() + 0.5);
@@ -274,12 +278,12 @@ public class Shulker extends AbstractGolem implements Enemy, HardCollider {
     // ------------------------------------------------------------------ 피해
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isClosed()) {
             Entity direct = directCause();
             if (direct instanceof AbstractArrow) return false;
         }
-        if (!super.hurtBy(source, amount, attacker)) return false;
+        if (!super.hurtByBody(source, amount, attacker)) return false;
         if (health() < maxHealth() * 0.5 && random.nextInt(4) == 0) {
             teleportSomewhere();
         } else if (source.type().equals("mob_projectile") || source.type().equals("arrow") || source.type().equals("thrown")) {
@@ -299,6 +303,7 @@ public class Shulker extends AbstractGolem implements Enemy, HardCollider {
                 Shulker s = new Shulker(level, level.nextEntityId());
                 s.entityData.set(DATA_COLOR_ID, (Byte) entityData.get(DATA_COLOR_ID));
                 s.moveTo(ox, oy, oz, 0.0F, 0.0F);
+                if (!level.gameEvents().shulkerDuplicate(s, this)) return;   // Paper ShulkerDuplicateEvent
                 level.addFreshEntity(s);
             }
         }

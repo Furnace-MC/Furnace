@@ -10,19 +10,36 @@ import org.bukkit.persistence.PersistentDataType;
  * Paper CraftPersistentDataContainer — 플러그인이 받는 영속 데이터 묶음은 아이템 메타·엔티티·블록 엔티티·중첩 묶음 모두 이 한 클래스다
  * (Paper 관측표 itemmeta.*.pdc·entity.*.pdc, T-264 P2c-4). Furnace 는 저장 방식이 둘이라 몸을 따로 둔다: 메모리 맵(ItemPdc — 메타·스냅숏·중첩)과
  * 주인 스레드에서 지금 값을 읽고 쓰는 살아 있는 몸(LivePdc — 엔티티·놓인 블록 엔티티). 이 클래스는 그 몸에 그대로 맡기고 어댑터 문맥만 Paper 처럼
- * 따로 쥔다. 생성자·{@link #furnaceBody} 는 Furnace 전용이라 패키지 전용이고 호환 계층은 PdcViews 로 만든다.
+ * 따로 쥔다. 몸을 받는 생성자·{@link #furnaceBody} 는
+ * Furnace 전용이라 패키지 전용이고 호환 계층은 PdcViews 로 만든다. 플러그인은 Paper 처럼 형식 표를 받는 생성자로 메모리 묶음을 만든다.
  */
 public class CraftPersistentDataContainer extends io.papermc.paper.persistence.PaperPersistentDataContainerView implements PersistentDataContainer {
 
     private final PersistentDataContainer body;
-    private final CraftPersistentDataAdapterContext adapterContext = new CraftPersistentDataAdapterContext();
+    private final CraftPersistentDataTypeRegistry registry;
+    private final CraftPersistentDataAdapterContext adapterContext;
 
-    CraftPersistentDataContainer(PersistentDataContainer body) {
+    CraftPersistentDataContainer(PersistentDataContainer body) { this(body, new CraftPersistentDataTypeRegistry()); }
+
+    /** Paper: 빈 메모리 묶음. */
+    public CraftPersistentDataContainer(CraftPersistentDataTypeRegistry registry) { this(new org.domi.furnace.compat.paper.ItemPdc(null), registry); }
+
+    /** Paper: 태그들을 옮겨 담은 메모리 묶음(받은 지도와 이어지지 않는다). */
+    public CraftPersistentDataContainer(java.util.Map<String, net.minecraft.nbt.Tag> tags, CraftPersistentDataTypeRegistry registry) {
+        this(registry);
+        putAll(tags);
+    }
+
+    private CraftPersistentDataContainer(PersistentDataContainer body, CraftPersistentDataTypeRegistry registry) {
         this.body = body;
+        this.registry = registry;
+        this.adapterContext = new CraftPersistentDataAdapterContext(registry);
         if (body instanceof org.domi.furnace.compat.paper.PdcBody b) b.useContext(adapterContext);
     }
 
     PersistentDataContainer furnaceBody() { return body; }
+
+    public CraftPersistentDataTypeRegistry getDataTagTypeRegistry() { return registry; }
 
     private static PersistentDataContainer unwrap(PersistentDataContainer c) { return c instanceof CraftPersistentDataContainer w ? w.body : c; }
 
@@ -61,6 +78,48 @@ public class CraftPersistentDataContainer extends io.papermc.paper.persistence.P
 
     @Override
     public void readFromBytes(byte[] bytes, boolean clear) throws java.io.IOException { body.readFromBytes(bytes, clear); }
+
+    /** Paper {@code clear()}: 모든 항목을 지운다(주인 스레드 규칙은 몸이 따른다). */
+    public void clear() {
+        for (NamespacedKey key : new java.util.ArrayList<>(body.getKeys())) body.remove(key);
+    }
+
+    /**
+     * Paper {@code toTagCompound()}: 항목들을 담은 새 compound(복사본 — 고쳐도 컨테이너는 그대로).
+     * 몸이 낸 Paper 와 같은 바이트(이름 없는 compound)를 읽어 만든다. 내보낼 수 없는 값 종류가 있으면 IllegalStateException.
+     */
+    public net.minecraft.nbt.CompoundTag toTagCompound() {
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(body.serializeToBytes()))) {
+            return net.minecraft.nbt.NbtIo.read(in);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("cannot export the persistent data container as NBT", e);
+        }
+    }
+
+    /** Paper {@code putAll(CompoundTag)}: compound 의 모든 항목을 넣는다(같은 이름은 바꾸고 없는 이름은 그대로 — 저장물 읽기가 쓴다). */
+    public void putAll(net.minecraft.nbt.CompoundTag compound) {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(bytes)) {
+            net.minecraft.nbt.NbtIo.write(compound, out);
+            out.flush();
+            body.readFromBytes(bytes.toByteArray(), false);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("cannot read the persistent data container from NBT", e);
+        }
+    }
+
+    /** Paper {@code putAll(Map)}. */
+    public void putAll(java.util.Map<String, net.minecraft.nbt.Tag> tags) {
+        net.minecraft.nbt.CompoundTag compound = new net.minecraft.nbt.CompoundTag();
+        tags.forEach(compound::put);
+        putAll(compound);
+    }
+
+    /** Paper {@code put}: 항목 하나(이름은 "공간:이름" 꼴 그대로). */
+    public void put(String key, net.minecraft.nbt.Tag tag) { putAll(java.util.Map.of(key, tag)); }
+
+    /** Paper {@code getTag}: 항목 하나의 값(사본, 없으면 null). */
+    public net.minecraft.nbt.Tag getTag(String key) { return toTagCompound().get(key); }
 
     @Override
     public boolean equals(Object o) { return o instanceof CraftPersistentDataContainer c && body.equals(c.body); }

@@ -67,6 +67,8 @@ public final class ExperienceOrb extends Entity {
 
     public java.util.UUID sourceEntityId() { return sourceEntityId; }
 
+    public void setSourceEntityId(java.util.UUID id) { sourceEntityId = id; }
+
     public java.util.UUID triggerEntityId() { return triggerEntityId; }
 
     public String spawnReason() { return spawnReason; }
@@ -82,6 +84,7 @@ public final class ExperienceOrb extends Entity {
             if (o.isRemoved() || o.count != count) continue;
             long total = (long) value + (long) o.value;
             if ((int) total < 0) continue;
+            if (!level.gameEvents().experienceOrbMerge(this, o)) continue;   // Paper ExperienceOrbMergeEvent
             value = (int) total;
             o.discard();
         }
@@ -172,13 +175,14 @@ public final class ExperienceOrb extends Entity {
     private static boolean canMerge(ExperienceOrb o, int id, int value) { return !o.isRemoved() && (o.id() - id) % 40 == 0 && o.value == value; }
 
     private void merge(ExperienceOrb o) {
+        if (!level.gameEvents().experienceOrbMerge(this, o)) return;   // Paper ExperienceOrbMergeEvent
         count += o.count;
         age = Math.min(age, o.age);
         o.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.MERGE);
     }
 
     @Override
-    public boolean hurt(Damage source, float amount) {
+    protected boolean hurtBody(Damage source, float amount) {
         if (isInvulnerableTo(source)) return false;
         markHurt();
         health = (int) (health - amount);
@@ -188,7 +192,7 @@ public final class ExperienceOrb extends Entity {
 
     @Override
     public void playerTouch(Player player) {
-        if (player.takeXpDelay == 0) {
+        if (player.takeXpDelay == 0 && level.gameEvents().playerPickupExperience(player, this)) {   // Paper PlayerPickupExperienceEvent
             player.takeXpDelay = level.gameEvents().playerExpCooldownChange(player, 2, org.domi.furnace.api.event.player.PlayerExpCooldownChangeEvent.Reason.PICKUP_ORB);   // Paper PlayerExpCooldownChangeEvent
             player.take(this, 1);
             int rest = repairPlayerItems(player, value);
@@ -311,4 +315,6 @@ public final class ExperienceOrb extends Entity {
         if (amount >= 7) return 7;
         return amount >= 3 ? 3 : 1;
     }
+
+    @Override public String soundSource() { return "ambient"; }
 }

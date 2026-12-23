@@ -44,6 +44,20 @@ public final class Peers {
         throw new UnsupportedNmsCall(what, "the receiver is not a block entity: " + typeOf(self));
     }
 
+    /** chunk 받는 쪽: 월드와 청크 첫 칸의 블록 x·z(그 순간 값). */
+    public record ChunkRef(World world, int x, int z) {}
+
+    /** chunk 받는 쪽: 서버 월드에 붙은 청크 보기(ChunkAccess·LevelChunk). 서버가 그 청크의 주인 region 에서 청크 칼럼을 찾고, 로드돼 있지 않으면 거절한다. */
+    public static ChunkRef chunk(Object self, String what) {
+        if (self instanceof net.minecraft.world.level.chunk.ChunkAccess c) {
+            if (c.furnaceLoose()) throw new UnsupportedNmsCall(what, "the chunk was created by a plugin and is not in a world");
+            var p = c.getPos();
+            return new ChunkRef(c.furnaceWorld(), p.x << 4, p.z << 4);
+        }
+        if (self == null) throw new NullPointerException(what + ": chunk is null");
+        throw new UnsupportedNmsCall(what, "the receiver is not a chunk: " + typeOf(self));
+    }
+
     /**
      * entity 받는 쪽: 월드에 있는 엔티티의 Furnace 핸들(서버가 그 주인 스레드에서 서버 엔티티를 찾는다). 아직 월드에 없는 엔티티는 서버 엔티티가 없어
      * (넣을 때 서버가 만든다) 정직하게 UnsupportedNmsCall.
@@ -52,10 +66,20 @@ public final class Peers {
         if (self instanceof net.minecraft.world.entity.Entity e) {
             org.domi.furnace.api.entity.Entity h = e.furnaceHandleOrNull();
             if (h != null) return h;
+            h = e.furnaceAddingHandle();   // 넣는 중(스폰 이벤트 전) — 넣을 엔티티 쪽으로
+            if (h != null) return h;
             throw new UnsupportedNmsCall(what, "the entity is not in a world yet (created with EntityType#create and not added)");
         }
         if (self == null) throw new NullPointerException(what + ": entity is null");
         throw new UnsupportedNmsCall(what, "the receiver is not an entity: " + typeOf(self));
+    }
+
+    /**
+     * 월드 밖 엔티티의 설정자(이식 줄 생성기가 kind=entity 의 void set* 앞에 넣는다): 바닐라는 그 객체 값을 바꾸므로 기록했다가 넣을 때(스폰 이벤트 전, 주인 스레드)
+     * 같은 호출로 재생한다. 기록했으면 true. 월드의 엔티티·넣는 중이면 false(그대로 서버로).
+     */
+    public static boolean deferDetached(Object self, String what, Runnable replay) {
+        return self instanceof net.minecraft.world.entity.Entity e && e.furnaceDeferUntilAdded(what, replay);
     }
 
     /** 엔티티 인자 + {@code null=<n>} 표지(바닐라가 null 을 받는 멤버): null 은 그대로 null, 나머지는 {@link #entity}. */

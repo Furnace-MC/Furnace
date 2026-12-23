@@ -21,6 +21,23 @@ public interface GameRegistries {
     String TRIM_PATTERN = "minecraft:trim_pattern";
     String JUKEBOX_SONG = "minecraft:jukebox_song";
 
+    /**
+     * 아이템 종류("minecraft:diamond_sword")의 기본 속성 수정자(Paper CraftItemType#getDefaultAttributeModifiers): 원형 attribute_modifiers 컴포넌트,
+     * 비었으면 코드 기본값(Item.getDefaultAttributeModifiers — 1.21.1 방어구). 모르는 아이템이면 빈 목록.
+     */
+    default List<org.domi.furnace.api.item.AttributeModifiers.Entry> defaultItemAttributeModifiers(String item) {
+        throw new UnsupportedOperationException("defaultItemAttributeModifiers");
+    }
+
+    /** 아이템 종류의 기본 rarity 컴포넌트 이름(common·uncommon·rare·epic). 컴포넌트가 없거나 모르는 아이템이면 null (Paper CraftItemType#getItemRarity). */
+    default String defaultItemRarity(String item) { throw new UnsupportedOperationException("defaultItemRarity"); }
+
+    /**
+     * 상태 효과("minecraft:speed")가 거는 속성 수정자(바닐라 MobEffects 정의의 addAttributeModifier 줄, 선언 순서). 수정자가 없는 효과·모르는 효과면 빈 목록.
+     * NMS 호환 MobEffect.attributeModifiers 가 이 값으로 채워진다. 아무 스레드에서 불러도 된다.
+     */
+    default List<EffectAttributeModifier> mobEffectAttributeModifiers(String effect) { throw new UnsupportedOperationException("mobEffectAttributeModifiers"); }
+
     /** 그 레지스트리의 항목 id(클라 번호 순). 모르는 레지스트리면 빈 목록. */
     List<String> entries(String registry);
 
@@ -33,10 +50,22 @@ public interface GameRegistries {
     default List<String> builtIn(String registry) { throw new UnsupportedOperationException("builtIn"); }
 
     /**
+     * 엔티티 종류("minecraft:pig")의 기본 속성(바닐라 DefaultAttributes): 속성 이름 → 기본값(속성 레지스트리 순, 읽기 전용).
+     * 기본 속성이 없는 종류(살아 있지 않은 엔티티)나 모르는 종류면 null.
+     */
+    default java.util.Map<String, Double> defaultEntityAttributes(String entityType) { throw new UnsupportedOperationException("defaultEntityAttributes"); }
+
+    /**
      * 지금 걸린 태그 id(데이터 팩 리로드 뒤 값, 예: minecraft:logs). 클라에 태그를 보내는 레지스트리(블록·아이템·유체·엔티티 종류·바이옴·게임 이벤트 등)만
      * 다룬다. 그 밖의 레지스트리면 빈 집합이다.
      */
     default Set<String> tags(String registry) { throw new UnsupportedOperationException("tags"); }
+
+    /**
+     * 클라에 보내는 태그 표 그대로(바닐라 {@code ClientboundUpdateTagsPacket} 내용): 레지스트리 → 태그 → 항목 번호(클라 번호). 순서는 보내는 순서,
+     * 읽기 전용 사본. 데이터 팩 리로드 뒤엔 새 표.
+     */
+    default java.util.Map<String, java.util.Map<String, int[]>> networkTags() { throw new UnsupportedOperationException("networkTags"); }
 
     /** 태그의 항목 id(태그 안의 태그는 풀어서, 태그 파일 순). 없는 태그면 empty. */
     default java.util.Optional<List<String>> tag(String registry, String tag) { throw new UnsupportedOperationException("tag"); }
@@ -65,6 +94,12 @@ public interface GameRegistries {
     /** 아이템 tool 을 재료 repair 로 모루에서 고칠 수 있는가(바닐라 Item.isValidRepairItem — 도구 티어·갑옷 재질·겉날개·철퇴·방패·늑대 갑옷). 모르는 아이템이면 false. */
     default boolean isValidRepairItem(String tool, String repair) { throw new UnsupportedOperationException("isValidRepairItem"); }
 
+    /** 그 엔티티 종류("minecraft:pig")의 스폰 알 색 RGB(바닐라 SpawnEggItem.getColor — layer 0 은 배경, 그 밖은 점). 스폰 알이 없는 종류면 -1. */
+    default int spawnEggColor(String entityType, int layer) { throw new UnsupportedOperationException("spawnEggColor"); }
+
+    /** 그 상태 효과("minecraft:speed")의 색 RGB(바닐라 MobEffect.getColor, 0xRRGGBB). 모르는 효과면 -1. */
+    default int mobEffectColor(String effect) { throw new UnsupportedOperationException("mobEffectColor"); }
+
     /** 그 스택을 쓰는(먹기·당기기·막기 …) 최대 틱(바닐라 ItemStack.getUseDuration — 음식 eat_seconds×20, 활 72000, 쇠뇌 장전+3 등). 못 쓰는 아이템은 0. */
     default int itemUseDuration(org.domi.furnace.api.item.ItemStack stack) { throw new UnsupportedOperationException("itemUseDuration"); }
 
@@ -80,6 +115,12 @@ public interface GameRegistries {
      * 모르는 레지스트리면 빈 맵.
      */
     default java.util.Map<String, String> worldgen(String registry) { throw new UnsupportedOperationException("worldgen"); }
+
+    /**
+     * 월드젠 항목 하나의 JSON 글 — 서버 생성기가 장식·카버에 쓰는 내장 데이터 그대로(레지스트리 minecraft:worldgen/biome · configured_feature ·
+     * placed_feature · configured_carver · structure · structure_set · processor_list · template_pool). 없는 항목·모르는 레지스트리면 empty. NMS 호환용(바이옴 생성 설정·배치 조건).
+     */
+    default java.util.Optional<String> worldgenJson(String registry, String id) { throw new UnsupportedOperationException("worldgenJson"); }
 
     /**
      * 늑대 변종(minecraft:wolf_variant) 항목의 정의. 데이터 팩·플러그인이 낸 정의, 바닐라 항목은 바닐라 값. 레지스트리에 없는 키면 empty.

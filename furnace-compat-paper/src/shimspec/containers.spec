@@ -31,7 +31,16 @@ class net.minecraft.world.inventory.RecipeBookMenu
   getSize
   shouldMoveToInventory
 # 위 메서드의 서술자에 나오는 형식(선언만)
+ref net.minecraft.world.item.crafting.CustomRecipe
 ref net.minecraft.world.entity.player.StackedContents
+  <init>()V
+  accountStack(Lnet/minecraft/world/item/ItemStack;I)V
+  accountStack(Lnet/minecraft/world/item/ItemStack;)V
+  accountSimpleStack
+  contents
+  getStackingIndex
+  take
+  put
 class net.minecraft.world.inventory.RecipeBookType
   CRAFTING
   FURNACE
@@ -41,3 +50,24 @@ class net.minecraft.world.item.crafting.RecipeInput
 class net.minecraft.world.item.crafting.Recipe
 class net.minecraft.world.item.crafting.CraftingInput
 class net.minecraft.world.item.crafting.CraftingRecipe
+# 플러그인이 NMS 로 만든 창(docs/roadmap/plugin-menus-2026-12-19.md, 2026-12-19): 창 필드를 그 서버 창(서버가 연 창의 보기·플러그인 모루의 짝) 값에 잇는다
+class net.minecraft.world.inventory.AbstractContainerMenu
+  checkReachable:Z => org.domi.furnace.compat.nms.NmsPluginMenus.checkReachable port write
+class net.minecraft.world.inventory.AnvilMenu
+  itemName:Ljava/lang/String; => org.domi.furnace.compat.nms.NmsPluginMenus.itemName port write
+  repairItemCountCost:I => org.domi.furnace.compat.nms.NmsPluginMenus.repairItemCountCost port write
+  maximumRepairCost:I => org.domi.furnace.compat.nms.NmsPluginMenus.maximumRepairCost port write
+  bypassEnchantmentLevelRestriction:Z => org.domi.furnace.compat.nms.NmsPluginMenus.bypassEnchantmentLevelRestriction port write
+  cost:Lnet/minecraft/world/inventory/DataSlot; => org.domi.furnace.compat.nms.NmsPluginMenus.cost port
+# 모루 비용 칸(Paper DataSlot) — 플러그인 모루의 cost 필드가 서버 비용 칸에 묶인 하위 클래스를 준다
+ref net.minecraft.world.inventory.DataSlot
+  <init>()V
+  get
+  set
+  checkAndClearUpdateFlag
+# 플레이어 엔더 상자 칸(Paper PlayerEnderChestContainer, 2026-12-19): 접속한 플레이어의 getEnderChestInventory 는 서버 엔더 상자 칸에 묶인 하위 클래스를 준다
+ref net.minecraft.world.inventory.PlayerEnderChestContainer
+  <init>(Lnet/minecraft/world/entity/player/Player;)V
+# 거래 창 칸(Paper MerchantContainer, 2026-12-22): 거래 창 Bukkit 인벤토리의 getInventory 는 그 칸에 묶인 하위 클래스를 준다
+ref net.minecraft.world.inventory.MerchantContainer
+  <init>(Lnet/minecraft/world/item/trading/Merchant;)V

@@ -26,6 +26,11 @@ public final class TemplatePlacer {
         return RANDOMIZABLE_CONTAINERS.contains(name) || name.endsWith("shulker_box");
     }
 
+    /** Paper CraftLootable(RandomizableContainerBlockEntity 하위 상태)인가 — 변형기 길에서만 쓴다. 장식 단지는 아니고 제작기는 맞다. */
+    private static boolean isLootable(String name) {
+        return !name.equals("minecraft:decorated_pot") && (isRandomizableContainer(name) || name.equals("minecraft:crafter"));
+    }
+
     /**
      * @param pos     템플릿 원점의 월드 위치
      * @param pivot   placeInWorld의 두 번째 위치(프로세서에 전달)
@@ -37,18 +42,23 @@ public final class TemplatePlacer {
                                        PlaceSettings st, LegacyRandom random, int flags) {
         List<List<BlockInfo>> palettes = t.palettes();
         if (palettes.isEmpty()) return false;
-        // getRandomPalette: settings.getRandom(pos).nextInt(size)
-        LegacyRandom pr = st.getRandom(posX, posY, posZ);
-        List<BlockInfo> list = palettes.get(pr.nextInt(palettes.size()));
+        // getRandomPalette: settings.getRandom(pos).nextInt(size) — Paper 는 팔레트 번호를 정했으면 그것
+        List<BlockInfo> list = palettes.get(st.paletteIndex(palettes.size(), posX, posY, posZ));
         if (!(!list.isEmpty() || (!st.ignoreEntities && !t.entities().isEmpty())) || t.sizeX < 1 || t.sizeY < 1 || t.sizeZ < 1) return false;
 
         // 통로 모드(T-211 2단계): Paper 는 감싸개를 벗긴 레벨의 setBlock(인자 3개)으로 템플릿 flag 대로 쓴다 — 끝나면 되돌린다
         boolean sink = view.sinkMode();
         int savedFlags = view.liveWriteFlags(), savedDepth = sink ? view.setSinkDepth(-1) : -1;
         if (sink) view.setLiveWriteFlags(flags);
+        // Paper: 템플릿 본문은 감싸개를 벗기고 칸마다 변형기를 직접 부른다(침수·모양 갱신은 변형기를 거치지 않는다). 엔티티는 감싼 레벨로 넣는다
+        PlaceHook hook = view.placeHook(null);
         try {
-            return placeBody(t, view, shapes, table, ctx, posX, posY, posZ, pivX, pivY, pivZ, st, random, flags, list, sink);
+            placeBody(t, view, shapes, table, ctx, posX, posY, posZ, pivX, pivY, pivZ, st, random, flags, list, sink, hook);
+            view.placeHook(hook);
+            if (!st.ignoreEntities) addEntities(t, view, posX, posY, posZ, st);
+            return true;
         } finally {
+            view.placeHook(hook);
             if (sink) {
                 view.setLiveWriteFlags(savedFlags);
                 view.setSinkDepth(savedDepth);
@@ -56,10 +66,13 @@ public final class TemplatePlacer {
         }
     }
 
-    private static boolean placeBody(StructureTemplate t, FeatureWorldView view, BlockShapes shapes, BlockStateTable table, Processor.Ctx ctx,
+    private static void placeBody(StructureTemplate t, FeatureWorldView view, BlockShapes shapes, BlockStateTable table, Processor.Ctx ctx,
                                      int posX, int posY, int posZ, int pivX, int pivY, int pivZ,
-                                     PlaceSettings st, LegacyRandom random, int flags, List<BlockInfo> list, boolean sink) {
-        List<BlockInfo> processed = processBlockInfos(ctx, posX, posY, posZ, pivX, pivY, pivZ, st, list);
+                                     PlaceSettings st, LegacyRandom random, int flags, List<BlockInfo> list, boolean sink, PlaceHook hook) {
+        // 사용자 블록 표시를 받는 배치이고 템플릿에 있을 때만: 놓는 칸마다 템플릿의 원래 칸을 함께 본다(지형 맞춤 프로세서는 높이를 바꾼다)
+        var custom = view.customBlocks() == null || t.customBlocks().isEmpty() ? null : new CustomCells(t);
+        List<BlockInfo> processed = processBlockInfos(ctx, posX, posY, posZ, pivX, pivY, pivZ, st, list, custom == null ? null : custom.originals);
+        int index = -1;
         List<int[]> flowing = new ArrayList<>(), sources = new ArrayList<>();   // list(흐르는 물 위치), list2(source)
         List<BlockInfo> placed = new ArrayList<>();
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
@@ -67,6 +80,7 @@ public final class TemplatePlacer {
         BlockAttrs attrs = BlockAttrs.get();
 
         for (BlockInfo info : processed) {
+            index++;
             int x = info.x(), y = info.y(), z = info.z();
             if (!st.inBox(x, y, z)) continue;
             int before = view.getBlock(x, y, z);
@@ -79,16 +93,32 @@ public final class TemplatePlacer {
                 view.trySetBlock(x, y, z, table.registry().defaultStateId("minecraft:barrier"));
                 view.setLiveWriteFlags(flags);
             }
+            NbtCompound beNbt = info.nbt();
+            boolean transformed = hook != null && hook.transformsBlocks();
+            if (transformed) {
+                // Paper: 변형기가 있으면 놓기 직전 상태(CraftLootable 이면 전리품 시드를 먼저 뽑아 실은)를 변형기에 넘기고 돌려받은 상태·NBT 를 놓는다
+                NbtCompound in = beNbt == null ? null : beNbt.copy();
+                if (in != null && isLootable(table.name(state))) in.putLong("LootTableSeed", random.nextLong());
+                BlockInfo t2 = hook.block(new BlockInfo(x, y, z, state, in));
+                state = t2.state();
+                beNbt = t2.nbt();
+            }
             if (!view.trySetBlock(x, y, z, state)) continue;
             minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
             maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
-            placed.add(new BlockInfo(x, y, z, state, info.nbt()));
-            if (info.nbt() != null && sink) {
+            placed.add(new BlockInfo(x, y, z, state, beNbt));
+            if (custom != null) {
+                // 프로세서·변형기가 다른 블록으로 바꾼 칸은 옮기지 않는다. 바탕 상태는 등록된 그대로여야 하므로 돌리지 않는다
+                BlockInfo from = custom.originals.size() == processed.size() ? custom.originals.get(index) : null;
+                NbtCompound row = from == null ? null : custom.rows.get(new org.domi.furnace.server.block.Pos(from.x(), from.y(), from.z()));
+                if (row != null && state == table.transform(from.state(), st.mirror, st.rotation)) custom.placed.add(new CustomCell(x, y, z, from.state(), row));
+            }
+            if (beNbt != null && sink) {
                 // getBlockEntity(pos) 가 있을 때만 LootTableSeed 를 뽑고 내용을 넣는다 — 플러그인 레벨의 블록 엔티티는 바꿀 수 없어 있으면 오류, 없으면 뽑지 않는다
                 view.requireNoBlockEntity(x, y, z);
-            } else if (info.nbt() != null) {
-                NbtCompound nbt = info.nbt();
-                if (isRandomizableContainer(table.name(state))) nbt.putLong("LootTableSeed", random.nextLong());
+            } else if (beNbt != null) {
+                NbtCompound nbt = beNbt;
+                if (!transformed && isRandomizableContainer(table.name(state))) nbt.putLong("LootTableSeed", random.nextLong());
                 nbt.putInt("x", x); nbt.putInt("y", y); nbt.putInt("z", z);
                 view.putGeneratedBlockEntity(x, y, z, nbt);
             }
@@ -144,13 +174,29 @@ public final class TemplatePlacer {
                     // 통로 모드: 실제 블록 동작으로(1단계 나무 가장자리와 같은 SinkShapeLevel), 뒤에 레벨의 blockUpdated
                     int s2 = sink ? view.edgeUpdater().neighbourShapes(s, p.x(), p.y(), p.z())
                         : ShapeUpdater.updateFromNeighbourShapes(view, shapes, s, p.x(), p.y(), p.z());
-                    if (s != s2) view.trySetBlock(p.x(), p.y(), p.z(), s2);
+                    if (s != s2 && !view.keepsShape(p.x(), p.y(), p.z())) view.trySetBlock(p.x(), p.y(), p.z(), s2);
                     if (sink) view.blockUpdated(p.x(), p.y(), p.z());
                 }
             }
         }
-        if (!st.ignoreEntities) addEntities(t, view, posX, posY, posZ, st);
-        return true;
+        // 침수·모양 갱신이 끝난 뒤: 바탕 상태로 되돌려 놓고 표시를 단다
+        if (custom != null) for (CustomCell c : custom.placed) view.customBlocks().put(c.x(), c.y(), c.z(), c.state(), c.row());
+    }
+
+    /** 놓은 사용자 블록 칸: 월드 좌표, 돌리지 않은 바탕 상태, 템플릿에 적힌 표시. */
+    private record CustomCell(int x, int y, int z, int state, NbtCompound row) {}
+
+    /** 배치 한 번의 사용자 블록 칸. */
+    private static final class CustomCells {
+        /** 템플릿 좌표 → 표시. */
+        final java.util.Map<org.domi.furnace.server.block.Pos, NbtCompound> rows = new java.util.HashMap<>();
+        /** 놓을 칸과 같은 차례의 템플릿 칸. */
+        final List<BlockInfo> originals = new ArrayList<>();
+        final List<CustomCell> placed = new ArrayList<>();
+
+        CustomCells(StructureTemplate t) {
+            for (StructureTemplate.CustomBlock c : t.customBlocks()) rows.put(new org.domi.furnace.server.block.Pos(c.x(), c.y(), c.z()), c.row());
+        }
     }
 
     /** 바닐라 StructureTemplate.placeEntities — 위치/회전을 바꾼 NBT. finalizeEntities 이고 몹이면 배치 world 로 마무리하고, 아니면 NBT 를 그 청크에 남긴다. */
@@ -231,9 +277,8 @@ public final class TemplatePlacer {
             String eid = nbt.tags().get("id") instanceof String sid ? sid : "";
             // finalizeEntities 이고 몹이면: 만들어 moveTo → finalizeSpawn(world, …, STRUCTURE) → addFreshEntityWithPassengers(T-221)
             if (st.finalizeEntities && !NOT_MOBS.contains(eid) && view.addTemplateMob(nbt, wx, wy, wz, newYaw, xRot)) continue;
-            // 플러그인 배치(T-211 2단계): getLevel → 레벨의 addFreshEntityWithPassengers
-            if (view.pluginTemplateEntity(eid, wx, wy, wz)) continue;
-            view.addEntityNbt(nbt, wx, wz);
+            // 플러그인 배치(T-211 2단계)면 getLevel → 레벨의 addFreshEntityWithPassengers, 아니면 그 청크에 NBT 로
+            view.addTemplateEntity(nbt, eid, wx, wy, wz);
         }
     }
 
@@ -269,7 +314,7 @@ public final class TemplatePlacer {
         List<BlockInfo> out = new ArrayList<>();
         List<List<BlockInfo>> palettes = t.palettes();
         if (palettes.isEmpty()) return out;
-        List<BlockInfo> palette = t.blocksNamed(st.getRandom(ox, oy, oz).nextInt(palettes.size()), blockName, table);
+        List<BlockInfo> palette = t.blocksNamed(st.paletteIndex(palettes.size(), ox, oy, oz), blockName, table);
         for (BlockInfo info : palette) {
             int[] p = StructureTemplate.transform(info.x(), info.y(), info.z(), st.mirror, st.rotation, st.pivotX, st.pivotZ);
             int x = p[0] + ox, y = p[1] + oy, z = p[2] + oz;
@@ -299,7 +344,7 @@ public final class TemplatePlacer {
     }
 
     static List<BlockInfo> processBlockInfos(Processor.Ctx ctx, int offX, int offY, int offZ, int pivX, int pivY, int pivZ,
-                                             PlaceSettings st, List<BlockInfo> list) {
+                                             PlaceSettings st, List<BlockInfo> list, List<BlockInfo> originalsOut) {
         List<BlockInfo> originals = new ArrayList<>(list.size());
         List<BlockInfo> processed = new ArrayList<>(list.size());
         for (BlockInfo info : list) {
@@ -316,6 +361,7 @@ public final class TemplatePlacer {
         for (Processor proc : st.processors) {
             processed = proc.finalizeProcessing(ctx, offX, offY, offZ, pivX, pivY, pivZ, originals, processed, st);
         }
+        if (originalsOut != null) originalsOut.addAll(originals);
         return processed;
     }
 }

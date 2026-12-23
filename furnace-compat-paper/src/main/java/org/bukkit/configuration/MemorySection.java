@@ -180,6 +180,27 @@ public class MemorySection implements ConfigurationSection {
 
     // ------------------------------------------------------------------ 조회
 
+    /** Bukkit MemorySection: section 의 자기 키(기본값 제외)를 이 구역 기준 경로로 넣는다. */
+    protected void mapChildrenKeys(Set<String> output, ConfigurationSection section, boolean deep) {
+        if (section instanceof MemorySection s) for (String k : s.ownKeys(deep)) output.add(relative(s) + k);
+    }
+
+    /** {@link #mapChildrenKeys} 의 값 판. */
+    protected void mapChildrenValues(Map<String, Object> output, ConfigurationSection section, boolean deep) {
+        if (!(section instanceof MemorySection s)) return;
+        for (String k : s.ownKeys(deep)) {
+            output.remove(relative(s) + k);
+            output.put(relative(s) + k, s.get(k));
+        }
+    }
+
+    private String relative(MemorySection section) {
+        if (section == this) return "";
+        String mine = getCurrentPath(), theirs = section.getCurrentPath();
+        if (!mine.isEmpty() && theirs.startsWith(mine + root.options().pathSeparator())) theirs = theirs.substring(mine.length() + 1);
+        return theirs.isEmpty() ? "" : theirs + root.options().pathSeparator();
+    }
+
     @Override
     public Set<String> getKeys(boolean deep) {
         // Paper 처럼 copyDefaults 면 기본값 구역 키를 먼저 넣고 자기 키를 잇는다 — 보기만 합치고 데이터는 바꾸지 않는다(A15-11)
@@ -255,10 +276,28 @@ public class MemorySection implements ConfigurationSection {
         return getConfigurationSection(path);
     }
 
+    /** 맵 값에 든 설정 구역(Bukkit 은 그대로 담는다)을 맵으로 풀어 트리가 받는 값만 남긴다. */
+    private static Map<?, ?> plainValues(Map<?, ?> map) {
+        Map<Object, Object> out = new java.util.LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : map.entrySet()) out.put(e.getKey(), plainValue(e.getValue()));
+        return out;
+    }
+
+    private static Object plainValue(Object v) {
+        if (v instanceof ConfigurationSection cs) return plainValues(cs.getValues(false));
+        if (v instanceof Map<?, ?> m) return plainValues(m);
+        if (v instanceof java.util.List<?> l) {
+            java.util.List<Object> out = new java.util.ArrayList<>(l.size());
+            for (Object o : l) out.add(plainValue(o));
+            return out;
+        }
+        return v;
+    }
+
     @Override
     public ConfigurationSection createSection(String path, Map<?, ?> map) {
         if (!custom()) {
-            dSet(path, ConfigSection.fromMap(map));
+            dSet(path, ConfigSection.fromMap(plainValues(map)));
             return getConfigurationSection(path);
         }
         // 사용자 지정 구분자: Paper 처럼 맵 키도 그 구분자로 쪼개 넣는다
@@ -350,7 +389,7 @@ public class MemorySection implements ConfigurationSection {
     @Override
     public boolean isList(String path) { return get(path) instanceof List; }
 
-    private static boolean isPrimitiveWrapper(Object o) {
+    protected static boolean isPrimitiveWrapper(Object o) {
         return o instanceof Integer || o instanceof Short || o instanceof Byte || o instanceof Long || o instanceof Double
                 || o instanceof Float || o instanceof Boolean || o instanceof Character;
     }
@@ -376,6 +415,54 @@ public class MemorySection implements ConfigurationSection {
                     }
                 } else if (o instanceof Character c) out.add((int) c);
                 else if (o instanceof Number n) out.add(n.intValue());
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public List<Byte> getByteList(String path) {
+        return numbers(path, Byte.class, Byte::valueOf, c -> (byte) c.charValue(), Number::byteValue);
+    }
+
+    @Override
+    public List<Short> getShortList(String path) {
+        return numbers(path, Short.class, Short::valueOf, c -> (short) c.charValue(), Number::shortValue);
+    }
+
+    @Override
+    public List<Float> getFloatList(String path) {
+        return numbers(path, Float.class, Float::valueOf, c -> (float) c.charValue(), Number::floatValue);
+    }
+
+    /** Bukkit MemorySection: 같은 형·읽히는 문자열·글자·수만 모은다(나머지는 건너뛴다). */
+    private <T> List<T> numbers(String path, Class<T> type, java.util.function.Function<String, T> parse,
+            java.util.function.Function<Character, T> fromChar, java.util.function.Function<Number, T> fromNumber) {
+        List<T> out = new ArrayList<>();
+        if (getList(path) instanceof List<?> l) {
+            for (Object o : l) {
+                if (type.isInstance(o)) out.add(type.cast(o));
+                else if (o instanceof String s) {
+                    try {
+                        out.add(parse.apply(s));
+                    } catch (NumberFormatException ignored) {
+                        // 건너뜀
+                    }
+                } else if (o instanceof Character c) out.add(fromChar.apply(c));
+                else if (o instanceof Number n) out.add(fromNumber.apply(n));
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public List<Character> getCharacterList(String path) {
+        List<Character> out = new ArrayList<>();
+        if (getList(path) instanceof List<?> l) {
+            for (Object o : l) {
+                if (o instanceof Character c) out.add(c);
+                else if (o instanceof String s && s.length() == 1) out.add(s.charAt(0));
+                else if (o instanceof Number n) out.add((char) n.intValue());
             }
         }
         return out;

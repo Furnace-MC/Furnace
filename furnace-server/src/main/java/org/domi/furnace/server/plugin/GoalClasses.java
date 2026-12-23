@@ -70,12 +70,33 @@ final class GoalClasses {
             Map.entry(WaterAvoidingRandomStrollGoal.class, P + "WaterAvoidingRandomStrollGoal"),
             Map.entry(ZombieAttackGoal.class, P + "ZombieAttackGoal"));
 
+    /** 몹이 필드로 쥐는 자기만의 목표(서버 안쪽 클래스 이름 → 바닐라 클래스): 플러그인 몸통이 그 형으로 필드를 읽으므로 그 클래스의 shim 으로 보인다. */
+    private static final Map<String, String> MOB_OWN = Map.ofEntries(
+            java.util.Map.entry("org.domi.furnace.server.entity.SkeletonHorse$TrapGoal", "net.minecraft.world.entity.animal.horse.SkeletonTrapGoal"),
+            own("Bee$BeePollinateGoal", "animal.Bee$BeePollinateGoal"),
+            own("Bee$BeeGoToHiveGoal", "animal.Bee$BeeGoToHiveGoal"),
+            own("Bee$BeeGoToKnownFlowerGoal", "animal.Bee$BeeGoToKnownFlowerGoal"),
+            own("Panda$PandaLookAtPlayerGoal", "animal.Panda$PandaLookAtPlayerGoal"),
+            own("Ocelot$OcelotTemptGoal", "animal.Ocelot$OcelotTemptGoal"),
+            own("Ocelot$OcelotAvoidEntityGoal", "animal.Ocelot$OcelotAvoidEntityGoal"),
+            own("Cat$CatAvoidEntityGoal", "animal.Cat$CatAvoidEntityGoal"),
+            own("Silverfish$SilverfishWakeUpFriendsGoal", "monster.Silverfish$SilverfishWakeUpFriendsGoal"),
+            own("Guardian$GuardianAttackGoal", "monster.Guardian$GuardianAttackGoal"),
+            own("Witch$NearestAttackableWitchTargetGoal", "ai.goal.target.NearestAttackableWitchTargetGoal"),
+            own("Witch$NearestHealableRaiderTargetGoal", "ai.goal.target.NearestHealableRaiderTargetGoal"));
+
+    /** 서버 몹의 안쪽 목표 → 바닐라 이름(둘 다 엔티티 패키지 아래의 이름). */
+    private static Map.Entry<String, String> own(String server, String vanilla) {
+        return Map.entry("org.domi.furnace.server.entity." + server, "net.minecraft.world.entity." + vanilla);
+    }
+
     private static final ClassValue<String> BY_CLASS = new ClassValue<>() {
         @Override
         protected String computeValue(Class<?> c) {
             if (org.domi.furnace.server.entity.ai.WrappedGoal.class.isAssignableFrom(c)) return P + "WrappedGoal";
             for (Class<?> k = c; k != null; k = k.getSuperclass()) {
                 String n = PORTED.get(k);
+                if (n == null) n = MOB_OWN.get(k.getName());
                 if (n != null) return n;
             }
             return P + "Goal";   // 이식한 부모가 없는 몹 안쪽 목표 — 호환 계층이 바닐라 Goal 모양으로 보인다
@@ -83,6 +104,38 @@ final class GoalClasses {
     };
 
     static String vanillaName(Class<?> serverGoalClass) { return BY_CLASS.get(serverGoalClass); }
+
+    /**
+     * 바닐라에서 클래스 이름이 다른 서버 목표(서버 클래스 이름 → Mojang 이름, 몹 안쪽은 {@code 바깥$안쪽}). 바닐라에 없는 서버 하위 클래스(바닐라는 그 목표를
+     * 그대로 쓴다)는 바닐라 클래스로, 바닐라의 이름 없는 클래스는 그 번호로 적는다.
+     */
+    private static final Map<String, String> RENAMED = Map.of(
+            "org.domi.furnace.server.entity.ai.goal.SitWhenOrderedToDoGoal", "SitWhenOrderedToGoal",
+            "org.domi.furnace.server.entity.ai.goal.LookAtMobGoal", "LookAtPlayerGoal",
+            "org.domi.furnace.server.entity.TamableAnimal$TamablePanicGoal", "TamableAnimal$TamableAnimalPanicGoal",
+            "org.domi.furnace.server.entity.Shulker$ShulkerNearestAttackableTargetGoal", "Shulker$ShulkerNearestAttackGoal",
+            "org.domi.furnace.server.entity.Fox$EatBerriesGoal", "Fox$FoxEatBerriesGoal",
+            "org.domi.furnace.server.entity.AbstractSkeleton$1", "AbstractSkeleton$1",
+            "org.domi.furnace.server.entity.Cat$CatNonTameTarget", "NonTameRandomTargetGoal",
+            "org.domi.furnace.server.entity.TraderLlama$DefendWanderingTraderGoal", "TraderLlama$TraderLlamaDefendWanderingTraderGoal",
+            "org.domi.furnace.server.entity.SkeletonHorse$TrapGoal", "SkeletonTrapGoal");
+
+    private static final ClassValue<String> EXACT = new ClassValue<>() {
+        @Override
+        protected String computeValue(Class<?> c) {
+            String r = RENAMED.get(c.getName());
+            if (r != null) return r;
+            if (c.isAnonymousClass()) return get(c.getSuperclass());   // 바닐라는 부모 클래스를 그대로 쓴다(북극곰 겁먹기 등)
+            Class<?> outer = c.getEnclosingClass();
+            return outer == null ? c.getSimpleName() : outer.getSimpleName() + "$" + c.getSimpleName();
+        }
+    };
+
+    /** 서버 목표 클래스의 바닐라 이름 그대로(패키지 없이 — Paper 목표 이름표 {@code MobGoalHelper#getUsableName} 의 재료). */
+    static String exactName(Class<?> serverGoalClass) { return EXACT.get(serverGoalClass); }
+
+    /** 시험용: 이름을 바꾼 서버 클래스 이름들. */
+    static java.util.Set<String> renamedClasses() { return RENAMED.keySet(); }
 
     /** 이식한 목표 클래스 수(시험이 서버 ai.goal 패키지 전부를 덮는지 본다). */
     static int portedCount() { return PORTED.size(); }

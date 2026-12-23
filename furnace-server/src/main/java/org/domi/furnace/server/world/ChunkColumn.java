@@ -1,4 +1,4 @@
-// 청크 컬럼: 24섹션(y −64..319) + MOTION_BLOCKING heightmap. minY=−64.
+// 청크 컬럼: 차원 높이만큼의 섹션(오버월드 24개, y −64..319) + 하이트맵.
 package org.domi.furnace.server.world;
 
 import org.domi.furnace.api.GameVersion;
@@ -8,7 +8,6 @@ public final class ChunkColumn {
     public static final int SECTION_COUNT = 24;
     public static final int MIN_Y = -64;
     public static final int MAX_Y = MIN_Y + SECTION_COUNT * 16 - 1; // 319 — 블록 좌표 상한(포함)
-    public static final int HEIGHTMAP_BITS = 9; // worldHeight 384 → 0..384
     public static final int DEFAULT_BIOME_DIRECT_BITS = 7;
     private static final int UNSET_HEIGHT = Integer.MIN_VALUE;
 
@@ -34,6 +33,7 @@ public final class ChunkColumn {
     // (round12: OreFeature의 OCEAN_FLOOR_WG 게이트가 carve 이후 decoration 중 라이브로 계속 갱신되던 버그 수정).
     private boolean wgHeightmapsFrozen;
     private byte[] cachedSerializedBody;
+    private int cachedBodyLooks;
     // 지금 직렬화 중인 본문(현재 modCount 기준). 같은 버전을 동시에 요청한 플레이어들이 하나의 결과(같은 byte[])를 받아
     // 스냅샷·직렬화·공유 압축 프레임이 한 번씩만 돈다. touch() 가 비운다. 쓰기는 주인 region 스레드 전용이고, 직렬화 풀은 일을 시작할 때
     // 읽기만 한다(volatile — 자기 일이 아직 진행 표시인가 = 그 사이 청크가 안 바뀌었나, T-011). touch() 는 비어 있지 않을 때만 쓴다.
@@ -274,6 +274,11 @@ public final class ChunkColumn {
         // 바닐라 하이트맵은 섹션을 갈아도 낡은 값을 든다 — 블록·개수(nonEmpty 0 섹션은 바닐라 하이트맵 갱신이 공기로 훑는다)를 바꾸기 전에 고정
         if (states != null || counts != null) fixHeightmaps();
         ChunkSection s = ownSection(index);
+        if (states != null && customBlocks != null) {
+            for (int k : customBlocks.keySet().toArray(new Integer[0])) {
+                if ((k >>> 12) == index && s.blockAt(k & 4095) != states[k & 4095]) removeCustomBlock(k);
+            }
+        }
         if (states != null) {
             int[] keep = counts != null ? counts : s.vanillaCounts();   // 모르면 바꾸기 전 블록에서 세 둔다(바닐라 필드는 옛 블록의 값)
             s.replaceBlocks(states, 0);
@@ -340,12 +345,12 @@ public final class ChunkColumn {
         // 보이는 층은 아무도 고치지 않으므로 지금 값이 그대로 한 순간의 값이다
         byte[][] skyLayers = null, blockLayers = null;
         if (cl != null) {
-            skyLayers = new byte[org.domi.furnace.server.light.ChunkLight.SECTIONS][];
-            blockLayers = new byte[org.domi.furnace.server.light.ChunkLight.SECTIONS][];
+            skyLayers = new byte[cl.sections][];
+            blockLayers = new byte[cl.sections][];
             cl.shareLayersWithView(skyLayers, blockLayers);
         }
         ChunkReadView v = new ChunkReadView(loadToken, ++viewVersion, minY, out, heights, bePos, modCount,
-                cl != null && cl.lightEnabled, skyLayers, blockLayers);
+                cl != null && cl.lightEnabled, skyLayers, blockLayers, inhabitedTime);
         readView = v;
         return v;
     }
@@ -353,6 +358,7 @@ public final class ChunkColumn {
     /** 블록 엔티티 칸(바닐라 getBlockEntitiesPos, BlockPos.asLong 꼴). 주인 스레드. */
     public long[] blockEntityPositions(int chunkX, int chunkZ) {
         java.util.ArrayList<Long> be = new java.util.ArrayList<>(blockEntities.keySet());
+        if (hasCustomBlocks()) be.removeIf(k -> blockEntities.get(k) instanceof org.domi.furnace.server.block.entity.CustomBlockEntity);   // 바닐라로는 블록 엔티티가 없는 블록
         if (generatedBlockEntities != null) {
             for (long k : generatedBlockEntities.keySet()) {
                 int lx = (int) (k >> 38) & 15, lz = (int) (k >> 12) & 15, y = (int) (k << 52 >> 52);
@@ -422,11 +428,12 @@ public final class ChunkColumn {
         System.arraycopy(oceanFloor, 0, c.oceanFloor, 0, oceanFloor.length);
         System.arraycopy(wgOceanFloor, 0, c.wgOceanFloor, 0, wgOceanFloor.length);
         System.arraycopy(motionBlocking, 0, c.motionBlocking, 0, motionBlocking.length);
-        c.blockEntities.putAll(blockEntities);
+        copyBlockEntitiesTo(c);
         c.dirty = dirty;
         c.wgHeightmapsFrozen = wgHeightmapsFrozen;
         c.fixedHeights = copyFixed(fixedHeights);
         c.structures = structures;
+        c.customBlocks = customBlocks == null ? null : new java.util.HashMap<>(customBlocks);
         copyGenerationMarksTo(c);
         return c;
     }
@@ -443,13 +450,20 @@ public final class ChunkColumn {
         System.arraycopy(oceanFloor, 0, c.oceanFloor, 0, oceanFloor.length);
         System.arraycopy(wgOceanFloor, 0, c.wgOceanFloor, 0, wgOceanFloor.length);
         System.arraycopy(motionBlocking, 0, c.motionBlocking, 0, motionBlocking.length);
-        c.blockEntities.putAll(blockEntities);
+        copyBlockEntitiesTo(c);
         c.dirty = dirty;
         c.wgHeightmapsFrozen = wgHeightmapsFrozen;
         c.fixedHeights = copyFixed(fixedHeights);
         c.structures = structures;
+        c.customBlocks = customBlocks == null ? null : new java.util.HashMap<>(customBlocks);
         copyGenerationMarksTo(c);
         return c;
+    }
+
+    /** 사본에 블록 엔티티를 얕게 넣는다. 사용자 블록의 것은 뺀다 — 사본의 칸을 바꾸면 표시와 함께 진짜 블록 엔티티가 빠진 것으로 표시된다. */
+    private void copyBlockEntitiesTo(ChunkColumn c) {
+        c.blockEntities.putAll(blockEntities);
+        if (hasCustomBlocks()) c.blockEntities.values().removeIf(be -> be instanceof org.domi.furnace.server.block.entity.CustomBlockEntity);
     }
 
     /** cowCopy 의 아직 공유 중인 섹션 표시(보통 null). */
@@ -570,6 +584,15 @@ public final class ChunkColumn {
         return sections;
     }
 
+    /** 읽기 전용(공유 섹션을 복사하지 않음): 구역 높이 sy(월드 y >> 4)의 공기 아닌 칸 비트(y*256+z*16+x), 공기뿐이면 null. 폭발 계산용, 주인 스레드. */
+    public long[] nonAirBits(int sy) { return sections[sy - (minY >> 4)].nonAirBits(); }
+
+    /** 그 구역(월드 y >> 4)의 바뀜 표 — 구역 객체가 갈리거나 블록이 바뀌면 달라진다. 주인 스레드. */
+    public long sectionStamp(int sy) {
+        ChunkSection s = sections[sy - (minY >> 4)];
+        return (long) System.identityHashCode(s) << 32 | s.version() & 0xFFFFFFFFL;
+    }
+
     /** 읽기 전용(공유 섹션을 복사하지 않음): 그 구역(0 = 맨 아래)의 모든 칸이 한 상태면 그 상태, 아니면 -1. */
     public int sectionUniformBlock(int sectionIndex) { return sections[sectionIndex].uniformBlock(); }
 
@@ -645,6 +668,12 @@ public final class ChunkColumn {
     private boolean freshlyGenerated;
     /** 이번에 생성기가 만든 청크(저장된 것을 읽지 않았다) — 설치 때 ChunkLoadEvent 의 isNewChunk 로 한 번 읽고 내린다. */
     private boolean newlyCreated;
+    /** 새 청크라 ChunkPopulateEvent 가 아직 안 불렸다(엔티티까지 불러와지면 부르고 내린다). */
+    private boolean populateEventPending;
+
+    public boolean populateEventPending() { return populateEventPending; }
+
+    public void populateEventPending(boolean v) { this.populateEventPending = v; }
 
     public boolean newlyCreated() { return newlyCreated; }
 
@@ -710,23 +739,16 @@ public final class ChunkColumn {
         return be instanceof ChestBlockEntity c ? c : null;
     }
 
-    /** 월드젠이 남긴 상자 NBT(LootTable·LootTableSeed, 아이템 없음)를 처음 쓸 때 상자 블록 엔티티로 바꾼다. */
+    /** 월드젠이 남긴 상자 NBT 를 처음 쓸 때 상자 블록 엔티티로 바꾼다. */
     private ChestBlockEntity adoptGeneratedChest(int x, int y, int z) {
         long local = blockEntityKey(x & 15, y, z & 15);
         org.domi.furnace.server.net.io.nbt.NbtCompound nbt = generatedBlockEntities.get(local);
         if (nbt == null) return null;
         Object id = nbt.tags().get("id");
         if (!"minecraft:chest".equals(id) && !"minecraft:trapped_chest".equals(id)) return null;
-        if (nbt.contains("Items") && nbt.getList("Items").size() > 0) return null;   // 아이템이 든 생성 상자는 아직 해석하지 않는다
         ChestBlockEntity c = ChestBlockEntity.empty((String) id, x, y, z);
-        if (nbt.tags().get("LootTable") instanceof String t) {
-            c.lootTable = t;
-            c.lootableData().load(nbt);   // Paper tryLoadLootTable
-            c.lootSeed = nbt.tags().get("LootTableSeed") instanceof Long l ? l : 0L;
-        }
-        // 구조물 템플릿(데이터 팩·Paper 서버에서 저장한 것) 상자의 이름·잠금·컴포넌트·영속 데이터도 디스크 읽기와 같이 옮긴다
-        c.customName = nbt.tags().get("CustomName") instanceof String n ? n : null;
-        c.lock = nbt.tags().get("Lock") instanceof String lk && !lk.isEmpty() ? lk : null;
+        // 다른 용기의 디스크 읽기와 같이: 아이템·전리품 표·이름·잠금·컴포넌트·영속 데이터(구조물 템플릿, 생성 중 플러그인이 채운 상자)
+        c.load(nbt);
         c.readBukkitValues(nbt);
         c.loadComponents(nbt);
         generatedBlockEntities.remove(local);
@@ -795,7 +817,7 @@ public final class ChunkColumn {
 
     /**
      * LevelChunk.registerAllBlockEntitiesAfterLevelLoad 의 promotePendingBlockEntity 부분(청크를 올리기 전, 소유 스레드 밖에서 아직 공개 전인 청크에).
-     * 월드젠·저장 파일이 남긴 NBT 중 이식한 종류는 블록 엔티티로 바꾼다. 상자는 adoptGeneratedChest 로(아이템이 든 생성 상자는 아직 NBT 로 남는다).
+     * 월드젠·저장 파일이 남긴 NBT 중 이식한 종류는 블록 엔티티로 바꾼다. 상자는 adoptGeneratedChest 로.
      * 상자도 청크 패킷 block_entities 에 있어야 클라이언트가 그린다.
      * dummyScan 이면 바닐라 WorldGenRegion.setBlock 의 "DUMMY" NBT 처럼, 블록 엔티티가 있어야 할 칸에 없으면 newBlockEntity 로 만든다.
      * 침대·종은 블록 엔티티가 없으면 클라이언트가 그리지 않는다(사용자 테스트 D1·D3).
@@ -918,6 +940,106 @@ public final class ChunkColumn {
 
     public void extraNbt(org.domi.furnace.server.net.io.nbt.NbtCompound nbt) { this.extraNbt = nbt; }
 
+    // 사용자 블록 표시(공개 API CustomBlocks): 칸 열쇠((y - minY) << 8 | z << 4 | x = 섹션 번호 << 12 | 섹션 칸) → 표시. 없으면 null.
+    // 칸의 상태가 바뀌는 모든 쓰기(setBlock·원시 쓰기·섹션 들여오기)가 그 칸의 표시를 지운다. 저장은 청크 영속 데이터(ChunkBukkitValues)의 한 키.
+    private java.util.HashMap<Integer, org.domi.furnace.server.block.CustomBlockEntry> customBlocks;
+
+    /** 그 칸의 사용자 블록 표시, 없으면 null. */
+    public org.domi.furnace.server.block.CustomBlockEntry customBlockAt(int x, int worldY, int z) {
+        return customBlocks == null ? null : customBlocks.get(((worldY - minY) << 8) | (z << 4) | x);
+    }
+
+    /** 표시를 떼고 그 놓임의 블록 엔티티도 칸에서 뺀다(내용물 쏟기는 부르는 쪽 — 표시의 Cell 이 아직 들고 있다). 뗐으면 true. */
+    private boolean removeCustomBlock(int key) {
+        var gone = customBlocks.remove(key);
+        if (gone == null) return false;
+        var be = gone.cell().entity();
+        if (be != null && blockEntityAt(be.pos().x(), be.pos().y(), be.pos().z()) == be) removeBlockEntityAt(be.pos().x(), be.pos().y(), be.pos().z());
+        return true;
+    }
+
+    /** 표시를 단다(entry 가 null 이면 뗀다). 저장 대상으로 표시한다. 그 칸에 다른 놓임의 표시가 있었으면 그것의 블록 엔티티는 빠진다. */
+    public void putCustomBlock(int x, int worldY, int z, org.domi.furnace.server.block.CustomBlockEntry entry) {
+        int key = ((worldY - minY) << 8) | (z << 4) | x;
+        if (entry == null) {
+            if (customBlocks == null || !removeCustomBlock(key)) return;
+        } else {
+            if (customBlocks == null) customBlocks = new java.util.HashMap<>();
+            var old = customBlocks.get(key);
+            if (old != null && old.samePlacement(entry) && old.key().equals(entry.key())) {   // 데이터만: 보이는 것·높이 지도와 무관하다 — 본문 캐시는 그대로
+                customBlocks.put(key, entry);
+                dirty = true;
+                return;
+            }
+            removeCustomBlock(key);
+            customBlocks.put(key, entry);
+        }
+        dirty = true;
+        touch();   // 보이는 상태가 바뀔 수 있다(다른 모양 종류) — 본문 캐시를 버린다
+    }
+
+    /** 표시가 하나라도 있는가. */
+    public boolean hasCustomBlocks() { return customBlocks != null && !customBlocks.isEmpty(); }
+
+    /** 표시를 칸 열쇠와 함께 훑는다(사본 위에서 — 처리기가 표시를 바꿔도 된다). */
+    public void forEachCustomBlock(CustomBlockVisitor v) {
+        if (customBlocks == null || customBlocks.isEmpty()) return;
+        for (var e : java.util.List.copyOf(customBlocks.entrySet())) {
+            int k = e.getKey();
+            v.visit(k & 15, minY + (k >>> 8), (k >>> 4) & 15, e.getValue());
+        }
+    }
+
+    /** p 인 상태의 칸마다(청크 안 x·z, 절대 y). 팔레트에 그런 상태가 없는 섹션은 건너뛴다. 도는 동안 칸을 바꾸지 않는다. */
+    public void forEachBlock(java.util.function.IntPredicate p, BlockVisitor v) {
+        for (int i = 0; i < sectionCount; i++) {
+            ChunkSection s = sections[i];
+            if (!s.maybeHasBlock(p)) continue;
+            for (int c = 0; c < 4096; c++) if (p.test(s.blockAt(c))) v.visit(c & 15, minY + (i << 4) + (c >>> 8), (c >>> 4) & 15);
+        }
+    }
+
+    @FunctionalInterface
+    public interface BlockVisitor {
+        void visit(int lx, int worldY, int lz);
+    }
+
+    @FunctionalInterface
+    public interface CustomBlockVisitor {
+        void visit(int lx, int worldY, int lz, org.domi.furnace.server.block.CustomBlockEntry entry);
+    }
+
+    /** 저장용: 표시 목록(청크 영속 데이터의 {@code furnace:custom_blocks} 값 — {pos: [x,y,z], id, data?, block_entity?, generated?}), 없으면 null. chunkX·chunkZ 는 절대 좌표용. */
+    public org.domi.furnace.server.net.io.nbt.NbtList customBlocksNbt(int chunkX, int chunkZ) {
+        if (customBlocks == null || customBlocks.isEmpty()) return null;
+        var list = new org.domi.furnace.server.net.io.nbt.NbtList(org.domi.furnace.server.net.io.nbt.NbtIo.TAG_COMPOUND);
+        var sorted = new java.util.TreeMap<>(customBlocks);   // 저장 결과가 해시 순서에 따라 흔들리지 않게
+        for (var e : sorted.entrySet()) {
+            int k = e.getKey();
+            var c = new org.domi.furnace.server.net.io.nbt.NbtCompound();
+            c.putIntArray("pos", new int[] {(chunkX << 4) | (k & 15), minY + (k >>> 8), (chunkZ << 4) | ((k >>> 4) & 15)});
+            e.getValue().write(c);
+            if (e.getValue().cell().awaitingCopied()) c.putByte("generated", (byte) 1);
+            list.add(c);
+        }
+        return list;
+    }
+
+    /** 불러오기: customBlocksNbt 꼴 목록을 표시로. 높이 밖·꼴이 틀린 줄은 건너뛴다. */
+    public void loadCustomBlocks(org.domi.furnace.server.net.io.nbt.NbtList list) {
+        for (Object o : list.items()) {
+            if (!(o instanceof org.domi.furnace.server.net.io.nbt.NbtCompound c) || !(c.tags().get("pos") instanceof int[] p) || p.length != 3
+                    || !(c.tags().get("id") instanceof String id)) continue;
+            if (p[1] < minY || p[1] > maxY()) continue;
+            var data = c.tags().get("data") instanceof org.domi.furnace.server.net.io.nbt.NbtCompound d ? d : null;
+            if (customBlocks == null) customBlocks = new java.util.HashMap<>();
+            var be = c.tags().get("block_entity") instanceof org.domi.furnace.server.net.io.nbt.NbtCompound d ? d : null;
+            var entry = org.domi.furnace.server.block.CustomBlockEntry.loaded(id, data, be);
+            entry.cell().awaitingCopied(c.contains("generated"));
+            customBlocks.put(((p[1] - minY) << 8) | ((p[2] & 15) << 4) | (p[0] & 15), entry);
+        }
+    }
+
     // POI(poi/ 지역 파일). poiNbt 는 디스크에서 읽은 원본(복구 전), poi 는 블록과 맞춘 뒤의 것. 복사본에는 따라가지 않는다.
     private org.domi.furnace.server.net.io.nbt.NbtCompound poiNbt;
     private org.domi.furnace.server.world.poi.PoiChunk poi;
@@ -968,6 +1090,15 @@ public final class ChunkColumn {
 
     public void inhabitedTime(long t) { this.inhabitedTime = t; }
 
+    /** 바닐라 ChunkAccess#setInhabitedTime. 소유 스레드에서만(이식 줄 kind=chunk 가 주인 region 으로 넘긴다). */
+    public void setInhabitedTime(long t) { this.inhabitedTime = t; }
+
+    /** 바닐라 ChunkAccess#incrementInhabitedTime(틱마다 Region 이 1 올리는 것과 같은 식). */
+    public void incrementInhabitedTime(long t) { this.inhabitedTime += t; }
+
+    /** 바닐라(Paper) ChunkAccess#isUnsaved: 저장할 변경이 있는가 — Furnace 는 dirty 가 그 뜻이다. */
+    public boolean isUnsaved() { return dirty; }
+
     public java.util.Map<Long, org.domi.furnace.server.block.entity.BlockEntity> blockEntities() {
         return blockEntities;
     }
@@ -981,6 +1112,7 @@ public final class ChunkColumn {
     public void setBlock(int x, int worldY, int z, int stateId) {
         int local = worldY - minY;
         int old = ownSection(local >> 4).setBlockAt(cellIndex(x, local & 15, z), stateId, true);
+        if (customBlocks != null && old != stateId) removeCustomBlock((local << 8) | (z << 4) | x);   // 상태가 바뀌면 사용자 블록 표시도 빠진다
         if (fixedHeights != null && old != stateId) fixedUpdateAll(x, worldY, z, stateId);
         oceanFloor[z * 16 + x] = UNSET_HEIGHT;
         motionBlocking[z * 16 + x] = UNSET_HEIGHT;
@@ -1010,7 +1142,8 @@ public final class ChunkColumn {
     public int setSectionStateRaw(int sectionIndex, int cellIndex, int stateId, boolean vanillaCounts) {
         fixHeightmaps();
         int old = ownSection(sectionIndex).setBlockAt(cellIndex, stateId, vanillaCounts);
-        if (old != stateId) importedUnsaved = true;   // 저장 표시 없는 내용 변경(D3)
+        if (old != stateId) importedUnsaved = true;
+        if (customBlocks != null && old != stateId) removeCustomBlock((sectionIndex << 12) | cellIndex);   // 저장 표시 없는 내용 변경(D3)
         touch();
         return old;
     }
@@ -1078,8 +1211,18 @@ public final class ChunkColumn {
         dirty = true;
         touch();
     }
-    public byte[] cachedSerializedBody() { return cachedSerializedBody; }
-    public void cachedSerializedBody(byte[] body) { this.cachedSerializedBody = body; }
+    /** 청크 패킷 본문 캐시. 만들 때의 모양 세대가 지금과 다르면 없는 것으로 본다(사용자 블록·바닐라 블록의 보이는 상태가 달라짐). */
+    public byte[] cachedSerializedBody() {
+        byte[] b = cachedSerializedBody;
+        if (b != null && cachedBodyLooks != org.domi.furnace.server.block.CustomBlockHooks.epoch()) return null;
+        return b;
+    }
+    public void cachedSerializedBody(byte[] body) { cachedSerializedBody(body, org.domi.furnace.server.block.CustomBlockHooks.epoch()); }
+    /** looks: 본문 스냅샷을 뜰 때의 {@link org.domi.furnace.server.block.CustomBlockHooks#epoch()}. */
+    public void cachedSerializedBody(byte[] body, int looks) {
+        this.cachedSerializedBody = body;
+        this.cachedBodyLooks = looks;
+    }
     public java.util.concurrent.CompletableFuture<byte[]> inflightSerializedBody() { return inflightSerializedBody; }
     public void inflightSerializedBody(java.util.concurrent.CompletableFuture<byte[]> f) { this.inflightSerializedBody = f; }
     public int bodyWaits() { return bodyWaits; }

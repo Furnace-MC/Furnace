@@ -117,7 +117,7 @@ public final class PlayerSleeping {
 
     /** LivingEntity.startSleeping: 내리고, 침대를 점유, 자는 자세, 침대 위(0.5, 0.6875, 0.5), 멈춤. 자세·자는 칸은 다음 동기화에 보낸다. */
     static void startSleeping(Player p, ChunkLevel level, Pos pos) {
-        if (p.vehicle() != null) Entity.stopRidingForced(p);
+        if (p.vehicle() != null) org.domi.furnace.server.entity.Entity.stopRidingForced(p, org.domi.furnace.api.event.entity.DismountReason.SLEEP);
         int st = level.getBlockState(pos);
         if (B.isTag(st, "minecraft:beds")) level.setBlock(pos, B.prop("occupied").with(st, true), 3);
         p.setPosRaw(pos.x() + 0.5, pos.y() + 0.6875, pos.z() + 0.5);
@@ -140,7 +140,7 @@ public final class PlayerSleeping {
         stopSleeping(p, level);
         if (updateLevelList && level != null) level.updateSleepingPlayerList();
         p.sleepCounter(wakeImmediately ? 0 : 100);
-        p.teleportTo(p.x(), p.y(), p.z(), p.yaw(), p.pitch());
+        p.teleportTo(p.x(), p.y(), p.z(), p.yaw(), p.pitch(), "EXIT_BED");
         if (wasSleeping) p.vitals().env().gameEvents().playerBedLeave(p, level != null ? level.dimension() : p.dimension(), bed);   // 플러그인 PlayerBedLeaveEvent
     }
 
@@ -207,7 +207,10 @@ public final class PlayerSleeping {
      */
     public static void tick(Player p, ChunkLevel level) {
         if (p.isSleeping()) {
-            p.sleepCounter(Math.min(100, p.sleepCounter() + 1));
+            int next = p.sleepCounter() + 1;
+            // 플러그인 PlayerDeepSleepEvent(Paper Player.tick: 증가 직후 카운터가 정확히 100): 취소하면 카운터를 Integer.MIN_VALUE 로 보낸다
+            if (next == 100 && !level.gameEvents().playerDeepSleep(p)) next = Integer.MIN_VALUE;
+            p.sleepCounter(Math.min(100, next));
             if (isDay(level)) stopSleepInBed(p, level, false, true);
             else if (level.gameTime() % 20 == 0) refreshStandUp(p, level);
         } else if (p.sleepCounter() > 0) {

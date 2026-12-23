@@ -245,7 +245,7 @@ class NmsDetachedBukkitEntityTest {
 
             seen.clear();
             Entity g = create("minecraft:cow", 0.5, 59.5);
-            g.generation = true;
+            g.furnaceSetGenerationField(true);
             g.getBukkitEntity().remove();
             assertEquals(List.of(), seen, "월드 생성 중에는 원인이 없다(Paper CraftEntity#remove)");
             assertTrue(g.isRemoved());
@@ -267,7 +267,7 @@ class NmsDetachedBukkitEntityTest {
             if (cancelSlow[0] && ev.getModifiedType() == org.bukkit.potion.PotionEffectType.SLOWNESS) ev.setCancelled(true);
         }, org.bukkit.event.EventPriority.NORMAL, NmsBlockPlaceTest.fakePlugin(), false);
         org.bukkit.event.entity.EntityPotionEffectEvent.getHandlerList().register(rl);
-        try {
+        try (var main = org.domi.furnace.compat.thread.PrimaryThread.enter()) {   // Paper 주 스레드에서 도는 플러그인 코드처럼(동기 이벤트를 부른다)
             assertTrue(b.addPotionEffect(new org.bukkit.potion.PotionEffect(org.bukkit.potion.PotionEffectType.SPEED, 200, 1)));
             assertTrue(b.addPotionEffect(new org.bukkit.potion.PotionEffect(org.bukkit.potion.PotionEffectType.SLOWNESS, 200, 0)), "Paper addPotionEffect 는 취소돼도 true");
             assertTrue(b.hasPotionEffect(org.bukkit.potion.PotionEffectType.SPEED));
@@ -300,7 +300,7 @@ class NmsDetachedBukkitEntityTest {
             ev.setOverride(false);   // 센 효과가 덮을 때지만 처리기가 막는다
         }, org.bukkit.event.EventPriority.NORMAL, NmsBlockPlaceTest.fakePlugin(), false);
         org.bukkit.event.entity.EntityPotionEffectEvent.getHandlerList().register(rl);
-        try {
+        try (var main = org.domi.furnace.compat.thread.PrimaryThread.enter()) {   // Paper 주 스레드에서 도는 플러그인 코드처럼(동기 이벤트를 부른다)
             b.addPotionEffect(new org.bukkit.potion.PotionEffect(org.bukkit.potion.PotionEffectType.SPEED, 100, 0));
             b.addPotionEffect(new org.bukkit.potion.PotionEffect(org.bukkit.potion.PotionEffectType.SPEED, 200, 3));
             assertEquals(0, b.getPotionEffect(org.bukkit.potion.PotionEffectType.SPEED).getAmplifier(), "덮기를 막아 약한 효과가 남는다");
@@ -309,6 +309,33 @@ class NmsDetachedBukkitEntityTest {
             assertEquals(List.of(), seen);
             assertEquals(0, on(() -> b.getPotionEffect(org.bukkit.potion.PotionEffectType.SPEED).getAmplifier()), "넣은 엔티티에도 덮은 결과");
             on(() -> { b.remove(); return null; });
+        } finally {
+            org.bukkit.event.entity.EntityPotionEffectEvent.getHandlerList().unregister(rl);
+        }
+    }
+
+    /**
+     * 비동기 작업에서 월드 밖 엔티티 효과를 바꾸면 효과 이벤트는 세션 잠금 안에서 난다 — 넘기면 처리기가 그 엔티티를 읽으며 같은 잠금을 기다려 전역이 멈춘다.
+     * 잠금을 쥔 스레드는 넘기지 않으므로 Paper 처럼 예외로 곧 끝난다(PR 706 재검토 필수 1).
+     */
+    @Test
+    void aDetachedPotionChangeOnAnAsyncThreadDoesNotStallTheServer() throws Exception {
+        Entity cow = create("minecraft:cow", -6.5, 3.5);
+        var b = (org.bukkit.craftbukkit.entity.CraftLivingEntity) cow.getBukkitEntity();
+        var rl = new org.bukkit.plugin.RegisteredListener(new org.bukkit.event.Listener() {}, (l, e) -> ((org.bukkit.event.entity.EntityPotionEffectEvent) e).getEntity().getLocation(),
+                org.bukkit.event.EventPriority.NORMAL, NmsBlockPlaceTest.fakePlugin(), false);
+        org.bukkit.event.entity.EntityPotionEffectEvent.getHandlerList().register(rl);
+        try {
+            var outcome = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return b.addPotionEffect(new org.bukkit.potion.PotionEffect(org.bukkit.potion.PotionEffectType.SPEED, 200, 1)) ? "added" : "refused";
+                } catch (IllegalStateException e) {
+                    return e.getMessage();
+                }
+            }, r -> new Thread(r, "plugin-async").start()).get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("EntityPotionEffectEvent may only be triggered synchronously.", outcome);
+            assertEquals("ok", server.onGlobal(() -> "ok"), "전역이 멈추지 않았다");
+            assertEquals("ok", on(() -> "ok"), "region 이 멈추지 않았다");
         } finally {
             org.bukkit.event.entity.EntityPotionEffectEvent.getHandlerList().unregister(rl);
         }
@@ -323,7 +350,7 @@ class NmsDetachedBukkitEntityTest {
         var rl = new org.bukkit.plugin.RegisteredListener(new org.bukkit.event.Listener() {}, (l, e) -> seen.add("x"),
                 org.bukkit.event.EventPriority.NORMAL, NmsBlockPlaceTest.fakePlugin(), false);
         org.bukkit.event.entity.EntityPotionEffectEvent.getHandlerList().register(rl);
-        try {
+        try (var main = org.domi.furnace.compat.thread.PrimaryThread.enter()) {   // Paper 주 스레드에서 도는 플러그인 코드처럼(동기 이벤트를 부른다)
             b.addPotionEffect(new org.bukkit.potion.PotionEffect(org.bukkit.potion.PotionEffectType.SPEED, 200, 1));
             assertEquals(1, seen.size());
             b.remove();
@@ -515,6 +542,59 @@ class NmsDetachedBukkitEntityTest {
         assertSame(existing, Bukkit.getEntity(id));
         assertTrue(d.furnaceHandle() instanceof DetachedEntityHandle);
         on(() -> { existing.remove(); return null; });
+    }
+
+    // ------------------------------------------------------------------ 플러그인 하위 클래스 생성자가 넣기 전에 부르는 것 (GSit /sit)
+
+    @Test
+    void getAttributeOfADetachedLivingEntityReadsWritesAndReplaysWhenAdded() {
+        var pig = (net.minecraft.world.entity.LivingEntity) create("minecraft:pig", 0.5, 28.5);
+        var max = net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH;
+        var inst = pig.getAttribute(max);
+        assertNotNull(inst, "월드 밖 엔티티도 종류가 가진 속성을 준다");
+        assertEquals(10.0, inst.getBaseValue(), "돼지 기본 체력");
+        inst.setBaseValue(33.0);
+        assertEquals(33.0, pig.getAttributeValue(max), "월드 밖 읽기");
+        assertNull_(pig.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.FLYING_SPEED), "가지지 않은 속성은 null");
+        assertTrue(on(() -> level.addFreshEntity(pig, SpawnReason.CUSTOM)));
+        var s = (org.domi.furnace.server.entity.LivingEntity) serverEntity(pig.getBukkitEntity().getUniqueId());
+        assertEquals(33.0, s.attributes().get(org.domi.furnace.server.attribute.Attribute.MAX_HEALTH).baseValue(), "재생된 값");
+        on(() -> { pig.getBukkitEntity().remove(); return null; });
+    }
+
+    @Test
+    void setNoAiOfADetachedMobIsReplayedWhenAdded() {
+        var pig = (net.minecraft.world.entity.Mob) create("minecraft:pig", 0.5, 29.5);
+        pig.setNoAi(true);
+        assertTrue(on(() -> level.addFreshEntity(pig, SpawnReason.CUSTOM)));
+        var s = (org.domi.furnace.server.entity.Mob) serverEntity(pig.getBukkitEntity().getUniqueId());
+        assertTrue(on(s::isNoAi), "넣을 때 재생된 setNoAi");
+        on(() -> { pig.getBukkitEntity().remove(); return null; });
+    }
+
+    @Test
+    void playerStandingDimensionsAndResetPositionExist() throws Exception {
+        // 필드는 늘 있다(GSit 같은 하위 클래스가 getstatic). 값은 EntityDimensions 몸통이 살아 있는 빌드에서만 채워진다(아니면 null — Player 초기화 보호)
+        var field = net.minecraft.world.entity.player.Player.class.getField("STANDING_DIMENSIONS");
+        assertTrue(java.lang.reflect.Modifier.isStatic(field.getModifiers()) && java.lang.reflect.Modifier.isFinal(field.getModifiers()));
+        var dims = net.minecraft.world.entity.player.Player.STANDING_DIMENSIONS;
+        if (dims != null) {
+            assertEquals(0.6F, dims.width(), 0.0F);
+            assertEquals(1.8F, dims.height(), 0.0F);
+            assertEquals(1.62F, dims.eyeHeight(), 0.0F);
+        }
+        var handle = ((org.bukkit.craftbukkit.entity.CraftPlayer) Compat.player(tp.player())).getHandle();
+        var sp = ((org.domi.furnace.server.plugin.PlayerHandle) tp.player()).handle();
+        try {
+            Object st = sp.moveState;
+            var f = st.getClass().getDeclaredField("lastGoodX");
+            f.setAccessible(true);
+            f.setDouble(st, -12345.0);
+            handle.connection.resetPosition();
+            assertEquals(sp.x(), f.getDouble(st), 1.0E-9, "처음·마지막 좋은 위치가 지금 위치로");
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static void assertNull_(Object o, String msg) { org.junit.jupiter.api.Assertions.assertNull(o, msg); }
@@ -724,7 +804,8 @@ class NmsDetachedBukkitEntityTest {
     void everyStateMethodHasExactlyOnePolicy() {
         List<String> missing = new ArrayList<>();
         List<String> known = new ArrayList<>();
-        for (Class<?> c : new Class<?>[] {EntityState.class, org.domi.furnace.api.entity.EntityValues.class, LivingEntityState.class, org.domi.furnace.api.entity.LivingValues.class, ArmorStandState.class, org.domi.furnace.api.entity.MobState.class, org.domi.furnace.api.entity.ExplosiveState.class, AttributeInstance.class}) {
+        for (Class<?> c : new Class<?>[] {EntityState.class, org.domi.furnace.api.entity.EntityValues.class, LivingEntityState.class, org.domi.furnace.api.entity.LivingValues.class, ArmorStandState.class, org.domi.furnace.api.entity.MobState.class, org.domi.furnace.api.entity.ExplosiveState.class, AttributeInstance.class,
+                org.domi.furnace.api.entity.AreaEffectCloudState.class, org.domi.furnace.api.entity.DisplayState.class, org.domi.furnace.api.entity.EvokerFangsState.class, org.domi.furnace.api.entity.ExperienceOrbState.class, org.domi.furnace.api.entity.LeashableState.class, org.domi.furnace.api.entity.LightningState.class, org.domi.furnace.api.entity.ObjectState.class, org.domi.furnace.api.entity.ProjectileState.class, org.domi.furnace.api.entity.VehicleState.class}) {
             for (Method m : c.getDeclaredMethods()) {
                 if (Modifier.isStatic(m.getModifiers())) continue;
                 String k = DetachedEntityHandle.key(m);

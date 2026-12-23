@@ -117,7 +117,10 @@ public class Frog extends Animal {
 
     @Override
     public void spawnChildFromBreeding(ChunkLevel level, Animal partner) {
-        finalizeBreeding(level, partner, null);
+        Integer xp = fertilizeEgg(partner);
+        if (xp != null && xp < 0) return;
+        if (xp == null) finalizeBreeding(level, partner, null);
+        else finalizeBreeding(level, partner, null, null, xp);
         getBrain().setMemory(MemoryModuleType.IS_PREGNANT, Unit.INSTANCE);
     }
 
@@ -152,6 +155,12 @@ public class Frog extends Animal {
         } else {
             super.travel(inX, inY, inZ);
         }
+    }
+
+    /** Frog.updateWalkAnimation: 점프 애니메이션 중이 아니면 min(거리×25, 1), 아니면 0 → 0.4. 점프 애니메이션 상태는 클라이언트만 시작하므로 서버에서는 늘 시작 전이다. */
+    @Override
+    protected void updateWalkAnimation(float distance) {
+        walkAnimation.update(Math.min(distance * 25.0F, 1.0F), 0.4F);
     }
 
     public static boolean canEat(Targetable t) {

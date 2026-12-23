@@ -76,7 +76,7 @@ public class Zombie extends Monster {
         goalSelector.addGoal(7, new WaterAvoidingRandomStrollGoal(this, 1.0));
         targetSelector.addGoal(1, new HurtByTargetGoal(this).setAlertOthers(ZombifiedPiglin.class));
         targetSelector.addGoal(2, new NearestAttackableTargetGoal(this, Player.class, true));
-        targetSelector.addGoal(3, new NearestAttackableTargetGoal(this, PathfinderMob.class, false, Villager::isAbstractVillager));
+        targetSelector.addGoal(3, new NearestAttackableTargetGoal(this, AbstractVillager.class, false, Villager::isAbstractVillager));
         targetSelector.addGoal(3, new NearestAttackableTargetGoal(this, IronGolem.class, true));
         targetSelector.addGoal(5, new NearestAttackableTargetGoal(this, Turtle.class, 10, true, false, Turtle.BABY_ON_LAND_SELECTOR));
     }
@@ -121,8 +121,8 @@ public class Zombie extends Monster {
      * 확률(지원군 속성)로 7~40칸 밖에 좀비를 불러온다. 부른 쪽은 -0.05, 불려온 쪽은 -0.05 의 영구 보정.
      */
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
-        if (!super.hurtBy(source, amount, attacker)) return false;
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
+        if (!super.hurtByBody(source, amount, attacker)) return false;
         if (level == null) return false;
         Targetable target = getTarget();
         if (target == null) target = attacker;
@@ -176,8 +176,7 @@ public class Zombie extends Monster {
         if (hit) {
             float f = level.getCurrentDifficultyAt(blockPosition()).effectiveDifficulty();
             if (getItemBySlot(EquipmentSlot.MAINHAND).isEmpty() && isOnFire() && random.nextFloat() < f * 0.3F) {
-                if (t instanceof Entity e) e.igniteForSeconds(2 * (int) f);
-                else if (t instanceof Player pl) pl.igniteForSecondsLater(2 * (int) f);
+                Combust.byEntity(level, t, this, 2 * (int) f);   // Paper EntityCombustByEntityEvent(좀비, 대상)
             }
         }
         return hit;

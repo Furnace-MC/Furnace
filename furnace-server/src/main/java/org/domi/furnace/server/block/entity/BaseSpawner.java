@@ -151,6 +151,12 @@ public abstract class BaseSpawner {
                     org.domi.furnace.server.entity.spawn.SpawnReason.SPAWNER, at, level.random())) {
                 continue;
             }
+            var pre = level.gameEvents().preSpawnerSpawn(level.dimension(), x, y, z, id, pos);
+            if (pre != org.domi.furnace.server.plugin.GameEvents.PreSpawn.GO) {   // Paper: 스폰한 것처럼 다음 주기를 기다린다
+                spawned = true;
+                if (pre == org.domi.furnace.server.plugin.GameEvents.PreSpawn.ABORT) break;
+                continue;
+            }
             Entity e = loadEntityRecursive(level, tag, en -> {
                 en.moveTo(x, y, z, en.yRot(), en.xRot());
                 return en;
@@ -166,6 +172,7 @@ public abstract class BaseSpawner {
                 delay(level, pos);
                 return;
             }
+            e.preserveMotion = true;   // Paper: 스폰 데이터의 Motion 을 남긴다
             e.moveTo(e.x(), e.y(), e.z(), random.nextFloat() * 360.0F, 0.0F);
             if (e instanceof Mob mob) {
                 if (sd.lightLimits() == null && !mob.checkSpawnRules(level, org.domi.furnace.server.entity.spawn.SpawnReason.SPAWNER)
@@ -181,14 +188,17 @@ public abstract class BaseSpawner {
                 if (onlyId) mob.finalizeSpawnGroup(level.random(), level.getCurrentDifficultyAt(mob.blockPosition()), null);
                 if (sd.equipment() instanceof NbtCompound eq) mob.equip(level, eq);
             }
-            if (!level.addFreshEntityWithPassengers(e.spawnReason("SPAWNER"))) {
+            e.spawnedViaMobSpawner = true;
+            e.spawnReason("SPAWNER");
+            spawned = true;   // Paper: 이벤트를 취소해도 스폰한 것처럼 다음 주기를 기다린다
+            if (!level.gameEvents().spawnerSpawn(e, level.dimension(), level.getBlockEntity(pos) instanceof SpawnerBlockEntity ? pos : null)) continue;
+            if (!level.addFreshEntityWithPassengers(e)) {
                 delay(level, pos);
                 return;
             }
             level.levelEvent(null, 2004, pos, 0);
             level.gameEventFrom("minecraft:entity_place", at, e, level.getBlockState(at));
             if (e instanceof Mob mob) mob.spawnAnim();
-            spawned = true;
         }
         if (spawned) delay(level, pos);
     }
@@ -298,6 +308,28 @@ public abstract class BaseSpawner {
 
     /** onEventTriggered: 1 이면 참(서버에서는 아무것도 바꾸지 않는다). */
     public boolean onEventTriggered(int type) { return type == 1; }
+
+    /** Paper {@code setNextSpawnData(level, pos, data)}: 코덱 꼴(entity·custom_spawn_rules·equipment)의 태그로 다음 스폰 데이터를 바꾼다. 틀린 꼴이면 false(바꾸지 않는다). */
+    public boolean setNextSpawnDataTag(BlockLevel level, Pos pos, NbtCompound tag) {
+        SpawnData d = SpawnData.parse(tag);
+        if (d == null) return false;
+        setNextSpawnData(level, pos, d);
+        return true;
+    }
+
+    /** Paper {@code spawnPotentials = list}: {@code [{data, weight}]} 꼴의 목록으로 후보를 바꾼다. 틀린 꼴이면 false(바꾸지 않는다). */
+    public boolean setSpawnPotentialsTag(NbtList l) {
+        List<Weighted> list = new ArrayList<>();
+        if (l.size() > 0 && l.elementType() != NbtIo.TAG_COMPOUND) return false;
+        for (Object o : l.items()) {
+            if (!(o instanceof NbtCompound c) || !(c.tags().get("weight") instanceof Number w) || w.intValue() < 0) return false;
+            SpawnData d = SpawnData.parse(c.tags().get("data"));
+            if (d == null) return false;
+            list.add(new Weighted(d, w.intValue()));
+        }
+        spawnPotentials = list;
+        return true;
+    }
 
     public void load(NbtCompound tag) {
         // Paper(Mob-Spawner-API-Enhancements): short 를 넘는 지연은 Paper.* int 키에 — 바닐라 저장물에는 없는 키라 바닐라 동작은 그대로

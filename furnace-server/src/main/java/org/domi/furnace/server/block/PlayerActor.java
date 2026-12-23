@@ -73,6 +73,7 @@ public class PlayerActor implements BlockActor {
     private int pendingOpenBook = -1;
 
     @Override public void openBook(int hand) {
+        if (!player.vitals().env().gameEvents().playerOpenBook(player, hand)) return;   // 플러그인 PlayerOpenBookEvent
         if (changed[hand]) pendingOpenBook = hand;
         else player.send(new org.domi.furnace.server.net.protocol.play.OpenBook(hand));
     }
@@ -97,6 +98,18 @@ public class PlayerActor implements BlockActor {
         if (!(level instanceof ChunkLevel cl)) return null;
         var problem = org.domi.furnace.server.entity.PlayerSleeping.startSleepInBed(player, cl, pos);
         return problem == null ? null : problem.message();
+    }
+
+    @Override
+    public int startSleepInBedProblem(BlockLevel level, Pos pos) {
+        if (!(level instanceof ChunkLevel cl)) return -1;
+        var problem = org.domi.furnace.server.entity.PlayerSleeping.startSleepInBed(player, cl, pos);
+        return problem == null ? -1 : problem.ordinal();
+    }
+
+    @Override
+    public org.domi.furnace.server.plugin.GameEvents.BedFail bedFailEnter(BlockLevel level, Pos pos, int problem, boolean willExplode, org.domi.furnace.api.text.Text message) {
+        return level.gameEvents().playerBedFailEnter(player, level.dimension(), pos, problem, willExplode, message);
     }
 
     @Override

@@ -11,10 +11,12 @@ import java.util.function.Function;
 import org.domi.furnace.server.i18n.Lang;
 import org.domi.furnace.server.world.BlockRegistry;
 import org.domi.furnace.server.world.block.BlockShapes;
+import org.domi.furnace.server.world.gen.WorldgenPacks;
 import org.domi.furnace.server.world.gen.carver.WorldgenRandom;
 import org.domi.furnace.server.world.gen.structure.template.BlockStateTable;
 import org.domi.furnace.server.world.gen.structure.template.ProcessorLists;
 import org.domi.furnace.server.world.gen.structure.template.StructureTemplate;
+import org.domi.furnace.server.world.gen.structure.template.TemplateManager;
 
 public final class StructureEngine {
 
@@ -25,7 +27,13 @@ public final class StructureEngine {
     private final StructureRegistry registry;
     private final long seed;
     private final Set<String> possibleBiomes;
-    private final Map<String, StructureTemplate> templates = new ConcurrentHashMap<>();
+    private final WorldgenPacks packs;
+    /** 읽어 둔 템플릿. epoch 이 TemplateManager 의 것과 다르면(/reload·구조물 블록 저장) 버리고 새로 읽는다. */
+    private volatile Templates templates = new Templates(TemplateManager.epoch(), new ConcurrentHashMap<>());
+
+    private record Templates(long epoch, Map<String, StructureTemplate> byId) {}
+
+    private volatile TemplateManager templateManager;
     private final Set<String> warned = ConcurrentHashMap.newKeySet();
     private final Map<String, StructureType> types = new ConcurrentHashMap<>();
     private final Map<String, Function<StructureRegistry.Def, StructureType>> factories = new ConcurrentHashMap<>();
@@ -34,12 +42,29 @@ public final class StructureEngine {
         this.blocks = blocks;
         this.table = BlockStateTable.of(blocks);
         this.shapes = BlockShapes.of(blocks);
-        this.processorLists = new ProcessorLists(blocks);
-        this.registry = new StructureRegistry();
+        this.packs = WorldgenPacks.current();
+        this.processorLists = new ProcessorLists(blocks, packs);
+        this.registry = new StructureRegistry(packs);
         this.seed = seed;
         this.possibleBiomes = possibleBiomes;
         StructureTypes.registerAll(this);
+        // 팩의 조각 풀을 미리 읽어 잘못된 것을 시작 때 알린다(처음 쓰는 청크가 아니라)
+        for (org.domi.furnace.server.data.ResourceId id : packs.items(WorldgenPacks.Kind.TEMPLATE_POOL).keySet()) pools.pool(id.toString());
     }
+
+    /** 이 엔진이 읽는 데이터 팩 월드젠 자료(만들 때 고정). */
+    public WorldgenPacks packs() { return packs; }
+
+    /**
+     * 구조물 모양을 읽을 월드의 템플릿 저장소(바닐라 StructureTemplateManager: 월드 generated → 데이터 팩 → 내장). 붙이지 않으면(시험·임시 월드)
+     * 데이터 팩 → 내장만 본다.
+     */
+    public void templateManager(TemplateManager m) {
+        templateManager = m;
+        templates = new Templates(TemplateManager.epoch(), new ConcurrentHashMap<>());
+    }
+
+    public TemplateManager templateManager() { return templateManager; }
 
     public BlockRegistry blocks() { return blocks; }
 
@@ -116,10 +141,36 @@ public final class StructureEngine {
 
     public void setPlacedFeatureSource(java.util.function.Function<String, org.domi.furnace.server.world.gen.feature.PlacedFeature> f) { placedFeatures = f; }
 
-    public org.domi.furnace.server.world.gen.feature.PlacedFeature placedFeature(String id) { return placedFeatures.apply(id); }
+    /** 조각 풀 feature 요소의 지형지물. 읽지 못하면(없는 이름·지원하지 않는 설정) 한 번 알리고 null. */
+    public org.domi.furnace.server.world.gen.feature.PlacedFeature placedFeature(String id) {
+        try {
+            return placedFeatures.apply(id);
+        } catch (RuntimeException e) {
+            packs.warnOnce("feature " + id, () -> Lang.t("worldgen-packs.feature-failed", id, e));
+            return null;
+        }
+    }
 
+    /**
+     * 구조물 모양. 없으면 빈 템플릿이다(바닐라 getOrCreate). 저장소의 템플릿은 구조물 블록 저장이 제자리에서 고치므로 그때의 모습을 떠서 쓴다 —
+     * 같은 epoch 안에서는 늘 같은 객체를 준다.
+     */
     public StructureTemplate template(String id) {
-        return templates.computeIfAbsent(id, k -> StructureTemplate.load(blocks, k));
+        TemplateManager m = templateManager;
+        if (m != null) m.settle(id);
+        Templates t = templates;
+        long now = TemplateManager.epoch();
+        if (t.epoch() != now) templates = t = new Templates(now, new ConcurrentHashMap<>());
+        StructureTemplate have = t.byId().get(id);
+        return have != null ? have : t.byId().computeIfAbsent(id, this::loadTemplate);
+    }
+
+    private StructureTemplate loadTemplate(String id) {
+        org.domi.furnace.server.data.ResourceId rid = org.domi.furnace.server.data.ResourceId.tryParse(id);
+        if (rid == null) return StructureTemplate.empty();
+        TemplateManager m = templateManager;
+        if (m != null) return m.get(rid).map(StructureTemplate::snapshot).orElseGet(StructureTemplate::empty);
+        return TemplateManager.loadFromPacks(blocks, rid).orElseGet(() -> StructureTemplate.load(blocks, id));
     }
 
     public void registerType(String typeName, Function<StructureRegistry.Def, StructureType> factory) {
@@ -163,7 +214,7 @@ public final class StructureEngine {
         if (set.spread() != null) {
             if (!set.spread().isStructureChunk(seed, cx, cz)) return false;
         } else {
-            if (!ringsContain(set, cx, cz)) return false;
+            if (!ringsContain(set, cx, cz) || !set.rings().allows(seed, cx, cz)) return false;
         }
         StructureRegistry.ExclusionZone ez = set.exclusion();
         if (ez != null) {
@@ -283,7 +334,104 @@ public final class StructureEngine {
             if (!isStructureChunk(set, cx, cz)) continue;
             startsForSet(set, cx, cz, terrain, out);
         }
+        keepStored(cx, cz, out);
         return out;
+    }
+
+    /** 저장된 청크의 시작점 구조물 id 들(완성된 청크가 디스크에 없으면 null). */
+    public interface StoredStarts {
+        Set<String> at(int chunkX, int chunkZ);
+    }
+
+    private volatile StoredStarts storedStarts;
+
+    public void setStoredStarts(StoredStarts s) { this.storedStarts = s; }
+
+    /**
+     * 이미 저장된 청크가 시작점이면 그때 실제로 있던 구조물만 남긴다. 시작점을 이웃 청크마다 다시 계산하는 서버라, 쓰던 월드에 팩을 넣으면 옛 땅에서 시작하는
+     * 새 구조물이 새 땅 쪽만 잘려 생기기 때문이다(바닐라는 저장된 시작점을 읽으므로 옛 청크에 새 구조물이 시작되지 않는다). 팩이 없으면 계산과 저장이
+     * 늘 같아 보지 않는다.
+     */
+    private void keepStored(int cx, int cz, List<StructureStart> out) {
+        StoredStarts stored = storedStarts;
+        if (stored == null || out.isEmpty() || !packs.active()) return;
+        Set<String> ids = stored.at(cx, cz);
+        if (ids != null) out.removeIf(s -> !ids.contains(s.structureId()));
+    }
+
+    /** 새 시작점을 받아들일지 정하는 곳(플러그인 이벤트 — Paper AsyncStructureSpawnEvent). */
+    public interface StartGate {
+        /** 물어볼 이가 있는가. 거짓이면 모두 받아들인다. */
+        boolean active();
+
+        boolean allow(StructureStart start);
+    }
+
+    /** 구조물을 청크에 놓기 직전에 변형기를 묻는 곳(플러그인 이벤트 — Paper AsyncStructureGenerateEvent). */
+    public interface PlaceGate {
+        boolean active();
+
+        /** box 는 지금 쓸 수 있는 상자. 바꿀 것이 없으면 null. */
+        org.domi.furnace.server.world.gen.structure.template.PlaceHook open(org.domi.furnace.server.world.gen.feature.FeatureWorldView view, StructureStart start,
+                org.domi.furnace.api.event.world.StructureGenerateEvent.Cause cause, BoundingBox box, int cx, int cz);
+    }
+
+    private volatile PlaceGate placeGate;
+
+    public void placeGate(PlaceGate g) { this.placeGate = g; }
+
+    public PlaceGate placeGate() { return placeGate; }
+
+    private volatile StartGate startGate;
+
+    public void startGate(StartGate g) { this.startGate = g; }
+
+    /** 같은 월드의 생성기를 갈아 끼울 때: 이벤트를 묻는 곳을 물려받는다. */
+    public void gatesFrom(StructureEngine old) {
+        startGate = old.startGate;
+        placeGate = old.placeGate;
+    }
+
+    /** 시작점 하나에 대한 결정. 묻는 중이면 답이 아직 없다. */
+    private record Decision(Thread by, java.util.concurrent.CompletableFuture<Boolean> answer) {}
+
+    private record StartKey(String id, int chunkX, int chunkZ) {}
+
+    private final Map<StartKey, Decision> decisions = new ConcurrentHashMap<>();
+
+    /**
+     * Paper ChunkGenerator.tryGenerateStructure 의 AsyncStructureSpawnEvent 자리: 거절된 시작점을 뺀다(다른 후보로 바꾸지 않는다).
+     * 이 서버는 같은 시작점을 이웃 청크마다 다시 계산하므로 시작점마다 한 번만 묻고, 거절은 월드에 남겨({@link StructureReferences#refuse})
+     * 서버를 다시 켜거나 플러그인이 빠진 뒤에도 옛 땅의 거절된 구조물이 새 땅에서 잘려 나오지 않게 한다.
+     */
+    public void dropRefused(List<StructureStart> out) {
+        if (out.isEmpty()) return;
+        if (references.anyRefused()) out.removeIf(s -> references.refused(s.structureId(), s.chunkX(), s.chunkZ()));
+        StartGate gate = startGate;
+        if (gate != null && gate.active()) out.removeIf(s -> !allowed(gate, s));
+    }
+
+    private boolean allowed(StartGate gate, StructureStart s) {
+        StartKey key = new StartKey(s.structureId(), s.chunkX(), s.chunkZ());
+        Decision mine = new Decision(Thread.currentThread(), new java.util.concurrent.CompletableFuture<>());
+        Decision before = decisions.putIfAbsent(key, mine);
+        if (before != null) {
+            // 처리기 안에서 같은 시작점을 다시 물으면(구조물 찾기 등) 자기 답을 기다리지 않는다
+            return !before.answer().isDone() && before.by() == Thread.currentThread() || before.answer().join();
+        }
+        boolean allow = true;
+        try {
+            // 이미 있는 시작점(저장됐거나 불러온 청크)은 다시 묻지 않는다 — 바닐라는 저장된 시작점을 읽는다
+            StoredStarts stored = storedStarts;
+            Set<String> ids = references.knownOrMinus(s.structureId(), s.chunkX(), s.chunkZ()) >= 0 || stored == null ? null : stored.at(s.chunkX(), s.chunkZ());
+            if (ids != null) allow = ids.contains(s.structureId());
+            else if (references.knownOrMinus(s.structureId(), s.chunkX(), s.chunkZ()) < 0) allow = gate.allow(s);
+            if (!allow) references.refuse(s.structureId(), s.chunkX(), s.chunkZ());
+        } finally {
+            mine.answer().complete(allow);
+            decisions.put(key, new Decision(null, mine.answer()));   // 물은 스레드를 붙들지 않는다
+        }
+        return allow;
     }
 
     /** createStructures 의 세트 하나 부분 — 가중치 순서로 하나를 고른다(세트마다 난수가 따로라 세트별로 떼어 계산해도 같다). */
@@ -342,6 +490,8 @@ public final class StructureEngine {
         if (cached != null) return cached.isEmpty() ? null : cached;
         List<StructureStart> out = new ArrayList<>(1);
         startsForSet(set, cx, cz, terrain, out);
+        keepStored(cx, cz, out);
+        dropRefused(out);
         String id = out.isEmpty() ? "" : out.get(0).structureId();
         if (setStartCache.size() > (1 << 16)) setStartCache.clear();
         setStartCache.put(key, id);

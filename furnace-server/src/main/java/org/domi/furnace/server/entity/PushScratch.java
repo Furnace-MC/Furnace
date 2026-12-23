@@ -20,14 +20,19 @@ public final class PushScratch {
     private CollisionRule myRule = CollisionRule.ALWAYS;
 
     private final Consumer<Entity> entityVisitor = e -> {
-        if (e == self || e.isSpectator() || !e.isPushable()) return;
+        if (e == self || e.isSpectator() || !e.isPushable() || e.collisionExempt(self) || exempts(self, e)) return;
         if (!teams || teamAllows(e.getTeam())) entities.add(e);
     };
 
     private final Consumer<Player> playerVisitor = p -> {
-        if (p == self || !p.isPushableByEntities()) return;   // Player.isPushable = LivingEntity.isPushable
+        if (p == self || !p.isPushableByEntities() || p.collisionExempt(self) || exempts(self, p)) return;   // Player.isPushable = LivingEntity.isPushable
         if (!teams || teamAllows(p.team())) players.add(p);
     };
+
+    /** CraftBukkit canCollideWithBukkit 의 예외 목록 쪽: 미는 쪽 목록에 후보가 있는가(후보 쪽 목록은 후보가 스스로 본다). */
+    static boolean exempts(Rider pusher, Rider candidate) {
+        return pusher instanceof Player p ? p.collisionExempt(candidate) : ((Entity) pusher).collisionExempt(candidate);
+    }
 
     /** EntitySelector.pushableBy 의 팀 충돌 규칙(서버 쪽: 항상 검사). */
     private boolean teamAllows(PlayerTeam other) {
@@ -66,10 +71,25 @@ public final class PushScratch {
         return n;
     }
 
+    /** EntityCollideEvent 를 듣는 곳이 있을 때만 게임 이벤트 자리, 없으면 null. */
+    private static org.domi.furnace.server.plugin.GameEvents watcher(LivingEntity pusher) {
+        var level = pusher.level();
+        if (level == null) return null;
+        var ge = level.gameEvents();
+        return ge.watchesCollide() ? ge : null;
+    }
+
     /** 생물 pusher 가 후보마다 doPush(후보)(기본 후보.push(pusher)). 플레이어 후보는 클라이언트 권위라 pusher 쪽 몫만 받는다. */
     public void pushAllBy(LivingEntity pusher) {
-        for (int i = 0, c = entities.size(); i < c; i++) pusher.doPush(entities.get(i));
-        for (int i = 0, c = players.size(); i < c; i++) pusher.doPush(players.get(i));
+        var watch = watcher(pusher);
+        for (int i = 0, c = entities.size(); i < c; i++) {
+            Entity e = entities.get(i);
+            if (watch == null || watch.entityCollide(pusher, e)) pusher.doPush(e);
+        }
+        for (int i = 0, c = players.size(); i < c; i++) {
+            Player p = players.get(i);
+            if (watch == null || watch.entityCollide(pusher, p)) pusher.doPush(p);
+        }
     }
 
     /**
@@ -80,17 +100,18 @@ public final class PushScratch {
      */
     public void pushCappedBy(LivingEntity pusher, int max) {
         pusher.numCollisions = Math.max(0, pusher.numCollisions - max);
+        var watch = watcher(pusher);
         for (int i = 0, c = entities.size(); i < c && pusher.numCollisions < max; i++) {
             Entity e = entities.get(i);
             e.numCollisions++;
             pusher.numCollisions++;
-            pusher.doPush(e);
+            if (watch == null || watch.entityCollide(pusher, e)) pusher.doPush(e);
         }
         for (int i = 0, c = players.size(); i < c && pusher.numCollisions < max; i++) {
             Player p = players.get(i);
             countPlayer(p);
             pusher.numCollisions++;
-            pusher.doPush(p);
+            if (watch == null || watch.entityCollide(pusher, p)) pusher.doPush(p);
         }
     }
 
@@ -131,7 +152,7 @@ public final class PushScratch {
      * 플레이어면 그 주인 큐로 넘어가 최대 한 틱 늦는다).
      */
     static void pushPlayers(Player pusher, Player cand) {
-        if (cand == pusher || (pusher.vehicle() != null && Entity.rootVehicleOf(pusher) == Entity.rootVehicleOf(cand)) || pusher.isSpectator() || cand.isSpectator()) return;
+        if (cand == pusher || pusher.isPassengerOfSameVehicle(cand) || pusher.isSpectator() || cand.isSpectator()) return;
         double dx = pusher.x() - cand.x(), dz = pusher.z() - cand.z();
         double d = Math.max(Math.abs(dx), Math.abs(dz));
         if (d < 0.01F) return;

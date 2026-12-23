@@ -28,6 +28,13 @@ public final class ApiConvert {
         return new org.domi.furnace.api.item.ItemStack(name, s.count(), form.components(), form.removed());
     }
 
+    /** 월드 없이 — 깔린 레지스트리 문맥(ItemContext)의 이름으로. */
+    public static org.domi.furnace.api.item.ItemStack item(ItemStack s) {
+        if (s == null || s.isEmpty()) return org.domi.furnace.api.item.ItemStack.EMPTY;
+        var form = s.patch().apiForm();
+        return new org.domi.furnace.api.item.ItemStack(org.domi.furnace.server.item.ItemContext.name("minecraft:item", s.itemId()), s.count(), form.components(), form.removed());
+    }
+
     /** 알 수 없는 아이템·컴포넌트면 IllegalArgumentException. */
     public static ItemStack item(org.domi.furnace.api.item.ItemStack a, ItemRegistry items) {
         if (a.isEmpty()) return ItemStack.EMPTY;
@@ -129,6 +136,7 @@ public final class ApiConvert {
     static String menuType(AbstractContainerMenu menu) {
         String n = menu.getClass().getSimpleName();
         if (n.equals("InventoryMenu")) return "minecraft:player";
+        if (menu instanceof org.domi.furnace.server.menu.FurnaceMenu) return menu.menuType();   // furnace · blast_furnace · smoker 는 한 클래스
         if (n.endsWith("Menu")) n = n.substring(0, n.length() - 4);
         StringBuilder sb = new StringBuilder("minecraft:");
         for (int i = 0; i < n.length(); i++) {

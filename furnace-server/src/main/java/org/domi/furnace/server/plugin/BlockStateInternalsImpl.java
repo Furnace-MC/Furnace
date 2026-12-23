@@ -81,7 +81,7 @@ final class BlockStateInternalsImpl implements BlockStateInternals {
     /** 바닐라 MapColor 번호 → RGB(리소스 줄: 번호 RGB). */
     private static int[] mapColorCols() {
         List<int[]> rows = new ArrayList<>();
-        try (var in = BlockStateInternalsImpl.class.getClassLoader().getResourceAsStream("blocks/mapcolors_1.21.1.txt")) {
+        try (var in = org.domi.furnace.server.data.BuiltinResources.stream("blocks/mapcolors_1.21.1.txt")) {
             var r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
             String line;
             while ((line = r.readLine()) != null) {
@@ -129,6 +129,16 @@ final class BlockStateInternalsImpl implements BlockStateInternals {
         if (b < 0) return null;
         com.google.gson.JsonElement v = org.domi.furnace.server.block.Blocks.get().params(b);
         for (String part : name.split("/")) {
+            if (v != null && v.isJsonArray()) {   // 목록은 0부터 센 번호로 들어간다(suspicious_stew_effects/0/id)
+                int i;
+                try {
+                    i = Integer.parseInt(part);
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+                v = i >= 0 && i < v.getAsJsonArray().size() ? v.getAsJsonArray().get(i) : null;
+                continue;
+            }
             if (v == null || !v.isJsonObject()) return null;
             v = v.getAsJsonObject().get(part);
         }

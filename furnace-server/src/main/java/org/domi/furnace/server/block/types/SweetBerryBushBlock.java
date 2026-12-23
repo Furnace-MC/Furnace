@@ -44,7 +44,7 @@ public class SweetBerryBushBlock extends BushBlock implements BonemealableBlock 
         entity.makeStuckInBlock(STUCK_XZ, STUCK_Y, STUCK_XZ);
         if (AGE.intValue(state) > 0 && (entity.xOld != entity.x() || entity.zOld != entity.z())
                 && hurtsMoving(entity.x() - entity.xOld, entity.z() - entity.zOld)) {
-            entity.hurt(org.domi.furnace.server.entity.Entity.Damage.SWEET_BERRY_BUSH, 1.0F);
+            org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.block(pos), () -> entity.hurt(org.domi.furnace.server.entity.Entity.Damage.SWEET_BERRY_BUSH, 1.0F));   // Paper directBlock
         }
     }
 
@@ -67,7 +67,9 @@ public class SweetBerryBushBlock extends BushBlock implements BonemealableBlock 
         int age = AGE.intValue(state);
         if (age > 1) {
             int n = 1 + level.random().nextInt(2);
-            level.popResource(pos, B.stack("minecraft:sweet_berries", n + (age == 3 ? 1 : 0)));
+            var drops = B.harvest(level, player, pos, B.stack("minecraft:sweet_berries", n + (age == 3 ? 1 : 0)));
+            if (drops == null) return InteractionResult.SUCCESS;   // CraftBukkit: 이벤트를 막으면 따지 않고 SUCCESS
+            for (ItemStack drop : drops) level.popResource(pos, drop);
             level.playSound(null, pos, "minecraft:block.sweet_berry_bush.pick_berries", "blocks", 1.0F, 0.8F + level.random().nextFloat() * 0.4F);
             int s = AGE.withInt(state, 1);
             level.setBlock(pos, s, 2);

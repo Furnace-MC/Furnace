@@ -40,11 +40,12 @@ public final class PaperChat implements ChatInternals.Phase, ChatInternals.Decor
     private PaperChat() {}
 
     /** 이 서버의 채팅 다리에 꽂는다(여러 번 불러도 같다). 다리가 없는 서버(시험용 가짜)면 아무 일도 없다. */
-    static void install(Furnace server) {
+    public static void install(Furnace server) {
         try {
             var chat = server.internals().chat();
             chat.phase(INSTANCE);
             chat.decorator(INSTANCE);
+            chat.spamExclusions(() -> org.spigotmc.SpigotConfig.spamExclusions);
         } catch (UnsupportedOperationException ignored) {
             // 채팅 다리가 없는 서버
         }
@@ -66,6 +67,16 @@ public final class PaperChat implements ChatInternals.Phase, ChatInternals.Decor
     public Text decorate(org.domi.furnace.api.entity.Player player, Text message) {
         if (!heard(AsyncChatDecorateEvent.getHandlerList())) return message;
         var event = new AsyncChatDecorateEvent(Compat.player(player), AdventureBridge.component(message));
+        return event.callEvent() ? AdventureBridge.textOrEmpty(event.result()) : message;
+    }
+
+    @Override
+    public boolean activeForCommands() { return heard(io.papermc.paper.event.player.AsyncChatCommandDecorateEvent.getHandlerList()); }
+
+    /** Paper ImprovedChatDecorator 의 명령 쪽: 자기 처리기 목록을 쓰는 하위 이벤트를 부른다. */
+    @Override
+    public Text decorateCommand(org.domi.furnace.api.entity.Player player, Text message) {
+        var event = new io.papermc.paper.event.player.AsyncChatCommandDecorateEvent(player == null ? null : Compat.player(player), AdventureBridge.component(message));
         return event.callEvent() ? AdventureBridge.textOrEmpty(event.result()) : message;
     }
 

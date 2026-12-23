@@ -76,6 +76,8 @@ class ProtocolLibInboundTest {
     }
 
     private static List<Seen> inject(Connection c, Hook hook) throws Exception {
+        // 이 시험의 처리기는 라이브러리 것이다(진짜 ProtocolLib 처리기는 그 플러그인의 클래스 로더에서 온다 — ProtocolLibBridge.start 가 알린다)
+        Connection.compatCoverHandlersOf(ProtocolLibInboundTest.class.getClassLoader());
         Channel real = c.channel;
         EventLoop realLoop = real.eventLoop();
         Channel proxy = (Channel) Proxy.newProxyInstance(Channel.class.getClassLoader(), new Class<?>[] {Channel.class}, (p, m, a) ->
@@ -104,14 +106,16 @@ class ProtocolLibInboundTest {
             Set<Class<?>> listened = new CopyOnWriteArraySet<>(List.of(net.minecraft.network.protocol.game.ServerboundChatCommandPacket.class,
                     net.minecraft.network.protocol.game.ServerboundChatPacket.class, net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos.class,
                     net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.PosRot.class, net.minecraft.network.protocol.game.ServerboundRenameItemPacket.class,
+                    // 인벤토리 클릭은 바뀐 칸 표(Int2ObjectMap)까지 바꿔 보여 준다(12-21)
+                    net.minecraft.network.protocol.game.ServerboundContainerClickPacket.class,
                     // 아직 못 보여 주는 종류 — 조용히 빠지고 INFO 한 줄
-                    net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket.class,
-                    net.minecraft.network.protocol.game.ServerboundContainerClickPacket.class));
+                    net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket.class));
             ProtocolLibBridge bridge = ProtocolLibBridge.start(owner(), () -> (Collection<Class<?>>) (Collection<?>) listened);
             PacketType<?> rename = PacketTypes.byName(PacketDirection.SERVERBOUND, "minecraft:rename_item");
+            PacketType<?> click = PacketTypes.byName(PacketDirection.SERVERBOUND, "minecraft:container_click");
             try {
                 bridge.resync();
-                assertEquals(Set.of(PacketTypes.Serverbound.CHAT_COMMAND, PacketTypes.Serverbound.CHAT, PacketTypes.Serverbound.MOVE_PLAYER, rename),
+                assertEquals(Set.of(PacketTypes.Serverbound.CHAT_COMMAND, PacketTypes.Serverbound.CHAT, PacketTypes.Serverbound.MOVE_PLAYER, rename, click),
                         bridge.inboundTypes());
                 assertEquals(Set.of(), bridge.types(), "보내는 쪽 구독은 없다");
 
@@ -286,10 +290,10 @@ class ProtocolLibInboundTest {
         byte[] sig = new byte[256];
         var a = new org.domi.furnace.api.packet.serverbound.ServerboundChatPacket("x", java.time.Instant.EPOCH, 1L, sig, 0, 5);
         var b = new org.domi.furnace.api.packet.serverbound.ServerboundChatPacket("x", java.time.Instant.EPOCH, 1L, sig.clone(), 0, 5);
-        assertTrue(ProtocolLibBridge.sameInbound(a, b));
+        assertTrue(org.domi.furnace.compat.nms.ServerboundBridge.same(a, b));
         byte[] other = sig.clone();
         other[0] = 1;
-        assertFalse(ProtocolLibBridge.sameInbound(a, new org.domi.furnace.api.packet.serverbound.ServerboundChatPacket("x", java.time.Instant.EPOCH, 1L, other, 0, 5)));
-        assertFalse(ProtocolLibBridge.sameInbound(a, new org.domi.furnace.api.packet.serverbound.ServerboundChatPacket("y", java.time.Instant.EPOCH, 1L, sig, 0, 5)));
+        assertFalse(org.domi.furnace.compat.nms.ServerboundBridge.same(a, new org.domi.furnace.api.packet.serverbound.ServerboundChatPacket("x", java.time.Instant.EPOCH, 1L, other, 0, 5)));
+        assertFalse(org.domi.furnace.compat.nms.ServerboundBridge.same(a, new org.domi.furnace.api.packet.serverbound.ServerboundChatPacket("y", java.time.Instant.EPOCH, 1L, sig, 0, 5)));
     }
 }

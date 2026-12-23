@@ -124,14 +124,18 @@ public class ParticleTypes {
     }
 
     private static <T extends ParticleOptions> ParticleType<T> register(String name, boolean overrideLimiter, Class<T> options) {
-        return NmsParticles.register(name, new ParticleType<T>(overrideLimiter) {
+        class FurnaceType extends ParticleType<T> {
+            FurnaceType() { super(overrideLimiter); }
+
             @Override
-            public com.mojang.serialization.MapCodec<T> codec() { throw noCodec("ParticleType#codec(" + name + ")"); }
+            public com.mojang.serialization.MapCodec<T> codec() { return NmsParticles.optionCodec(this, options, "codec", "CODEC"); }
 
             @Override
             public net.minecraft.network.codec.StreamCodec<? super net.minecraft.network.RegistryFriendlyByteBuf, T> streamCodec() {
-                throw noCodec("ParticleType#streamCodec(" + name + ")");
+                return NmsParticles.optionCodec(this, options, "streamCodec", "STREAM_CODEC");
             }
-        });
+
+        }
+        return NmsParticles.register(name, new FurnaceType());
     }
 }

@@ -18,6 +18,12 @@ final class InventoryResultMappings {
 
     private InventoryResultMappings() {}
 
+    /** 서버 레시피 표에서 키로 찾아 Bukkit 레시피로 바꾼다(시험은 레시피 데이터가 없는 서버라 바꿔 끼운다). */
+    static java.util.function.Function<String, org.bukkit.inventory.Recipe> recipeLookup =
+            id -> Compat.furnace().recipes().get(id).map(r -> CompatRecipes.toBukkit(id, r)).orElse(null);
+
+    static org.bukkit.inventory.Recipe bukkitRecipe(String id) { return recipeLookup.apply(id); }
+
     private static ItemStack furnace(org.bukkit.inventory.ItemStack b) { return CompatItems.toFurnace(b); }
 
     /** 빈 것은 null(Paper 의 인벤토리 읽기처럼). */
@@ -35,6 +41,9 @@ final class InventoryResultMappings {
         registerEnchant();
         registerBrew();
         registerMove();
+        registerHopperSearch();
+        registerPickup();
+        registerCrafter();
     }
 
     // ------------------------------------------------------------------ 제작
@@ -58,6 +67,15 @@ final class InventoryResultMappings {
                 });
     }
 
+    // Paper CrafterCraftEvent: 결과는 바꿀 수 있고 취소하면 만들지 않는다. 조합법을 Bukkit 것으로 못 바꾸면 건너뛴다
+    private static void registerCrafter() {
+        EventBridge.reg(org.domi.furnace.api.event.block.CrafterCraftEvent.class, org.bukkit.event.block.CrafterCraftEvent.class,
+                f -> bukkitRecipe(f.recipeKey()) instanceof org.bukkit.inventory.CraftingRecipe recipe
+                        ? new org.bukkit.event.block.CrafterCraftEvent(Compat.block(f.world(), f.pos()), recipe, CompatItems.copyOf(f.result())) : null,
+                (f, b) -> { if (!furnace(b.getResult()).equals(f.result())) f.setResult(furnace(b.getResult())); },
+                (f, b) -> { if (!furnace(b.getResult()).equals(f.result())) b.setResult(CompatItems.copyOf(f.result())); });
+    }
+
     // ------------------------------------------------------------------ 모루
 
     private static EventInventories.AnvilState anvilState(org.bukkit.event.inventory.PrepareInventoryResultEvent b) {
@@ -65,6 +83,23 @@ final class InventoryResultMappings {
     }
 
     private static void registerAnvil() {
+        // 숫돌·대장장이·석재 절단기·베틀·지도 제작대: 창 종류에 따라 Paper 가 만드는 이벤트 클래스를 고른다
+        EventBridge.reg(org.domi.furnace.api.event.inventory.PrepareResultEvent.class, org.bukkit.event.inventory.PrepareInventoryResultEvent.class,
+                f -> {
+                    org.bukkit.inventory.InventoryView view = CompatInventories.view(f.player(), f.inventory(), f.menu(), null,
+                            new CompatInventories.Extras(null, false, null, null, null));
+                    var result = bukkitOrNull(f.result());
+                    var top = view.getTopInventory();
+                    if (top.getType() == org.bukkit.event.inventory.InventoryType.GRINDSTONE) return new org.bukkit.event.inventory.PrepareGrindstoneEvent(view, result);
+                    if (top.getType() == org.bukkit.event.inventory.InventoryType.SMITHING) return new org.bukkit.event.inventory.PrepareSmithingEvent(view, result);
+                    return new com.destroystokyo.paper.event.inventory.PrepareResultEvent(view, result);
+                },
+                (f, b) -> {
+                    ItemStack r = furnace(b.getResult());
+                    if (!r.equals(f.result())) f.setResult(r);
+                }, (f, b) -> {
+                    if (!furnace(b.getResult()).equals(f.result())) b.setResult(bukkitOrNull(f.result()));
+                });
         // Paper: PrepareAnvilEvent 는 PrepareInventoryResultEvent 의 처리기 목록을 쓴다. 결과는 이벤트 값, 비용은 AnvilView 값
         EventBridge.reg(org.domi.furnace.api.event.inventory.PrepareAnvilEvent.class, org.bukkit.event.inventory.PrepareInventoryResultEvent.class,
                 f -> {
@@ -218,6 +253,86 @@ final class InventoryResultMappings {
                     if (b.getFuelPower() != f.fuelPower()) b.setFuelPower(f.fuelPower());
                     if (b.isConsuming() != f.isConsuming()) b.setConsuming(f.isConsuming());
                 });
+        EventBridge.reg(org.domi.furnace.api.event.inventory.FurnaceStartSmeltEvent.class, org.bukkit.event.inventory.FurnaceStartSmeltEvent.class,
+                f -> {
+                    var recipe = bukkitRecipe(f.recipeId());
+                    if (!(recipe instanceof org.bukkit.inventory.CookingRecipe<?> cooking)) return null;
+                    return new org.bukkit.event.inventory.FurnaceStartSmeltEvent(Compat.block(f.world(), f.pos()), CompatItems.copyOf(f.source()), cooking, f.totalCookTime());
+                },
+                (f, b) -> { if (b.getTotalCookTime() != f.totalCookTime()) f.setTotalCookTime(b.getTotalCookTime()); },
+                (f, b) -> { if (b.getTotalCookTime() != f.totalCookTime()) b.setTotalCookTime(f.totalCookTime()); });
+        EventBridge.reg(org.domi.furnace.api.event.inventory.CampfireStartEvent.class, org.bukkit.event.block.CampfireStartEvent.class,
+                f -> {
+                    var recipe = bukkitRecipe(f.recipeId());
+                    if (!(recipe instanceof org.bukkit.inventory.CampfireRecipe campfire)) return null;
+                    var ev = new org.bukkit.event.block.CampfireStartEvent(Compat.block(f.world(), f.pos()), CompatItems.copyOf(f.source()), campfire);
+                    ev.setTotalCookTime(f.totalCookTime());
+                    return ev;
+                },
+                (f, b) -> { if (b.getTotalCookTime() != f.totalCookTime()) f.setTotalCookTime(b.getTotalCookTime()); },
+                (f, b) -> { if (b.getTotalCookTime() != f.totalCookTime()) b.setTotalCookTime(f.totalCookTime()); });
+        EventBridge.reg(org.domi.furnace.api.event.entity.SheepDyeWoolEvent.class, org.bukkit.event.entity.SheepDyeWoolEvent.class,
+                f -> Compat.entity(f.entity()) instanceof org.bukkit.entity.Sheep sheep
+                        ? new org.bukkit.event.entity.SheepDyeWoolEvent(sheep, org.bukkit.DyeColor.getByWoolData((byte) f.color()), Compat.player(f.player()))
+                        : null,
+                (f, b) -> { if (b.getColor().getWoolData() != f.color()) f.setColor(b.getColor().getWoolData()); },
+                (f, b) -> { if (b.getColor().getWoolData() != f.color()) b.setColor(org.bukkit.DyeColor.getByWoolData((byte) f.color())); });
+        // Paper WitchConsumePotionEvent: 마신 물약이 오가고, 취소하거나 null 로 두면 효과를 받지 않는다
+        EventBridge.reg(org.domi.furnace.api.event.entity.WitchConsumePotionEvent.class, com.destroystokyo.paper.event.entity.WitchConsumePotionEvent.class,
+                f -> Compat.entity(f.entity()) instanceof org.bukkit.entity.Witch w
+                        ? new com.destroystokyo.paper.event.entity.WitchConsumePotionEvent(w, f.potion() == null ? null : CompatItems.copyOf(f.potion())) : null,
+                (f, b) -> {
+                    var np = b.getPotion() == null ? null : CompatItems.toFurnace(b.getPotion());
+                    if (!java.util.Objects.equals(np, f.potion())) f.potion(np);
+                },
+                (f, b) -> { if (f.potion() != null) b.setPotion(CompatItems.copyOf(f.potion())); else b.setPotion(null); });
+        // Paper TurtleStartDiggingEvent·TurtleLayEggEvent: 알 개수는 1~4 로 오가고 1 미만이면 취소
+        EventBridge.reg(org.domi.furnace.api.event.entity.TurtleStartDiggingEvent.class, com.destroystokyo.paper.event.entity.TurtleStartDiggingEvent.class,
+                f -> Compat.entity(f.entity()) instanceof org.bukkit.entity.Turtle t
+                        ? new com.destroystokyo.paper.event.entity.TurtleStartDiggingEvent(t, Compat.location(f.location())) : null,
+                (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.entity.TurtleLayEggEvent.class, com.destroystokyo.paper.event.entity.TurtleLayEggEvent.class,
+                f -> Compat.entity(f.entity()) instanceof org.bukkit.entity.Turtle t
+                        ? new com.destroystokyo.paper.event.entity.TurtleLayEggEvent(t, Compat.location(f.location()), f.eggCount()) : null,
+                (f, b) -> { if (b.getEggCount() != f.eggCount()) f.eggCount(b.getEggCount()); },
+                (f, b) -> { if (b.getEggCount() != f.eggCount()) b.setEggCount(f.eggCount()); });
+        // Paper CompostItemEvent(호퍼 등)·EntityCompostItemEvent(엔티티): 단계가 오를지(willRaiseLevel)를 오간다. Furnace 쪽 하위 이벤트가 기본 매핑에 또 잡히지 않게 거른다
+        EventBridge.reg(org.domi.furnace.api.event.block.CompostItemEvent.class, io.papermc.paper.event.block.CompostItemEvent.class,
+                f -> f instanceof org.domi.furnace.api.event.block.EntityCompostItemEvent ? null
+                        : new io.papermc.paper.event.block.CompostItemEvent(Compat.block(f.world(), f.pos()), CompatItems.copyOf(f.item()), f.willRaiseLevel()),
+                (f, b) -> { if (b.willRaiseLevel() != f.willRaiseLevel()) f.setWillRaiseLevel(b.willRaiseLevel()); },
+                (f, b) -> { if (b.willRaiseLevel() != f.willRaiseLevel()) b.setWillRaiseLevel(f.willRaiseLevel()); });
+        EventBridge.reg(org.domi.furnace.api.event.block.EntityCompostItemEvent.class, io.papermc.paper.event.entity.EntityCompostItemEvent.class,
+                f -> {
+                    var e = Compat.entity(f.entity());
+                    return e == null ? null : new io.papermc.paper.event.entity.EntityCompostItemEvent(e, Compat.block(f.world(), f.pos()), CompatItems.copyOf(f.item()), f.willRaiseLevel());
+                },
+                (f, b) -> { if (b.willRaiseLevel() != f.willRaiseLevel()) f.setWillRaiseLevel(b.willRaiseLevel()); },
+                (f, b) -> { if (b.willRaiseLevel() != f.willRaiseLevel()) b.setWillRaiseLevel(f.willRaiseLevel()); });
+        EventBridge.reg(org.domi.furnace.api.event.block.BeaconActivatedEvent.class, io.papermc.paper.event.block.BeaconActivatedEvent.class,
+                f -> new io.papermc.paper.event.block.BeaconActivatedEvent(Compat.block(f.world(), f.pos())), (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.block.BeaconDeactivatedEvent.class, io.papermc.paper.event.block.BeaconDeactivatedEvent.class,
+                f -> new io.papermc.paper.event.block.BeaconDeactivatedEvent(Compat.block(f.world(), f.pos())), (f, b) -> {});
+        EventBridge.reg(org.domi.furnace.api.event.block.BeaconEffectEvent.class, com.destroystokyo.paper.event.block.BeaconEffectEvent.class,
+                f -> new com.destroystokyo.paper.event.block.BeaconEffectEvent(Compat.block(f.world(), f.pos()),
+                        org.bukkit.craftbukkit.entity.CraftLivingEntity.toBukkit(f.effect()), Compat.player(f.player()), f.isPrimary()),
+                (f, b) -> {
+                    var e = b.getEffect();
+                    var now = new org.domi.furnace.api.entity.MobEffect(e.getType().getKey().toString(), e.getDuration(), e.getAmplifier(), e.isAmbient(), e.hasParticles(), e.hasIcon());
+                    if (!now.equals(f.effect())) f.setEffect(now);
+                }, (f, b) -> {
+                    var cur = org.bukkit.craftbukkit.entity.CraftLivingEntity.toBukkit(f.effect());
+                    if (!cur.equals(b.getEffect())) b.setEffect(cur);
+                });
+        EventBridge.reg(org.domi.furnace.api.event.inventory.BrewingStartEvent.class, org.bukkit.event.block.BrewingStartEvent.class,
+                f -> new org.bukkit.event.block.BrewingStartEvent(Compat.block(f.world(), f.pos()), CompatItems.copyOf(f.source()), f.brewingTime()),
+                (f, b) -> {
+                    if (b.getBrewingTime() != f.brewingTime()) f.setBrewingTime(b.getBrewingTime());
+                    if (b.getRecipeBrewTime() != f.recipeBrewTime()) f.setRecipeBrewTime(b.getRecipeBrewTime());
+                }, (f, b) -> {
+                    if (b.getBrewingTime() != f.brewingTime()) b.setBrewingTime(f.brewingTime());
+                    if (b.getRecipeBrewTime() != f.recipeBrewTime()) b.setRecipeBrewTime(f.recipeBrewTime());
+                });
     }
 
     // ------------------------------------------------------------------ 깔때기 옮기기
@@ -287,6 +402,30 @@ final class InventoryResultMappings {
             MOVE_SYNC.computeIfAbsent(f, e -> new java.util.concurrent.atomic.AtomicReference<>()).set(new Synced(bukkit, stamp, held));
         }
         return same;
+    }
+
+    private static void registerPickup() {
+        // Bukkit InventoryPickupItemEvent: 깔때기 용기와 땅의 아이템. 취소하면 빨아들이지 않는다
+        EventBridge.reg(org.domi.furnace.api.event.inventory.InventoryPickupItemEvent.class, org.bukkit.event.inventory.InventoryPickupItemEvent.class,
+                f -> Compat.entity(f.item()) instanceof org.bukkit.entity.Item it
+                        ? new org.bukkit.event.inventory.InventoryPickupItemEvent(container(f.inventory(), f.location()), it) : null,
+                (f, b) -> {});
+    }
+
+    /** setInventory: null 은 용기 없음, 플러그인이 만든 인벤토리는 그 칸을 용기로. 블록 인벤토리로 바꾸는 것은 아직 못 한다(찾은 용기를 그대로 쓴다). */
+    private static void registerHopperSearch() {
+        EventBridge.reg(org.domi.furnace.api.event.inventory.HopperInventorySearchEvent.class, org.bukkit.event.inventory.HopperInventorySearchEvent.class,
+                f -> {
+                    var at = new org.domi.furnace.api.world.Location(f.world(), f.searchPos().x(), f.searchPos().y(), f.searchPos().z());
+                    return new org.bukkit.event.inventory.HopperInventorySearchEvent(f.found() == null ? null : container(f.found(), at),
+                            org.bukkit.event.inventory.HopperInventorySearchEvent.ContainerType.valueOf(f.containerType().name()),
+                            Compat.block(f.world(), f.hopper()), Compat.block(f.world(), f.searchPos()));
+                },
+                (f, b) -> {
+                    var chosen = b.getInventory();
+                    if (chosen == null) f.useNone();
+                    else if (chosen instanceof org.bukkit.craftbukkit.inventory.CraftInventoryCustom custom) f.useMenu(custom.menu());
+                });
     }
 
     private static void registerMove() {

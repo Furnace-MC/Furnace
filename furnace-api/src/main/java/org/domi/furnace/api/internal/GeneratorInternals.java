@@ -94,6 +94,24 @@ public interface GeneratorInternals {
     /** 원래 생성기의 바이옴 원천이 낼 수 있는 바이옴. */
     Set<String> nativePossibleBiomes(World world);
 
+    /** 이 월드가 쓰는 구조물 묶음을 평지 설정이 골랐으면(structure_overrides) 그 이름들, 고르지 않았으면 null(등록된 것 전부). */
+    default Set<String> structureSets(World world) { throw new UnsupportedOperationException("structureSets"); }
+
+    /**
+     * 평지 월드의 설정(바닐라 FlatLevelGeneratorSettings). 평지 생성기가 아니면 null.
+     *
+     * @param layers         아래부터 쌓는 층
+     * @param features       바이옴의 지형지물을 놓는가
+     * @param structureSets  고른 구조물 묶음, 고르지 않았으면 null(등록된 것 전부)
+     */
+    record FlatSettings(java.util.List<FlatLayer> layers, String biome, boolean features, boolean lakes, java.util.List<String> structureSets) {}
+
+    /** 평지의 층 하나(블록 이름, 두께). */
+    record FlatLayer(String block, int height) {}
+
+    /** 이 월드의 평지 설정({@link FlatSettings}). */
+    default FlatSettings flatSettings(World world) { throw new UnsupportedOperationException("flatSettings"); }
+
     /** 생성기 높이(바닐라 getGenDepth). */
     int genDepth(World world);
 
@@ -105,4 +123,20 @@ public interface GeneratorInternals {
 
     /** 바닐라 Beardifier.forStructuresInChunk: 그 청크에 닿는 지형 맞춤 구조물이 없으면 값이 늘 0 인 것. */
     Beard beardifier(World world, int chunkX, int chunkZ);
+
+    /** {@link #structurePresence} 의 답: 그 청크에 그 구조물의 시작점이 없다. */
+    int STRUCTURE_ABSENT = 0;
+    /** 이미 만들어진(저장됐거나 불러온) 시작점이 있다. */
+    int STRUCTURE_PRESENT = 1;
+    /** 아직 만들어지지 않았고, 만들면 생길 자리다. */
+    int STRUCTURE_EXPECTED = 2;
+
+    /**
+     * 바닐라 {@code StructureCheck.checkStart}: 그 청크에 그 구조물의 시작점이 있는가. skipReferenced 면 탐험 지도가 이미 가리킨 시작점은 없는 것으로 친다. 아무 스레드
+     * (저장된 청크를 읽을 수 있다).
+     */
+    int structurePresence(World world, String structure, int chunkX, int chunkZ, boolean skipReferenced);
+
+    /** 바닐라 {@code StructureCheck.incrementReference}: 그 시작점을 탐험 지도가 가리킨 것으로 적는다. 이미 적혀 있으면 false. */
+    boolean addStructureReference(World world, String structure, int chunkX, int chunkZ);
 }

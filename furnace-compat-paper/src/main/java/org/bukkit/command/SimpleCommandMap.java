@@ -54,8 +54,17 @@ public class SimpleCommandMap implements CommandMap {
     public boolean register(String label, String fallbackPrefix, Command command) {
         if (label == null || command == null) throw new IllegalArgumentException("label and command must not be null");
         String lower = label.toLowerCase(Locale.ROOT).trim();
+        if (lower.isEmpty() || lower.indexOf(' ') >= 0 || lower.indexOf(':') >= 0) {
+            // 공백 든 이름(plugin.yml "ob j:" 등)은 Paper 에서도 칠 수 없는 이름이다 — 플러그인을 실패시키지 않고 건너뛴다
+            org.bukkit.plugin.Plugin owner = command instanceof org.bukkit.command.PluginIdentifiableCommand pc ? pc.getPlugin() : null;
+            org.slf4j.LoggerFactory.getLogger(owner == null ? "Furnace" : owner.getName())
+                    .warn(org.domi.furnace.compat.i18n.CompatLang.t("compat.command-name-skipped", label));
+            return false;
+        }
         CompatCommands.Attached at;
         synchronized (this) {
+            CompatCommands.Attached prev = attached.get(command);
+            if (prev != null && !lower.equals(command.getLabel())) return addName(command, prev, lower);
             CompatCommands.Attached old = attached.remove(command);
             if (old != null) {   // 같은 명령을 다시 올린다 — 앞의 등록을 치운다
                 forget(command, old);
@@ -73,6 +82,28 @@ public class SimpleCommandMap implements CommandMap {
         // 별칭 중 다른 명령에 막힌 것은 활성 별칭에서 뺀다
         command.getAliases().removeIf(a -> a == null || !at.names().contains(a.toLowerCase(Locale.ROOT).trim()));
         command.setLabel(registered ? lower : at.namespace() + ":" + lower);
+        command.register(this);
+        return registered;
+    }
+
+    /**
+     * 이미 올라간 명령을 다른 이름으로 또 올린다 — Bukkit 은 앞 이름을 그대로 두고 이름을 더한다
+     * (PlugMan 류가 {@code register(이름)} 뒤 별칭마다 {@code register(별칭)} 을 또 부른다). 본 이름으로 더했으면 그 이름이 라벨이 되고,
+     * 이미 올라간 별칭은 Paper 처럼 활성 별칭에서 빠진다.
+     */
+    private boolean addName(Command command, CompatCommands.Attached at, String lower) {
+        String ns = CompatCommands.namespaceOf(command);
+        Command prefixed = names.get(ns + ":" + lower);
+        if (prefixed != null && prefixed != command) removeName(ns + ":" + lower);
+        Command current = names.get(lower);
+        if (current != null && current != command && !lower.equals(current.getLabel())) removeName(lower);
+        if (names.get(lower) != command) {   // 별칭으로 이미 올라간 이름이면 본 이름으로 올리기만 한다
+            java.util.Collection<String> added = CompatCommands.attachExtraName(at, lower);
+            for (String n : added) names.putIfAbsent(n, command);
+        }
+        boolean registered = names.get(lower) == command;
+        command.getAliases().removeIf(a -> a == null || names.get(a.toLowerCase(Locale.ROOT).trim()) == command);
+        command.setLabel(registered ? lower : ns + ":" + lower);
         command.register(this);
         return registered;
     }
@@ -128,6 +159,9 @@ public class SimpleCommandMap implements CommandMap {
     @Override
     public Map<String, Command> getKnownCommands() { return knownCommands; }
 
+    /** Paper: 알려진 명령 이름들이 가리키는 명령 모음(knownCommands.values()). */
+    public java.util.Collection<Command> getCommands() { return java.util.Collections.unmodifiableCollection(knownCommands.values()); }
+
     /**
      * Paper: commands.yml 의 aliases 를 명령으로 올린다(없는 명령을 가리키거나 공백이 든 이름은 알리고 건너뛴다). 이미 있는 이름은 덮어써서 가장 앞선다.
      * 대상이 비면 그 별칭 이름을 지운다.
@@ -178,13 +212,13 @@ public class SimpleCommandMap implements CommandMap {
         String[] rest = Arrays.copyOfRange(args, 1, args.length);
         if (PrimaryThread.isPrimary()) {
             try (PrimaryThread.Scope ignored = PrimaryThread.enter()) {
-                runTarget(target, sender, sentCommandLabel, rest, commandLine);
+                runTarget(target, sender, sentCommandLabel, rest, commandLine, args);
             }
         } else {
             // 주 스레드가 아니다(region 스레드·비동기). 옛 코드는 주 스레드에서 돈다고 믿으므로 전역으로 넘기고 접수한 것으로 본다(H2 문서 dispatchCommand)
             Furnace.server().scheduler().global().execute(() -> {
                 try (PrimaryThread.Scope ignored = PrimaryThread.enter()) {
-                    runTarget(target, sender, sentCommandLabel, rest, commandLine);
+                    runTarget(target, sender, sentCommandLabel, rest, commandLine, args);
                 } catch (RuntimeException e) {
                     java.util.logging.Logger.getLogger("Minecraft").log(Level.SEVERE, e.getMessage(), e.getCause() != null ? e.getCause() : e);
                     sender.sendMessage("§cAn internal error occurred while attempting to perform this command");
@@ -194,12 +228,14 @@ public class SimpleCommandMap implements CommandMap {
         return true;
     }
 
-    private static void runTarget(Command target, CommandSender sender, String label, String[] args, String commandLine) {
+    private static void runTarget(Command target, CommandSender sender, String label, String[] args, String commandLine, String[] words) {
         try {
             target.execute(sender, label, args);
         } catch (CommandException ex) {
+            org.domi.furnace.compat.paper.ServerExceptions.command(target, sender, words, ex);
             throw ex;
         } catch (Throwable ex) {
+            org.domi.furnace.compat.paper.ServerExceptions.command(target, sender, words, ex);
             throw new CommandException("Unhandled exception executing '" + commandLine + "' in " + target, ex);
         }
     }
@@ -239,7 +275,9 @@ public class SimpleCommandMap implements CommandMap {
         } catch (CommandException ex) {
             throw ex;
         } catch (Throwable ex) {
-            throw new CommandException("Unhandled exception executing tab-completer for '" + cmdLine + "' in " + target, ex);
+            String message = "Unhandled exception executing tab-completer for '" + cmdLine + "' in " + target;
+            org.domi.furnace.compat.paper.ServerExceptions.tabComplete(target, sender, args, message, ex);
+            throw new CommandException(message, ex);
         }
     }
 

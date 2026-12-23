@@ -57,11 +57,25 @@ class BukkitEntityLastDamageTest {
             assertNotNull(last);
             assertEquals(EntityDamageEvent.DamageCause.FALL, last.getCause());
             assertSame(cow, last.getEntity());
+            assertEquals(org.bukkit.damage.DamageType.FALL, last.getDamageSource().getDamageType());
+            assertNull(last.getDamageSource().getDirectEntity());
             var mine = new EntityDamageEvent(cow, EntityDamageEvent.DamageCause.CUSTOM, 1.0);
             cow.setLastDamageCause(mine);
             assertSame(mine, cow.getLastDamageCause());
             cow.setLastDamageCause(null);
             assertNull(cow.getLastDamageCause());
+        } finally {
+            server.onRegion(origin, () -> { cow.remove(); return null; });
+        }
+    }
+
+    @Test
+    void spawnReasonIsKept() {
+        Cow cow = (Cow) server.onRegion(origin, () -> world.spawnEntity(new Location(world, origin.x() + 0.5, origin.y(), origin.z() + 0.5), EntityType.COW));
+        try {
+            assertEquals(org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM, server.onRegion(origin, cow::getEntitySpawnReason));
+            assertFalse(server.onRegion(origin, cow::fromMobSpawner));
+            server.onRegion(origin, cow::isTicking);
         } finally {
             server.onRegion(origin, () -> { cow.remove(); return null; });
         }

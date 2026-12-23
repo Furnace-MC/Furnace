@@ -45,9 +45,13 @@ public final class FullShells {
     static final String SHELL_HELPER = "org/domi/furnace/compat/nms/NmsShell";
     /** 껍데기를 만드는 이름공간. 7,139 = 앞 둘(Paper 감사 기준, 2026-11-17). */
     static final List<String> NMS_PREFIXES = List.of("net/minecraft/", "org/bukkit/craftbukkit/");
-    /** Paper 서버 전용 내부 클래스(paper-api 에 없는 것만). */
-    static final List<String> PAPER_INTERNAL_PREFIXES = List.of("io/papermc/", "com/destroystokyo/");
-    /** Paper 내부 패치 인터페이스(moonrise 청크·추적) — 플러그인이 쓰는 형식이 아니고 Furnace 에 없다. 상속 목록에서 뺀다(ShimLock 과 같은 규칙). */
+    /**
+     * Paper 서버 전용 내부 클래스(paper-api 에 없는 것만). moonrise 청크 시스템(ca/spottedleaf)과 Alternate Current 레드스톤(alternate/current)도
+     * 모양을 만든다 — NMS 껍데기의 멤버 서술자가 이 형식을 가리켜, 없으면 플러그인이 NMS 클래스에 getDeclaredMethods 만 불러도
+     * NoClassDefFoundError 가 난다(Adventure platform 의 MinecraftReflection, packetevents 등, 2026-12-21 실측).
+     */
+    static final List<String> PAPER_INTERNAL_PREFIXES = List.of("io/papermc/", "com/destroystokyo/", "ca/spottedleaf/", "alternate/current/");
+    /** Paper 내부 패치 인터페이스(moonrise 청크·추적) — Furnace 서버가 구현하지 않는다. NMS 껍데기의 상속 목록에서 뺀다(ShimLock 과 같은 규칙). 몸통이 부르는 것만 {@link InternalInterfaces} 가 되돌린다. */
     static final String DROPPED_SUPER_PREFIX = "ca/spottedleaf/";
 
     /** 범위 종류(보고용). API = paper-api 의 클래스 가운데 호환 계층이 아직 재구현하지 않은 것(CraftBukkit 이 그것을 구현하므로 함께 필요하다). */
@@ -179,7 +183,10 @@ public final class FullShells {
         }
         SigTable paper = SigTable.read(paperTable);
         SigTable vanilla = SigTable.read(vanillaTable);
-        FullShells g = new FullShells(paper, vanilla, SigTable.read(apiTable), new Existing(existingRoots));
+        Map<String, byte[]> whole = WholeClasses.read(System.getProperty(BodyCopies.PAPER_JAR_PROP, ""));
+        Existing existing = new Existing(existingRoots);
+        existing.whole.putAll(whole);
+        FullShells g = new FullShells(paper, vanilla, SigTable.read(apiTable), existing);
         if (fillPath != null) {
             g.fillTable = FillTable.read(fillPath).intersect(FillTable.read(paperFillPath));
             if (fillFp != null) checkFillFingerprint(fillPath, paperFillPath, fillFp, writeFp);
@@ -211,8 +218,22 @@ public final class FullShells {
         System.out.println("[full-shells] " + abstracts.summary());
         // 묶인 보기 메서드(2026-12-16): 몸통(복사든 던지는 것이든) 앞에 "묶였으면 서버로" 머리
         System.out.println("[full-shells] " + BoundCalls.apply(classes, existing.boundCalls()));
+        BoundCalls.slots(classes);
+        // 옮겨 온 몸통이 부르는 Paper 내부 인터페이스를 상속 목록에 되돌린다(2026-12-23)
+        internalInterfaces = InternalInterfaces.apply(classes, existing::bytesOf, n -> {
+            SigTable.Cls c = paper.classes().get(n);
+            return c == null ? null : c.interfaces();
+        });
+        System.out.println("[full-shells] Paper-internal interfaces restored: " + internalInterfaces);
+        List<String> gone = WholeClasses.missing(existing.whole, n -> classes.containsKey(n) ? classes.get(n) : existing.bytesOf(n));
+        if (!gone.isEmpty()) throw new IllegalStateException("packages carried whole (WholeClasses) use members missing from the shim world:\n" + String.join("\n", gone));
+        classes.putAll(existing.whole);
+        System.out.println("[full-shells] classes carried whole: " + existing.whole.size());
         return merge;
     }
+
+    /** 클래스 → 상속 목록에 되돌린 Paper 내부 인터페이스. */
+    Map<String, List<String>> internalInterfaces = Map.of();
 
     /** 몸통 복사 결과(안 돌았으면 null). */
     BodyCopies copies;
@@ -244,8 +265,9 @@ public final class FullShells {
         if (merge != null) {
             write(out.resolve(ShellMerge.INSTANCE_FIELDS), String.join("\n", merge.instanceFields) + "\n");
             List<String> merged = new ArrayList<>();
-            for (String n : classes.keySet()) if (!g.shells.contains(n)) merged.add(n);
+            for (String n : classes.keySet()) if (!g.shells.contains(n) && !g.existing.whole.containsKey(n)) merged.add(n);
             write(out.resolve(ShellMerge.MERGED), String.join("\n", merged) + "\n");
+            write(out.resolve(ShellMerge.REPLACED_STUBS), String.join("\n", merge.replacedStubs) + "\n");
             write(out.resolve(VALUE_BODIES), String.join("\n", g.valueFilled) + "\n");
         }
         if (g.copies != null) write(out.resolve(BodyCopies.INDEX), g.copies.index());
@@ -467,7 +489,7 @@ public final class FullShells {
         for (String inner : nestedShells) innerClass(cw, inner);
         if (n.indexOf('$') > 0 && isAnonymousOrLocal(n)) cw.visitOuterClass(n.substring(0, n.lastIndexOf('$')), null, null);
         // 클래스 표지: 껍데기임(없는 이벤트 처리기 건너뛰기 등), NMS 밖 범위에 값 없는 필드가 있으면 초기화 덫 표시(Class.forName 다리가 "없음"으로 바꿈)
-        boolean trapInit = scope.get(n) != Scope.NMS && hasShellField(n, t, isEnum, cf);
+        boolean trapInit = scope.get(n) != Scope.NMS && !pureMath(n) && hasShellField(n, t, isEnum, cf);
         org.objectweb.asm.AnnotationVisitor ca = cw.visitAnnotation(SHELL_MEMBER, false);
         if (trapInit) ca.visit("initTrap", Boolean.TRUE);
         ca.visitEnd();
@@ -548,6 +570,14 @@ public final class FullShells {
         fv.visitEnd();
     }
 
+    /** 서버 엔티티의 가상 호출로 보내는 메서드인가({@link ServerVirtuals}). */
+    boolean serverVirtual(String owner, String key) {
+        return ServerVirtuals.is(owner, key, c -> {
+            SigTable.Cls d = decl(c);
+            return d == null ? null : d.superName();
+        });
+    }
+
     private void method(ClassWriter cw, String owner, SigTable.Member m, boolean isEnum, int classAccess, boolean madeConcrete, Fills.ClassFill cf) {
         int acc = m.access() & 0xFFFF & ~Opcodes.ACC_NATIVE;
         if (madeConcrete && (acc & Opcodes.ACC_ABSTRACT) != 0) {
@@ -573,6 +603,11 @@ public final class FullShells {
         if (isAbstract) {
             liveMembers++;   // 추상 선언은 모양 그대로 — 해석은 바닐라와 같다
             mv.visitEnd();
+            return;
+        }
+        if (serverVirtual(owner, m.name() + m.desc())) {
+            ServerVirtuals.body(mv, owner, m.name() + m.desc());
+            liveMembers++;
             return;
         }
         CraftConversions.Conv conv = conversions.match(owner, m);
@@ -936,9 +971,19 @@ public final class FullShells {
     }
 
     /** 값 없는(표지가 붙을) 필드가 있나 — 상수 값 필드·열거형 상수는 진짜 값이 있다. */
+    /**
+     * 바닐라 jar 의 Mojang 수학(Transformation, 24·48 가지 돌림 묶음 OctahedralGroup·SymmetricGroup3)은 서버·월드에 닿지 않는 순수 계산이라, 값 없는 필드가 있어도 클래스 초기화를 막지 않는다
+     * (정적 값은 Paper 정적 초기화 조각이 채우고, 못 채우는 멤버는 BodyCopies 가 멤버 단위로 막는다). 2026-12-22: Transformation 하나가 12개 몸통을 막고 있었다.
+     */
+    static boolean pureMath(String n) {
+        return n.equals("com/mojang/math/Transformation") || n.equals("com/mojang/math/MatrixUtil") || n.equals("com/mojang/math/GivensParameters")
+                || n.equals("com/mojang/math/OctahedralGroup") || n.equals("com/mojang/math/SymmetricGroup3")
+                || n.equals("com/mojang/math/Axis") || n.equals("com/mojang/math/Divisor");
+    }
+
     /** 이 껍데기의 클래스 초기화가 던지는가(NMS 밖 범위 + 값 없는 필드). shell() 과 같은 판단. */
     boolean initTraps(String n) {
-        if (!shells.contains(n) || scope.get(n) == Scope.NMS) return false;
+        if (!shells.contains(n) || scope.get(n) == Scope.NMS || pureMath(n)) return false;
         SigTable.Cls c = decl(n);
         boolean isEnum = (c.access() & Opcodes.ACC_ENUM) != 0 && !isInterface(c.access());
         return hasShellField(n, table(n), isEnum, fills.of(n));
@@ -1146,6 +1191,8 @@ public final class FullShells {
         record Info(boolean isInterface, boolean isFinal, String superName, Set<String> finalMethods) {}
 
         private final Map<String, Path> dirFiles = new HashMap<>();
+        /** Paper 에서 통째로 옮기는 클래스({@link WholeClasses}) — 처음부터 있던 클래스처럼 보인다. */
+        final Map<String, byte[]> whole = new java.util.TreeMap<>();
         private final Map<String, ZipFile> jarOf = new HashMap<>();
         private final Map<String, Info> cache = new HashMap<>();
         /** 라이브러리(바닐라 서버가 싣는 jar)의 클래스 — 상위 형식으로는 있지만 "이미 있는 클래스"(껍데기 안 만듦)는 아니다. */
@@ -1232,7 +1279,7 @@ public final class FullShells {
         }
 
         /** 호환 계층에 이미 있는 클래스(껍데기를 만들지 않는다). 라이브러리는 넣지 않는다. */
-        boolean has(String n) { return !refs.contains(n) && (dirFiles.containsKey(n) || jarOf.containsKey(n) && !libraryClasses.contains(n)); }
+        boolean has(String n) { return !refs.contains(n) && (whole.containsKey(n) || dirFiles.containsKey(n) || jarOf.containsKey(n) && !libraryClasses.contains(n)); }
 
         /** 클래스 폴더(호환 계층 자신)의 클래스 이름들 — jar·라이브러리·틀은 빼고. */
         Set<String> dirClasses() {
@@ -1281,6 +1328,8 @@ public final class FullShells {
         }
 
         private byte[] rawBytes(String n) throws IOException {
+            byte[] w = whole.get(n);
+            if (w != null) return w;
             Path p = dirFiles.get(n);
             if (p != null) return Files.readAllBytes(p);
             ZipFile z = jarOf.get(n);

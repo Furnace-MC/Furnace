@@ -47,6 +47,28 @@ public final class TemplateManager {
     public static void installDataPacks(ResourceManager rm) {
         dataPacks = rm;
         for (TemplateManager m : BY_DIR.values()) m.repository.clear();
+        changed();
+    }
+
+    /** rm 이 지금 걸린 것이면 내린다(서버 종료·시험 정리 — 닫힌 팩을 읽지 않게). */
+    public static void uninstallDataPacks(ResourceManager rm) {
+        if (rm != null && dataPacks == rm) installDataPacks(null);
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
+
+    /** 저장소의 내용이 바뀔 때마다 커지는 번호 — 템플릿을 따로 기억하는 구조물 생성기가 새로 읽을 때를 안다. */
+    public static long epoch() { return EPOCH.get(); }
+
+    static void changed() { EPOCH.incrementAndGet(); }
+
+    /** 월드 폴더 없이 데이터 팩에서만 읽는다(저장소에 두지 않는다). 바닐라 팩 것과 없는 것은 빈 값 — 부르는 쪽이 내장 자료를 쓴다. */
+    public static Optional<StructureTemplate> loadFromPacks(BlockRegistry registry, ResourceId id) {
+        ResourceManager rm = dataPacks;
+        if (rm == null) return Optional.empty();
+        Optional<ResourceManager.Resource> res = rm.getResource(id.withPath(DIR + "/" + id.path() + EXT));
+        if (res.isEmpty() || org.domi.furnace.server.data.PackRepository.VANILLA.equals(res.get().packId())) return Optional.empty();
+        return new TemplateManager(Path.of("generated"), registry).loadFromDataPack(id);
     }
 
     /** 월드 폴더(차원이 공유하는 루트)당 하나. */
@@ -72,8 +94,28 @@ public final class TemplateManager {
 
     public BlockStateTable table() { return table; }
 
+    /** 저장소의 템플릿을 밖(플러그인의 NMS 객체)에서 고치는 쪽 — 없으면 null. */
+    private volatile java.util.function.Consumer<ResourceId> outside;
+
+    /** 저장소를 읽기 직전에 부를 쪽을 건다(하나). 받는 쪽은 바뀐 내용을 {@link StructureTemplate#rewrite} 로 넣는다. */
+    public void outside(java.util.function.Consumer<ResourceId> settle) { this.outside = settle; }
+
+    /** 밖에서 고친 내용을 저장소에 들인다(id 가 null 이면 모두). 템플릿을 따로 기억하는 쪽도 기억한 것을 쓰기 전에 부른다. */
+    public void settle(ResourceId id) {
+        var o = outside;
+        if (o != null) o.accept(id);
+    }
+
+    /** {@link #settle(ResourceId)} — 이름이 올바르지 않으면 할 일이 없다. */
+    public void settle(String id) {
+        if (outside == null) return;
+        ResourceId r = ResourceId.tryParse(id);
+        if (r != null) settle(r);
+    }
+
     /** get: 저장소(캐시) → 월드 generated → 데이터 팩 → 내장 순으로. */
     public Optional<StructureTemplate> get(ResourceId id) {
+        settle(id);
         return repository.computeIfAbsent(id, this::tryLoad);
     }
 
@@ -83,11 +125,15 @@ public final class TemplateManager {
         if (t.isPresent()) return t.get();
         StructureTemplate created = StructureTemplate.empty();
         repository.put(id, Optional.of(created));
+        changed();
         return created;
     }
 
     /** 템플릿을 메모리 저장소에 둔다(구조물 블록 저장이 fillFromWorld 결과를 갈아 끼운다). */
-    public void put(ResourceId id, StructureTemplate t) { repository.put(id, Optional.of(t)); }
+    public void put(ResourceId id, StructureTemplate t) {
+        repository.put(id, Optional.of(t));
+        changed();
+    }
 
     /**
      * 바닐라 구조물 NBT 로 템플릿을 정의해 메모리 저장소에 둔다(플러그인 API 의 불러오기). 옛 DataVersion 은 파일을 읽을 때와 같이 데이터 픽서를 거친다.
@@ -107,6 +153,7 @@ public final class TemplateManager {
             throw new IllegalArgumentException("cannot read the structure NBT: " + e, e);
         }
         repository.put(id, Optional.of(t));
+        changed();
         return t;
     }
 
@@ -128,7 +175,57 @@ public final class TemplateManager {
     }
 
     /** remove: 캐시에서만 뺀다(파일은 그대로 — 다음 get 이 다시 읽는다). */
-    public void remove(ResourceId id) { repository.remove(id); }
+    public void remove(ResourceId id) { if (repository.remove(id) != null) changed(); }
+
+    /** 저장소 항목(없음을 기억했으면 Optional.empty, 항목이 없으면 null) — Paper CraftStructureManager 가 structureRepository 를 바로 읽는 자리. */
+    public Optional<StructureTemplate> entry(ResourceId id) {
+        settle(id);
+        return repository.get(id);
+    }
+
+    /** {@link #entry} 와 같되 {@link #settle} 을 부르지 않는다(고치는 쪽이 안에서 부른다). */
+    public Optional<StructureTemplate> rawEntry(ResourceId id) { return repository.get(id); }
+
+    /** 모르는 이름일 때만 둔다. 이미 있던 항목(없었으면 null). */
+    public Optional<StructureTemplate> putEntryIfAbsent(ResourceId id, Optional<StructureTemplate> t) {
+        Optional<StructureTemplate> before = repository.putIfAbsent(id, t);
+        if (before == null) changed();
+        return before;
+    }
+
+    /** 저장소에 있는 이름(없음을 기억한 것도) — 사본. */
+    public java.util.Set<ResourceId> names() { return new java.util.LinkedHashSet<>(repository.keySet()); }
+
+    /** 월드 폴더의 generated 폴더. */
+    public Path generatedDir() { return generatedDir; }
+
+    /** 저장소 항목을 둔다(Paper structureRepository.put). 앞 항목(없었으면 null). */
+    public Optional<StructureTemplate> putEntry(ResourceId id, Optional<StructureTemplate> t) {
+        Optional<StructureTemplate> before = repository.put(id, t);
+        changed();
+        return before;
+    }
+
+    /** 저장소 항목을 뺀다(Paper structureRepository.remove). 앞 항목(없었으면 null). */
+    public Optional<StructureTemplate> removeEntry(ResourceId id) {
+        Optional<StructureTemplate> before = repository.remove(id);
+        if (before != null) changed();
+        return before;
+    }
+
+    /** 저장소에 올라와 있는 템플릿(없음을 기억한 이름은 빠진다). */
+    public Map<ResourceId, StructureTemplate> loaded() {
+        settle((ResourceId) null);
+        Map<ResourceId, StructureTemplate> out = new java.util.LinkedHashMap<>();
+        repository.forEach((id, t) -> t.ifPresent(v -> out.put(id, v)));
+        return out;
+    }
+
+    /** 저장소를 거치지 않고 월드 generated → 데이터 팩 → 내장 순으로 읽는다(Paper loadFromGenerated·loadFromResource). */
+    public Optional<StructureTemplate> loadUncached(ResourceId id) { return tryLoad(id); }
+
+    /** 바닐라 readStructure: 이름 없는 NBT 를 데이터 픽서를 거쳐 읽는다(저장소에 넣지 않는다). root 는 고쳐질 수 있다. */
+    public StructureTemplate readDetached(NbtCompound root) { return read(null, root, "plugin"); }
 
     private Optional<StructureTemplate> tryLoad(ResourceId id) {
         Optional<StructureTemplate> t = loadFromGenerated(id);
@@ -189,7 +286,7 @@ public final class TemplateManager {
     private Optional<StructureTemplate> loadBuiltin(ResourceId id) {
         if (!"minecraft".equals(id.namespace())) return Optional.empty();
         String res = "worldgen/" + GameVersion.RESOURCE_TAG + "/structure/" + id.path() + EXT;
-        try (InputStream in = TemplateManager.class.getClassLoader().getResourceAsStream(res)) {
+        try (InputStream in = org.domi.furnace.server.data.BuiltinResources.stream(res)) {
             if (in == null) return Optional.empty();
             return Optional.of(read(id, NbtIo.readGzip(in), "builtin"));
         } catch (IOException | RuntimeException e) {
@@ -203,6 +300,7 @@ public final class TemplateManager {
      * 쓰기 실패는 .nbt 를 덮어쓰지 않도록 임시 파일에 쓴 뒤 옮긴다.
      */
     public boolean save(ResourceId id) {
+        settle(id);
         Optional<StructureTemplate> t = repository.get(id);
         if (t == null || t.isEmpty()) return false;
         Path file;

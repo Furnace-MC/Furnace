@@ -3,7 +3,7 @@
 //  - 취소는 Furnace 이벤트의 취소와 같다. BlockPlaceEvent 만 "취소 또는 canBuild 거짓"이 막는 것이다(CraftEventFactory.callBlockPlaceEvent).
 //  - CraftBukkit 은 블록을 놓은 뒤에 BlockPlaceEvent 를 부른다. Furnace 는 놓기 전에 부르므로 getBlockPlaced() 가 "놓일 상태"를 보이게 했다.
 //  - 새 상태(BlockGrow/Fade 의 getNewState)·터진 블록 상태·교체된 상태는 만든 순간의 스냅숏이다.
-//  - 폭발 yield 는 읽을 수 있고 setYield 는 서버가 적용하지 않는다. blockList() 는 고칠 수 있어 서버가 따른다.
+//  - 폭발 yield·blockList() 는 고칠 수 있어 서버가 따른다(Paper 처럼 yield < 1 이면 드롭이 1/yield 반경 폭발처럼 줄어든다).
 package org.domi.furnace.compat.paper;
 
 import java.util.ArrayList;
@@ -32,6 +32,11 @@ final class WorldChangeMappings {
                     // 아직 놓기 전이라 그 자리의 원래 블록이 교체될 블록이다(서버가 소유 스레드에서 읽어 알린다)
                     var replaced = f.replacedData() != null ? BlockStateSnapshots.of(f.world(), f.pos(), f.replacedData()) : liveOrAir(f.world(), f.pos());
                     var hand = f.isMainHand() ? org.bukkit.inventory.EquipmentSlot.HAND : org.bukkit.inventory.EquipmentSlot.OFF_HAND;
+                    var other = otherHalf(f.pos(), f.placedData());
+                    if (other != null) {   // 문·침대·두 칸 식물: Paper 는 BlockMultiPlaceEvent(교체될 두 칸)
+                        return new org.bukkit.event.block.BlockMultiPlaceEvent(java.util.List.of(replaced, liveOrAir(f.world(), other)),
+                                Compat.block(f.world(), f.against()), CompatItems.copyOf(f.item()), p(f.player()), true, hand);
+                    }
                     return new org.bukkit.event.block.BlockPlaceEvent(placed, replaced, Compat.block(f.world(), f.against()), CompatItems.copyOf(f.item()),
                             p(f.player()), true, hand);
                 },
@@ -47,6 +52,20 @@ final class WorldChangeMappings {
         EventBridge.reg(org.domi.furnace.api.event.block.BlockFadeEvent.class, org.bukkit.event.block.BlockFadeEvent.class,
                 f -> new org.bukkit.event.block.BlockFadeEvent(Compat.block(f.world(), f.pos()), BlockStateSnapshots.of(f.world(), f.pos(), f.newData())),
                 (f, b) -> {});
+        // Bukkit MoistureChangeEvent: 경작지 습도가 바뀌기 직전(취소하면 그대로)
+        EventBridge.reg(org.domi.furnace.api.event.block.BlockMoistureChangeEvent.class, org.bukkit.event.block.MoistureChangeEvent.class,
+                f -> new org.bukkit.event.block.MoistureChangeEvent(Compat.block(f.world(), f.pos()), BlockStateSnapshots.of(f.world(), f.pos(), f.newData())),
+                (f, b) -> {});
+        // Bukkit CauldronLevelChangeEvent: 가마솥 내용물이 바뀌기 직전(취소하면 그대로, newState 를 바꾸면 그 상태로)
+        EventBridge.reg(org.domi.furnace.api.event.block.BlockCauldronLevelChangeEvent.class, org.bukkit.event.block.CauldronLevelChangeEvent.class,
+                f -> new org.bukkit.event.block.CauldronLevelChangeEvent(Compat.block(f.world(), f.pos()),
+                        f.entity() == null ? null : Compat.entity(f.entity()),
+                        org.bukkit.event.block.CauldronLevelChangeEvent.ChangeReason.valueOf(f.reason()),
+                        BlockStateSnapshots.of(f.world(), f.pos(), f.newData())),
+                (f, b) -> {
+                    var nd = ((CompatBlockData) b.getNewState().getBlockData()).furnace();
+                    if (!nd.equals(f.newData())) f.setNewData(nd);
+                });
         // Paper BlockDestroyEvent(T-224): NMS Level#destroyBlock 자리. 효과 블록·효과 끄기·떨굼·경험치·취소가 오간다.
         // Furnace 처리기가 먼저 바꾼 값은 pull 로 보이고, Bukkit 처리기가 바꾼 값은 push 로 되돌린다.
         EventBridge.reg(org.domi.furnace.api.event.block.BlockDestroyEvent.class, com.destroystokyo.paper.event.block.BlockDestroyEvent.class,
@@ -73,13 +92,20 @@ final class WorldChangeMappings {
                             BlockStateSnapshots.of(f.world(), f.pos(), type.get().defaultData()), explodeList(f, f.world(), f.blocks()), f.yield(),
                             org.bukkit.ExplosionResult.valueOf(f.result()));
                 },
-                (f, b) -> pushExplodeList(f, b.blockList(), f.blocks()),
-                (f, b) -> pullExplodeList(f, b.blockList(), f.world(), f.blocks()));
+                (f, b) -> {
+                    pushExplodeList(f, b.blockList(), f.blocks());
+                    f.setYield(b.getYield());
+                },
+                (f, b) -> {
+                    pullExplodeList(f, b.blockList(), f.world(), f.blocks());
+                    b.setYield(f.yield());
+                });
     }
 
     // ------------------------------------------------------------------ 폭발 목록(blockList)
-    // Paper(CraftBukkit): 서버의 toBlow 를 *뒤에서부터* 훑으며 *공기를 뺀* 목록을 이벤트에 준다. 처리기가 목록을 고쳤을 때만 서버 목록을 그 목록으로 바꾼다
-    // (안 고쳤으면 서버 목록은 바닐라 순서 그대로 — Furnace 원칙). 두 목록이 오가며 어긋나지 않게 이벤트마다 마지막으로 맞춘 두 목록을 붙임 칸에 둔다.
+    // Paper(CraftBukkit): 섞은 toBlow 를 *뒤에서부터* 훑으며 *공기를 뺀* 목록을 이벤트에 주고 이벤트 뒤 toBlow 를 그 목록으로 바꾼다.
+    // 서버 폭발이 이벤트 전에 이미 그 목록을 만들므로(2026-12-20, Paper 맞춤) Bukkit 목록은 서버 목록과 같은 순서의 블록이다.
+    // 처리기가 목록을 고쳤을 때만 서버 목록을 그 목록으로 바꾼다. 두 목록이 오가며 어긋나지 않게 이벤트마다 마지막으로 맞춘 두 목록을 붙임 칸에 둔다.
 
     /** 이 폭발 이벤트에서 마지막으로 맞춘 Bukkit 쪽 목록과 Furnace 쪽 목록(위치). */
     private static final class ExplodeSync {
@@ -89,19 +115,10 @@ final class WorldChangeMappings {
 
     private static final org.domi.furnace.api.event.EventSlot<ExplodeSync> EXPLODE_SYNC = new org.domi.furnace.api.event.EventSlot<>("explode-block-list");
 
-    /** Bukkit 이 주는 목록: 뒤에서부터, 공기 제외(읽을 수 없는 칸은 공기가 아니라고 본다). */
+    /** Bukkit 이 주는 목록: 서버 목록과 같은 순서의 블록(서버가 이미 Paper 처럼 뒤에서부터·공기 빼고 만들었다). */
     private static List<Block> bukkitBlockList(String world, List<BlockPos> blown) {
         List<Block> out = new ArrayList<>(blown.size());
-        for (int i = blown.size() - 1; i >= 0; i--) {
-            Block block = Compat.block(world, blown.get(i));
-            boolean air;
-            try {
-                air = block.getType().isAir();
-            } catch (RuntimeException unreadable) {
-                air = false;
-            }
-            if (!air) out.add(block);
-        }
+        for (BlockPos p : blown) out.add(Compat.block(world, p));
         return out;
     }
 
@@ -137,7 +154,7 @@ final class WorldChangeMappings {
 
     /**
      * 보호 이벤트(T-040a): 폭발(엔티티)·피스톤·블록 만들어짐·퍼짐·투사체 맞음. 취소는 Furnace 이벤트의 취소와 같다. 규칙(Paper 기준):
-     *  - EntityExplodeEvent: BlockExplodeEvent 와 같다 — blockList() 를 고치면 서버가 그 목록을 부순다, yield 는 읽기만.
+     *  - EntityExplodeEvent: BlockExplodeEvent 와 같다 — blockList() 를 고치면 서버가 그 목록을 부순다, setYield 도 서버가 따른다.
      *  - 피스톤: getBlocks() 는 바꿀 수 없는 목록(밀 블록 + 부술 블록). 방향은 확장이면 피스톤이 바라보는 쪽, 블록을 끄는 수축이면 그 반대(미는 방향),
      *    끌 블록이 없는 수축(일반 피스톤)은 바라보는 쪽이다 — Paper 의 PistonBaseBlock 패치가 두 자리에서 다르게 넘긴다.
      *  - BlockFormEvent/BlockSpreadEvent 는 처리기 목록이 따로다. Furnace 쪽은 BlockSpread 가 BlockForm 의 하위라 BlockForm 짝은 하위 이벤트를 건너뛴다.
@@ -150,8 +167,14 @@ final class WorldChangeMappings {
                     return new org.bukkit.event.entity.EntityExplodeEvent(who, Compat.location(f.location()), explodeList(f, f.location().world(), f.blocks()),
                             f.yield(), org.bukkit.ExplosionResult.valueOf(f.result()));
                 },
-                (f, b) -> pushExplodeList(f, b.blockList(), f.blocks()),
-                (f, b) -> pullExplodeList(f, b.blockList(), f.location().world(), f.blocks()));
+                (f, b) -> {
+                    pushExplodeList(f, b.blockList(), f.blocks());
+                    f.setYield(b.getYield());
+                },
+                (f, b) -> {
+                    pullExplodeList(f, b.blockList(), f.location().world(), f.blocks());
+                    b.setYield(f.yield());
+                });
         EventBridge.reg(org.domi.furnace.api.event.block.BlockPistonExtendEvent.class, org.bukkit.event.block.BlockPistonExtendEvent.class,
                 f -> new org.bukkit.event.block.BlockPistonExtendEvent(Compat.block(f.world(), f.pos()), pistonBlocks(f.world(), f.blocks()), Mappings.face(f.direction())),
                 (f, b) -> {});
@@ -162,7 +185,9 @@ final class WorldChangeMappings {
                             f.blocks().isEmpty() ? facing : facing.getOppositeFace());
                 }, (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.block.BlockFormEvent.class, org.bukkit.event.block.BlockFormEvent.class,
-                f -> f instanceof org.domi.furnace.api.event.block.BlockSpreadEvent ? null
+                f -> f instanceof org.domi.furnace.api.event.block.BlockSpreadEvent || f instanceof org.domi.furnace.api.event.block.DragonEggFormEvent ? null
+                        : f.entity() != null && Compat.entity(f.entity()) instanceof org.bukkit.entity.Entity by   // 엔티티가 만든 블록은 하위 이벤트(처리기 목록은 같다)
+                        ? new org.bukkit.event.block.EntityBlockFormEvent(by, Compat.block(f.world(), f.pos()), BlockStateSnapshots.of(f.world(), f.pos(), f.newData()))
                         : new org.bukkit.event.block.BlockFormEvent(Compat.block(f.world(), f.pos()), BlockStateSnapshots.of(f.world(), f.pos(), f.newData())),
                 (f, b) -> {});
         EventBridge.reg(org.domi.furnace.api.event.block.BlockSpreadEvent.class, org.bukkit.event.block.BlockSpreadEvent.class,
@@ -199,6 +224,15 @@ final class WorldChangeMappings {
     }
 
     /** 서버가 원래 블록을 알리지 않은 옛 생성자의 이벤트: 소유 스레드면 월드의 지금 블록, 아니면(읽을 수 없으면) 공기로 본다. */
+    /** 두 칸 블록을 놓을 때 함께 놓이는 칸(위쪽 절반·침대 머리), 한 칸 블록이면 null. */
+    private static BlockPos otherHalf(BlockPos pos, org.domi.furnace.api.world.BlockData data) {
+        var props = data.properties();
+        if ("lower".equals(props.get("half"))) return new BlockPos(pos.x(), pos.y() + 1, pos.z());
+        if (!"foot".equals(props.get("part"))) return null;
+        var face = org.bukkit.block.BlockFace.valueOf(props.getOrDefault("facing", "north").toUpperCase(java.util.Locale.ROOT));
+        return new BlockPos(pos.x() + face.getModX(), pos.y(), pos.z() + face.getModZ());
+    }
+
     private static org.bukkit.craftbukkit.block.CraftBlockState liveOrAir(String world, BlockPos pos) {
         try {
             return BlockStateSnapshots.of(world, pos);

@@ -26,6 +26,25 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
 
     UUID getUniqueId();
 
+    /** Paper: 이 종류의 자연 스폰 분류. */
+    @org.jetbrains.annotations.NotNull
+    SpawnCategory getSpawnCategory();
+
+    /**
+     * Paper: 이 엔티티를 지금 클라이언트에 보내고 있는(추적하는) 플레이어들. 비어 있을 수 있다.
+     */
+    @org.jetbrains.annotations.NotNull
+    java.util.Set<Player> getTrackedBy();
+
+    /** Paper: 추적 범위 안의 플레이어들. */
+    @Deprecated
+    @org.jetbrains.annotations.NotNull
+    java.util.Set<Player> getTrackedPlayers();
+
+    /** Paper: 점수판에서 이 엔티티를 가리키는 이름(플레이어는 이름, 나머지는 UUID 글). */
+    @org.jetbrains.annotations.NotNull
+    String getScoreboardEntryName();
+
     /** 네트워크 엔티티 id(Paper 와 같다 — 패킷이 이 엔티티를 가리키는 번호). */
     int getEntityId();
 
@@ -56,6 +75,9 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
     World getWorld();
 
     boolean isValid();
+
+    /** Paper: 월드에 붙어 있는지(죽는 중이어도 지워지기 전까지 true). */
+    default boolean isInWorld() { return isValid(); }
 
     boolean isDead();
 
@@ -108,15 +130,22 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
      */
     boolean teleport(Location location);
 
-    /**
-     * Paper 의 원인 인자 텔레포트. Furnace 텔레포트 이벤트는 원인을 실어 나르지 않아 원인은 버려지고
-     * PlayerTeleportEvent#getCause 는 UNKNOWN 이다(PaperLib teleportAsync 가 Paper 경로에서 부르는 꼴).
-     */
+    /** Paper 의 원인 인자 텔레포트. 플레이어의 PlayerTeleportEvent#getCause 가 이 원인이다(원인 없는 teleport 는 PLUGIN). */
     default CompletableFuture<Boolean> teleportAsync(Location location, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) {
+        if (this instanceof org.bukkit.craftbukkit.entity.CraftEntity c) return c.teleportAsyncWithCause(location, cause);
         return teleportAsync(location);
     }
 
-    /** {@link #teleport(Location)} 와 같다. 원인은 위와 같이 버려진다. */
+    /** Paper: 플래그를 준 텔레포트(원인 PLUGIN). */
+    default boolean teleport(Location location, io.papermc.paper.entity.TeleportFlag... teleportFlags) {
+        return teleport(location, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN, teleportFlags);
+    }
+
+    boolean teleport(Location location, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause, io.papermc.paper.entity.TeleportFlag... teleportFlags);
+
+    CompletableFuture<Boolean> teleportAsync(Location loc, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause, io.papermc.paper.entity.TeleportFlag... teleportFlags);
+
+    /** {@link #teleport(Location)} 에 원인을 실은 판. */
     default boolean teleport(Location location, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause cause) {
         return teleport(location);
     }
@@ -162,6 +191,13 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
 
     /** 발광 태그를 바꾼다(발광 효과는 그대로). */
     void setGlowing(boolean flag);
+
+    /** Paper: 기본으로 보이는지(false 면 showEntity 받은 플레이어에게만 보인다). */
+    boolean isVisibleByDefault();
+
+    void playEffect(@org.jetbrains.annotations.NotNull org.bukkit.EntityEffect type);
+
+    void setVisibleByDefault(boolean visible);
 
     // ---- 탑승
 
@@ -318,6 +354,15 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
     @org.jetbrains.annotations.Nullable
     org.bukkit.event.entity.EntityDamageEvent getLastDamageCause();
 
+    /** 이 엔티티가 생긴 까닭. 아직 월드에 안 들어갔으면 null 일 수 있다. */
+    org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason getEntitySpawnReason();
+
+    /** 스포너에서 생겼는가. */
+    default boolean fromMobSpawner() { return getEntitySpawnReason() == org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.SPAWNER; }
+
+    /** 지금 틱을 받는 청크에 있는가. */
+    boolean isTicking();
+
     /** 이 엔티티가 처음 월드에 들어간 자리. 아직 안 들어갔으면 null. */
     @org.jetbrains.annotations.Nullable
     Location getOrigin();
@@ -329,4 +374,54 @@ public interface Entity extends Metadatable, CommandSender, PersistentDataHolder
     @org.jetbrains.annotations.Nullable
     @org.jetbrains.annotations.ApiStatus.Experimental
     EntitySnapshot createSnapshot();
+
+    /** 같은 상태의 새 엔티티를 만든다(새 UUID, 월드에는 아직 없다 — {@link #spawnAt} 으로 넣는다). */
+    @org.jetbrains.annotations.ApiStatus.Experimental
+    @org.jetbrains.annotations.NotNull
+    Entity copy();
+
+    /** 같은 상태의 새 엔티티를 그 자리에 넣는다(스폰 이유 CUSTOM). */
+    @org.jetbrains.annotations.ApiStatus.Experimental
+    @org.jetbrains.annotations.NotNull
+    Entity copy(@org.jetbrains.annotations.NotNull Location to);
+
+    /** 이 엔티티의 NBT 글(위치·UUID 는 뺀다). 저장할 수 없는 엔티티는 null. */
+    @org.jetbrains.annotations.ApiStatus.Experimental
+    @org.jetbrains.annotations.Nullable
+    String getAsString();
+
+    // ---- Paper: 스폰·겹침·소리·이름
+
+    /** {@link #spawnAt(Location, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason)} 의 DEFAULT 이유. */
+    default boolean spawnAt(@org.jetbrains.annotations.NotNull Location location) {
+        return spawnAt(location, org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.DEFAULT);
+    }
+
+    /** {@code World#createEntity}·{@link #copy()} 로 만든 엔티티를 그 자리에 넣는다. 이미 월드에 있거나 스폰이 취소되면 false. */
+    boolean spawnAt(@org.jetbrains.annotations.NotNull Location location, @org.jetbrains.annotations.NotNull org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason reason);
+
+    /** 발을 그 자리에 두면 블록·단단한 엔티티에 걸리는가(이 엔티티의 월드에서 본다). */
+    boolean collidesAt(@org.jetbrains.annotations.NotNull Location location);
+
+    /** 이 엔티티가 그 상자를 차지한다면 걸리는가. */
+    boolean wouldCollideUsing(@org.jetbrains.annotations.NotNull org.bukkit.util.BoundingBox boundingBox);
+
+    /** 이 엔티티가 맞는 흔들림을 그 플레이어들에게만 보낸다. 자기 자신은 넣을 수 없다. */
+    void broadcastHurtAnimation(@org.jetbrains.annotations.NotNull java.util.Collection<Player> players);
+
+    /** 헤엄칠 때 나는 소리. */
+    @org.jetbrains.annotations.NotNull
+    org.bukkit.Sound getSwimSound();
+
+    /** 물에 천천히 들어갈 때 나는 소리. */
+    @org.jetbrains.annotations.NotNull
+    org.bukkit.Sound getSwimSplashSound();
+
+    /** 물에 빠르게 들어갈 때 나는 소리. */
+    @org.jetbrains.annotations.NotNull
+    org.bukkit.Sound getSwimHighSpeedSplashSound();
+
+    /** 메인 점수판 팀의 접두사·접미사·색을 입힌 이름. */
+    @org.jetbrains.annotations.NotNull
+    net.kyori.adventure.text.Component teamDisplayName();
 }

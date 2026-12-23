@@ -21,6 +21,16 @@ public final class CraftChunk implements Chunk {
         this.pinned = null;
     }
 
+    /** CraftBukkit 생성자: 그 레벨의 청크 자리(임시 월드면 그 월드를 쥔다). */
+    public CraftChunk(net.minecraft.server.level.ServerLevel worldServer, int x, int z) {
+        this.dimension = worldServer.getWorld().furnaceHandle().dimension();
+        this.x = x;
+        this.z = z;
+        this.pinned = worldServer.furnaceScratch() ? worldServer.getWorld() : null;
+    }
+
+    public CraftChunk(net.minecraft.world.level.chunk.LevelChunk chunk) { this(chunk.level, chunk.getPos().x, chunk.getPos().z); }
+
     /** 호환 모듈 전용: 그 월드를 쥔 청크(임시 월드). */
     public CraftChunk(CraftWorld world, int x, int z) {
         this.dimension = world.furnaceHandle().dimension();
@@ -31,6 +41,13 @@ public final class CraftChunk implements Chunk {
 
     private org.domi.furnace.api.world.World furnace() {
         return pinned != null ? pinned.furnaceHandle() : Compat.furnaceWorld(dimension);
+    }
+
+    @Override
+    public org.bukkit.ChunkSnapshot getChunkSnapshot(boolean includeMaxblocky, boolean includeBiome, boolean includeBiomeTempRain, boolean includeLightData) {
+        var cap = furnace().chunkCaptureNow(x, z, includeLightData).orElseThrow(() -> new org.domi.furnace.compat.paper.UnsupportedFeature(
+                "Chunk#getChunkSnapshot(unloaded chunk)", "Furnace does not load a chunk synchronously - call it on a loaded chunk"));
+        return new CraftChunkSnapshot(x, z, getWorld().getName(), cap, includeMaxblocky, includeBiome, includeBiomeTempRain, getWorld().getFullTime());
     }
 
     @Override
@@ -63,10 +80,50 @@ public final class CraftChunk implements Chunk {
     public boolean isLoaded() { return furnace().isChunkLoaded(x, z); }
 
     @Override
-    public boolean load(boolean generate) { return isLoaded(); }
+    public boolean load(boolean generate) { return getWorld().loadChunk(x, z, generate); }
 
     @Override
     public boolean load() { return load(true); }
+
+    @Override
+    public boolean unload(boolean save) { return getWorld().unloadChunk(x, z, save); }
+
+    @Override
+    public boolean isSlimeChunk() {
+        // 바닐라 WorldgenRandom.seedSlimeChunk(x, z, seed, 987234911L).nextInt(10) == 0 (옛 LCG = java.util.Random)
+        long seed = getWorld().getSeed();
+        return new java.util.Random(seed + (long) (x * x * 4987142) + (long) (x * 5947611) + (long) (z * z) * 4392871L + (long) (z * 389711) ^ 987234911L).nextInt(10) == 0;
+    }
+
+    @Override
+    public long getInhabitedTime() {
+        if (!load(true)) return 0L;
+        return getHandle(net.minecraft.world.level.chunk.status.ChunkStatus.FULL).getInhabitedTime();
+    }
+
+    @Override
+    public void setInhabitedTime(long ticks) {
+        if (!load(true)) return;
+        org.domi.furnace.compat.nms.NmsOwner.call(furnace(), x << 4, org.domi.furnace.compat.nms.NmsOwner.CHUNK_LEVEL, z << 4,
+                "ChunkAccess#setInhabitedTime", () -> org.domi.furnace.compat.nms.NmsChunks.bridge().setInhabitedTimeNow(furnace(), x, z, ticks));
+    }
+
+    @Override
+    public boolean contains(org.bukkit.block.data.BlockData block) {
+        java.util.Objects.requireNonNull(block, "block");
+        return org.domi.furnace.compat.nms.NmsOwner.call(furnace(), x << 4, org.domi.furnace.compat.nms.NmsOwner.CHUNK_LEVEL, z << 4,
+                "Chunk#contains", () -> getChunkSnapshot(false, false, false, false).contains(block));
+    }
+
+    @Override
+    public boolean contains(org.bukkit.block.Biome biome) {
+        java.util.Objects.requireNonNull(biome, "biome");
+        return org.domi.furnace.compat.nms.NmsOwner.call(furnace(), x << 4, org.domi.furnace.compat.nms.NmsOwner.CHUNK_LEVEL, z << 4,
+                "Chunk#contains", () -> getChunkSnapshot(false, true, false, false).contains(biome));
+    }
+
+    @Override
+    public boolean unload() { return unload(true); }
 
     @Override
     public org.bukkit.entity.Entity[] getEntities() {
@@ -77,12 +134,34 @@ public final class CraftChunk implements Chunk {
         return out.toArray(new org.bukkit.entity.Entity[0]);
     }
 
+    @Override
+    public java.util.Collection<org.bukkit.block.BlockState> getTileEntities(java.util.function.Predicate<? super org.bukkit.block.Block> blockPredicate, boolean useSnapshot) {
+        java.util.Objects.requireNonNull(blockPredicate, "blockPredicate");
+        java.util.List<org.bukkit.block.BlockState> out = new java.util.ArrayList<>();
+        var cells = furnace().blockEntityPositionsNow(x, z);
+        if (cells.isEmpty()) return out;
+        for (var p : cells.get()) {
+            org.bukkit.block.Block b = getWorld().getBlockAt(p.x(), p.y(), p.z());
+            if (blockPredicate.test(b)) out.add(b.getState(useSnapshot));
+        }
+        return out;
+    }
+
+    private org.bukkit.persistence.PersistentDataContainer pdc;
+
+    @Override
+    public org.bukkit.persistence.PersistentDataContainer getPersistentDataContainer() {
+        if (pdc == null) pdc = org.domi.furnace.compat.paper.PdcViews.craft(new org.domi.furnace.compat.paper.ChunkPdc(dimension, x, z));
+        return pdc;
+    }
+
     public CraftWorld getCraftWorld() { return (CraftWorld) getWorld(); }
 
     /**
      * Paper CraftChunk.getHandle(status): 그 청크의 NMS 청크(이번 로드 동안 같은 객체). 주인 region 이 아닌 스레드에서는 공개 스냅샷을 읽는 보기이고,
-     * 공개본이 아직 없으면 주인이 낼 때까지 기다린다(Paper 가 주 스레드를 기다리는 것과 같은 간선, N2b-3). 다른 region 스레드·전역 스레드는 기다리지 않는다.
-     * 로드돼 있지 않으면 IllegalStateException(Paper 는 동기로 불러온다 — Furnace 는 불러오지 않는다).
+     * 공개본이 아직 없으면 주인이 낼 때까지 기다린다(Paper 가 주 스레드를 기다리는 것과 같은 간선, N2b-3). 옛 주 스레드 코드(전역 빌림 구간)는 주인 region 의
+     * 틱이 끝나기를 기다려 빌리고, 안 올라온 청크는 Paper 처럼 그 자리에서 올린다. 다른 region 스레드·구간 밖 전역 스레드는 기다리지 않는다.
+     * 그 밖의 스레드에서 로드돼 있지 않으면 IllegalStateException.
      */
     public net.minecraft.world.level.chunk.ChunkAccess getHandle(net.minecraft.world.level.chunk.status.ChunkStatus status) {
         return getCraftWorld().getHandle().getChunk(x, z, status, true);
@@ -96,4 +175,7 @@ public final class CraftChunk implements Chunk {
 
     @Override
     public String toString() { return "CraftChunk{x=" + x + ",z=" + z + "}"; }
+
+    @Override
+    public LoadLevel getLoadLevel() { return LoadLevel.valueOf(furnace().chunkLoadLevelNow(x, z).name()); }
 }

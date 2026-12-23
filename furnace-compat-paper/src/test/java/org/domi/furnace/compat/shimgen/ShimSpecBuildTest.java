@@ -154,15 +154,21 @@ class ShimSpecBuildTest {
         boolean server = ShimSpec.isServerField(sm.target());   // => server(=별칭): 몸통이 NmsEntityFields.named/setNamed 를 부른다
         // 블록 엔티티(2026-12-06)는 NmsBlockEntityFields(port 만 — 쓰기 첫 호출도 setNamed)
         boolean blockEntity = server && n.startsWith("net/minecraft/world/level/block/entity/");
-        boolean goal = ShimSpec.isGoalField(sm.target());   // => goal(2026-12-16): 몸통이 NmsGoalFields.named/setNamed 를 부른다(port 만)
-        boolean boundField = ShimSpec.isBoundField(sm.target());   // => bound(2026-12-16): 몸통이 NmsBoundFields.named/setNamed 를 부른다(port 만)
-        server |= goal | boundField;
-        String target = boundField ? "org/domi/furnace/compat/nms/NmsBoundFields" : goal ? "org/domi/furnace/compat/nms/NmsGoalFields" : server ? (blockEntity ? "org/domi/furnace/compat/nms/NmsBlockEntityFields" : "org/domi/furnace/compat/nms/NmsEntityFields")
+        // => bound(2026-12-16)·goal·goal-own(2026-12-22): 몸통이 NmsBoundFields.named/setNamed 를 부른다(port 만)
+        boolean boundField = ShimSpec.isOwnValueField(sm.target());
+        server |= boundField;
+        String target = boundField ? "org/domi/furnace/compat/nms/NmsBoundFields" : server ? (blockEntity ? "org/domi/furnace/compat/nms/NmsBlockEntityFields" : "org/domi/furnace/compat/nms/NmsEntityFields")
                 : sm.target().substring(0, sm.target().lastIndexOf('.')).replace('.', '/');
         String tName = server ? "named" : sm.target().substring(sm.target().lastIndexOf('.') + 1);
         List<String> out = new ArrayList<>();
-        String gk = "M get$" + stem + " (L" + n + ";)" + f.desc();
-        String sk = "M set$" + stem + " (L" + n + ";" + f.desc() + ")V";
+        // 공개가 아닌 선언 클래스(색인 열한째 칸 object-self)면 접근자의 self 는 Object
+        boolean objectSelf = idx.lines().anyMatch(l -> l.startsWith(n + "\t" + f.name() + "\t" + f.desc() + "\t") && l.endsWith("\t" + ShimGenerator.OBJECT_SELF));
+        String selfT = objectSelf ? "java/lang/Object" : n;
+        // 공개가 아닌 값 형(같은 칸 object-value)이면 주고받는 값은 Object
+        boolean objectValue = idx.lines().anyMatch(l -> l.startsWith(n + "\t" + f.name() + "\t" + f.desc() + "\t") && l.endsWith("\t" + ShimGenerator.OBJECT_VALUE));
+        String valueT = objectValue ? "Ljava/lang/Object;" : f.desc();
+        String gk = "M get$" + stem + " (L" + selfT + ";)" + valueT;
+        String sk = "M set$" + stem + " (L" + selfT + ";" + valueT + ")V";
         String owner = sc.owner() == null ? null : sc.owner().replace('.', '/');
         boolean port = sm.kind() == ShimSpec.Kind.PORT;
         checkAccessor(acc, gk, sm.kind() == ShimSpec.Kind.READ_OWNER ? owner + ".read" : resolvedTarget(target, tName), out);

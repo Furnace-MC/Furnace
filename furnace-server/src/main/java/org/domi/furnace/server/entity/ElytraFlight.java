@@ -41,6 +41,10 @@ public final class ElytraFlight {
 
     /** startFallFlying: 공유 플래그 7. 서버 deltaMovement 는 마지막 이동 패킷 변위로 시작한다(차이: 바닐라는 서버가 굴리던 값). */
     public static void startFallFlying(Player p) {
+        if (!toggleGlide(p, true)) {   // Paper Player.startFallFlying: 취소하면 켰다가 바로 꺼 클라이언트에 깃발을 다시 보낸다
+            p.forceSharedFlagsResend();
+            return;
+        }
         if (!p.isFallFlying()) {
             double[] m = p.knownMovement();
             p.flyVx = m[0];
@@ -52,6 +56,7 @@ public final class ElytraFlight {
 
     /** stopFallFlying: 켰다가 끈다 — 값이 같아도 dirty 라 공유 플래그를 다시 보낸다. */
     public static void stopFallFlying(Player p) {
+        if (!toggleGlide(p, false)) return;   // Paper Player.stopFallFlying: 취소하면 아무것도 안 한다
         p.setFallFlying(false);
         p.forceSharedFlagsResend();
     }
@@ -81,6 +86,8 @@ public final class ElytraFlight {
         // 겉날개 travel 은 같은 틱 뒤의 PlayerMotion.tick 이 한다(아래 fallFlyTicks 는 그 앞 값 — 땅에 닿아 풀리면 motion 이 0 으로)
         // Player.travel 의 창조 비행 갈래(겉날개 travel 뒤 플래그 7 을 끈다)는 PlayerMotion.elytraBody 가 travel 에 이어서 한다
         p.fallFlyTicks = p.isFallFlying() ? p.fallFlyTicks + 1 : 0;
+        p.swimAmountO = p.swimAmount;   // LivingEntity.updateSwimAmount
+        p.swimAmount = p.computedPose() == Entity.POSE_SWIMMING ? Math.min(1.0F, p.swimAmount + 0.09F) : Math.max(0.0F, p.swimAmount - 0.09F);
     }
 
     /** LivingEntity.updateFallFlying: 땅·탈것·부유면 끝, 겉날개면 10 틱마다 게임 이벤트, 20 틱마다 내구도 1. */
@@ -100,12 +107,16 @@ public final class ElytraFlight {
         } else {
             f = false;
         }
+        if (f != p.isFallFlying() && !toggleGlide(p, f)) return;   // Paper updateFallFlying: 바뀔 때만 이벤트, 취소하면 그대로
         p.setFallFlying(f);
     }
 
+    /** Paper CraftEventFactory.callToggleGlideEvent: 플러그인이 취소하면 거짓. */
+    public static boolean toggleGlide(Player p, boolean gliding) { return p.vitals().env().gameEvents().playerToggleGlide(p, gliding); }
+
     /** ItemStack.hurtAndBreak(1, player, CHEST): 무한 재료면 그대로, 내구성 확률, 부서지면 entity_event 50. */
     private static void hurtChest(Player p, ChunkLevel level, ItemStack chest) {
-        if (Shields.hurtAndBreak(p, CHEST_SLOT, chest, 1, level == null ? null : level.random())) {
+        if (Shields.hurtAndBreak(p, CHEST_SLOT, chest, 1, level == null ? null : level.random(), org.domi.furnace.api.event.entity.ItemDamageCause.ELYTRA_GLIDE, null)) {
             var ev = new org.domi.furnace.server.net.protocol.play.EntityEvent(p.entityId(), (byte) 50);
             p.send(ev);
             p.vitals().broadcastToTrackers(ev);

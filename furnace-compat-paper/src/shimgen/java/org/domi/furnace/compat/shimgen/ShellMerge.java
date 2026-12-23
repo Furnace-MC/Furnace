@@ -50,6 +50,7 @@ final class ShellMerge {
     private final Map<String, Decl> decls = new HashMap<>();
     /** 상위 → 바로 아래 하위(호환 jar 의 클래스만 — 손 하위). */
     private final Map<String, List<String>> subtypes = new HashMap<>();
+    private static final java.util.regex.Pattern ANONYMOUS = java.util.regex.Pattern.compile("\\$\\d");
 
     /** T-264 P3: 다리 몸통 표지(클래스 파일에만 남는다). */
     static final String CRAFT_BRIDGE = "Lorg/domi/furnace/compat/nms/CraftBridge;";
@@ -74,7 +75,8 @@ final class ShellMerge {
 
     private final Map<String, byte[]> shells;
 
-    record Decl(int access, String superName, List<String> interfaces, Map<String, Integer> methods, Map<String, Integer> fields) {
+    /** methods 에는 생성기가 컴파일용으로 붙인 던지는 몸통(@NmsUnlinked)이 없다 — 그것은 stubs 에 따로 둔다(2026-12-22). */
+    record Decl(int access, String superName, List<String> interfaces, Map<String, Integer> methods, Map<String, Integer> fields, Set<String> stubs) {
         boolean isInterface() { return (access & Opcodes.ACC_INTERFACE) != 0; }
     }
 
@@ -84,6 +86,7 @@ final class ShellMerge {
     /** shells: 이미 만든 껍데기(이름 → 바이트). 껍데기 참조 틀은 호환 쪽 바이트가 없으므로 손 하위의 상위 사슬을 껍데기로 읽는다. */
     ShellMerge(FullShells g, Set<String> overlay, Map<String, byte[]> shells) {
         this.g = g;
+        this.menus = new ServerViewMenus(g.existing::bytesOf);
         this.overlay = overlay;
         this.shells = shells;
         for (String n : overlay) {
@@ -91,6 +94,74 @@ final class ShellMerge {
             if (d == null) continue;
             if (d.superName() != null) subtypes.computeIfAbsent(d.superName(), k -> new ArrayList<>()).add(n);
             for (String i : d.interfaces()) subtypes.computeIfAbsent(i, k -> new ArrayList<>()).add(n);
+        }
+    }
+
+    /** 떼어 낸 생성기 몸통(소유 이름 서술자 — {@code shim-unimplemented.txt} 와 같은 꼴). NmsSymbols 가 "없음" 목록에서 뺀다. */
+    static final String REPLACED_STUBS = "META-INF/furnace/full-shells/replaced-stubs.txt";
+    private static final String UNLINKED = "Lorg/domi/furnace/compat/nms/NmsUnlinked;";
+    final Set<String> replacedStubs = new java.util.TreeSet<>();
+
+    /**
+     * 생성기 몸통을 떼어도 되는가: Paper 가 이 클래스나 가장 가까운 상위에 추상 아닌 몸통을 선언한다(그 자리는 이 합치기나 껍데기가 채운다).
+     * 상위 클래스에 없으면 Paper 인터페이스의 기본 메서드를 본다.
+     */
+    private boolean paperImplements(String n, String key) {
+        List<String> chain = new ArrayList<>();
+        for (String c = n; c != null; ) {
+            SigTable.Cls k = g.paper.classes().get(c);
+            if (k == null) break;
+            Integer a = paperAccess(c, key);
+            if (a != null && (a & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) == 0) return (a & Opcodes.ACC_ABSTRACT) == 0;
+            chain.add(c);
+            c = k.superName();
+        }
+        Set<String> seen = new HashSet<>();
+        ArrayDeque<String> todo = new ArrayDeque<>();
+        for (String c : chain) todo.addAll(g.paper.classes().get(c).interfaces());
+        while (!todo.isEmpty()) {
+            String i = todo.poll();
+            SigTable.Cls k = g.paper.classes().get(i);
+            if (k == null || !seen.add(i)) continue;
+            Integer a = paperAccess(i, key);
+            if (a != null && (a & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE | Opcodes.ACC_ABSTRACT)) == 0) return true;
+            todo.addAll(k.interfaces());
+        }
+        return false;
+    }
+
+    private Integer paperAccess(String owner, String key) {
+        for (SigTable.Member m : g.paper.members(owner)) if (m.kind() == 'M' && (m.name() + m.desc()).equals(key)) return m.access();
+        return null;
+    }
+
+    /** 떼어 낸 몸통 자리마다 실행 때 추상 아닌 몸통이 찾아지는지 결과 바이트로 다시 본다(아니면 AbstractMethodError 가 된다). */
+    private void checkReplaced(Map<String, byte[]> merged) {
+        Map<String, Decl> now = new HashMap<>();
+        java.util.function.Function<String, Decl> at = n -> now.computeIfAbsent(n, k -> {
+            byte[] b = merged.get(k);
+            if (b == null) b = shells.get(k);
+            if (b == null) b = g.existing.bytesOf(k);
+            return b == null ? new Decl(0, null, List.of(), Map.of(), Map.of(), Set.of()) : read(b);
+        });
+        for (String line : replacedStubs) {
+            String[] p = line.split(" ");
+            String key = p[1] + p[2];
+            Integer found = null;
+            ArrayDeque<String> itfs = new ArrayDeque<>();
+            for (String c = p[0]; c != null && found == null; c = at.apply(c).superName()) {
+                found = at.apply(c).methods().get(key);
+                itfs.addAll(at.apply(c).interfaces());
+            }
+            Set<String> seen = new HashSet<>();
+            while ((found == null || (found & Opcodes.ACC_ABSTRACT) != 0) && !itfs.isEmpty()) {
+                String i = itfs.poll();
+                if (!seen.add(i)) continue;
+                Integer a = at.apply(i).methods().get(key);
+                if (a != null) found = a;
+                itfs.addAll(at.apply(i).interfaces());
+            }
+            if (found == null || (found & Opcodes.ACC_ABSTRACT) != 0) throw new IllegalStateException("no body left for the removed generator stub: " + line);
         }
     }
 
@@ -113,12 +184,20 @@ final class ShellMerge {
                 mergedClasses++;
             }
         }
+        checkReplaced(out);
         return out;
     }
 
-    private record Add(SigTable.Member m, int access, Object value, boolean shell, Bridge bridge, CraftConversions.Conv conv) {
-        Add(SigTable.Member m, int access, Object value, boolean shell) { this(m, access, value, shell, null, null); }
-        Add(SigTable.Member m, int access, Object value, boolean shell, Bridge bridge) { this(m, access, value, shell, bridge, null); }
+    /** 플러그인이 만든 바닐라 창 클래스(Paper 인스턴스 필드를 더한다). */
+    private final ServerViewMenus menus;
+
+    /** 몹 목표(2026-12-22, OwnGoals): 쌍둥이 생성자를 더한 수 / 서버 보기의 canUse 다리를 껍데기 표지로 바꾼 수. */
+    int goalTwins;
+
+    private record Add(SigTable.Member m, int access, Object value, boolean shell, Bridge bridge, CraftConversions.Conv conv, boolean superCall) {
+        Add(SigTable.Member m, int access, Object value, boolean shell) { this(m, access, value, shell, null, null, false); }
+        Add(SigTable.Member m, int access, Object value, boolean shell, Bridge bridge) { this(m, access, value, shell, bridge, null, false); }
+        Add(SigTable.Member m, int access, Object value, boolean shell, Bridge bridge, CraftConversions.Conv conv) { this(m, access, value, shell, bridge, conv, false); }
     }
 
     /** 다리 몸통이 부를 접근자(owner 의 name+desc). widen 이면 같은 클래스의 더 좁은 메서드를 그대로 돌려주고(컴파일러 다리), 아니면 Paper 반환형으로 좁힌다. */
@@ -139,6 +218,9 @@ final class ShellMerge {
         boolean craftClass = n.startsWith(CRAFT_PREFIX) && !own.isInterface();
         List<String> slotFields = new ArrayList<>();
         List<org.domi.furnace.tools.extract.FillTable.Shape> shapeFields = new ArrayList<>();
+        boolean goal = menus.isGoal(n);
+        boolean paperCanUse = false;
+        SigTable.Member goalCanUse = null;
         for (SigTable.Member m : g.table(n).members(n)) {
             String key = m.name() + m.desc();
             String what = n + "#" + m.name() + (m.kind() == 'F' ? ":" : "") + m.desc();
@@ -151,6 +233,12 @@ final class ShellMerge {
                 if (own.fields().containsKey(key)) continue;
                 if (fieldInherited(own, key)) {
                     skip("field already resolves through a supertype", what);
+                    continue;
+                }
+                if ((m.access() & Opcodes.ACC_STATIC) == 0 && menus.is(n)) {
+                    // 플러그인이 만든 바닐라 창(2026-12-21, ServerViewMenus): Paper 생성자가 채우는 필드 — 서버 창 보기에서는 비어 있고 몸통 복사가 가드를 끼운다
+                    adds.add(new Add(m, m.access() & 0xFFFF, null, false));
+                    count("instance field (plugin-built menu)");
                     continue;
                 }
                 if ((m.access() & Opcodes.ACC_STATIC) == 0) {
@@ -183,12 +271,38 @@ final class ShellMerge {
                 count(value == null ? "static field" : "constant field (value)");
                 continue;
             }
+            if (goal && key.equals(OwnGoals.CAN_USE) && (m.access() & Opcodes.ACC_ABSTRACT) == 0) {
+                paperCanUse = true;
+                if (!own.methods().containsKey(key)) goalCanUse = m;   // 추상 목표 클래스(MoveToBlockGoal 등)는 @each 다리를 받지 않는다 — 여기서 더한다
+                continue;
+            }
+            if (goal && m.name().equals("<init>") && own.methods().containsKey(key)) {
+                // 손 생성자(서버 목표를 만든다)의 쌍둥이: 하위 클래스가 부르는 Paper 생성자 — 몸통 복사가 채운다
+                SigTable.Member t = new SigTable.Member('M', Opcodes.ACC_PUBLIC | Opcodes.ACC_SYNTHETIC, n, m.name(), OwnGoals.twin(m.desc()), null);
+                adds.add(new Add(t, t.access(), null, true));
+                goalTwins++;
+                count("twin constructor (plugin-built goal)");
+                continue;
+            }
             if (own.methods().containsKey(key)) continue;
+            if (g.serverVirtual(n, key)) {
+                adds.add(new Add(m, m.access() & 0xFFFF & ~Opcodes.ACC_ABSTRACT, null, false));
+                count("server virtual (entity save/read)");
+                continue;
+            }
             boolean isCtor = m.name().equals("<init>");
             boolean isStatic = (m.access() & Opcodes.ACC_STATIC) != 0;
             boolean isPrivate = (m.access() & Opcodes.ACC_PRIVATE) != 0;
             if (isCtor && own.isInterface()) continue;
-            if (!isCtor && methodInherited(own, key)) {
+            if (!isCtor && !isStatic && !isPrivate && menus.handSuper(n, key) != null) {
+                // 플러그인이 만든 바닐라 창(2026-12-21): Paper 가 다시 선언한 메서드(ChestMenu.stillValid 등) — 손 상위가 서버 창 보기를 맡으므로 "상위로 넘기기"
+                // 몸통을 껍데기 표지와 함께 더한다(몸통 복사가 Paper 몸통 + 보기 가드로 바꾼다. 못 바꾸면 지금처럼 상위가 돈다)
+                adds.add(new Add(m, m.access() & 0xFFFF & ~(Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE), null, true, null, null, true));
+                count("super call (plugin-built menu override)");
+                continue;
+            }
+            if (!isCtor && (methodInherited(own, key, (m.access() & Opcodes.ACC_ABSTRACT) == 0) || methodInherited(own, key) && handSubtypesImplement(n, key) && !(n.startsWith("net/minecraft/") && copiedSubtypeNeeds(n, key)))
+                    && !ServerVirtuals.staysShell(n, key)) {
                 skip("method already resolves through a supertype", what);
                 continue;
             }
@@ -224,7 +338,16 @@ final class ShellMerge {
             count(isCtor ? "constructor" : isStatic ? "static method" : "method");
         }
         if (craftClass) addCompilerBridges(n, own, adds);
-        if (adds.isEmpty()) return null;
+        Set<String> dropped = new HashSet<>();
+        for (String key : own.stubs()) {
+            if (!paperImplements(n, key)) continue;
+            dropped.add(key);
+            replacedStubs.add(n + " " + key.substring(0, key.indexOf('(')) + " " + key.substring(key.indexOf('(')));
+        }
+        List<String> itfs = nms ? missingInterfaces(n, own, adds) : List.of();
+        if (adds.isEmpty() && dropped.isEmpty() && itfs.isEmpty() && !goal) return null;
+        boolean shellCanUse = paperCanUse;
+        SigTable.Member addCanUse = goalCanUse;
         byte[] original = g.existing.bytesOf(n);
         ClassReader cr = new ClassReader(original);
         ClassWriter cw = new ClassWriter(cr, 0);   // 원래 메서드는 바이트 그대로 복사된다
@@ -232,8 +355,29 @@ final class ShellMerge {
             private boolean sawClinit;
 
             @Override
+            public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+                if (itfs.isEmpty()) {
+                    super.visit(version, access, name, signature, superName, interfaces);
+                    return;
+                }
+                List<String> all = new ArrayList<>(interfaces == null ? List.of() : List.of(interfaces));
+                all.addAll(itfs);
+                StringBuilder sig = signature == null ? null : new StringBuilder(signature);
+                if (sig != null) for (String i : itfs) sig.append('L').append(i).append(';');
+                super.visit(version, access, name, sig == null ? null : sig.toString(), superName, all.toArray(String[]::new));
+            }
+
+            @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                boolean canUse = goal && (name + descriptor).equals(OwnGoals.CAN_USE);
+                // Paper 가 이 클래스에서 다시 선언하지 않은 canUse 의 @each 다리는 뺀다 — 플러그인이 만든 목표는 Paper 처럼 상위의 몸통으로 가야 한다(서버 보기는 상위 가드가 맡는다)
+                if (canUse && !shellCanUse) return null;
+                if (dropped.contains(name + descriptor)) return null;   // 생성기가 컴파일용으로 붙인 던지는 몸통 — Paper 자리의 몸통이 대신한다
                 MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+                if (canUse) {
+                    mv.visitAnnotation(FullShells.SHELL_MEMBER, false).visitEnd();   // 몸통 복사가 "보기면 서버, 아니면 Paper 몸통"으로 바꾼다
+                    return new MethodVisitor(Opcodes.ASM9, mv) { };   // 감싸야 한다 — ClassWriter 의 방문자를 그대로 주면 ASM 이 원래 바이트를 통째로 베껴 표지가 사라진다
+                }
                 if (!name.equals("<clinit>") || slotFields.isEmpty() && shapeFields.isEmpty()) return mv;
                 sawClinit = true;
                 // 손 shim 의 정적 초기화 맨 앞에 칸 필드 채우기를 끼운다(곧은 코드·지역 변수 없음 — 뒤의 프레임은 그대로 맞는다)
@@ -263,6 +407,15 @@ final class ShellMerge {
                     ci.visitMaxs(shapeFields.isEmpty() ? 2 : ShapeValue.MAX_STACK, 0);
                     ci.visitEnd();
                 }
+                if (addCanUse != null) {
+                    MethodVisitor mv = cv.visitMethod(addCanUse.access() & 0xFFFF, addCanUse.name(), addCanUse.desc(), null, null);
+                    mv.visitAnnotation(FullShells.SHELL_MEMBER, false).visitEnd();
+                    mv.visitCode();
+                    OwnGoals.serverCanUse(mv);
+                    mv.visitMaxs(1, 1);
+                    mv.visitEnd();
+                    count("canUse of an abstract goal (plugin-built goal)");
+                }
                 dataSlots += slotFields.size();
                 shapeTableFields += shapeFields.size();
                 for (Add a : adds) {
@@ -270,6 +423,15 @@ final class ShellMerge {
                         FieldVisitor fv = cv.visitField(a.access(), a.m().name(), a.m().desc(), a.m().signature(), a.value());
                         if (a.shell()) fv.visitAnnotation(FullShells.SHELL_MEMBER, false).visitEnd();
                         fv.visitEnd();
+                    } else if (a.superCall()) {
+                        MethodVisitor mv = cv.visitMethod(a.access(), a.m().name(), a.m().desc(), a.m().signature(), null);
+                        mv.visitAnnotation(FullShells.SHELL_MEMBER, false).visitEnd();
+                        mv.visitCode();
+                        ServerViewMenus.superCall(mv, own.superName(), a.m().name(), a.m().desc());
+                        mv.visitMaxs(ServerViewMenus.superCallStack(a.m().desc()), Type.getArgumentsAndReturnSizes(a.m().desc()) >> 2);
+                        mv.visitEnd();
+                    } else if (g.serverVirtual(n, a.m().name() + a.m().desc())) {
+                        ServerVirtuals.body(cv.visitMethod(a.access(), a.m().name(), a.m().desc(), a.m().signature(), null), n, a.m().name() + a.m().desc());
                     } else if (a.bridge() != null) {
                         bridgeBody(cv, n, a.access(), a.m(), a.bridge());
                     } else if (a.conv() != null) {
@@ -282,6 +444,52 @@ final class ShellMerge {
             }
         }, 0);
         return cw.toByteArray();
+    }
+
+    /**
+     * Paper 클래스가 직접 구현하는데 손 shim 에는 빠진 NMS 인터페이스(2026-12-22: 툴팁이 {@code ItemEnchantments} 를 {@code TooltipProvider} 로 형 변환하다
+     * 던졌다). 껍데기 세계에 있는 인터페이스이고 그 추상 메서드가 모두 손 shim·더한 멤버·상위에 있을 때만 — 하나라도 없으면 그대로 두고 보고서에 적는다.
+     * 제네릭 인터페이스는 형 인자를 지어내지 않도록 넣지 않는다.
+     */
+    private List<String> missingInterfaces(String n, Decl own, List<Add> adds) {
+        SigTable.Cls paper = g.table(n).classes().get(n);
+        if (paper == null || paper.interfaces().isEmpty()) return List.of();
+        Set<String> have = interfaceClosure(own, null);
+        if (have == null) return List.of();
+        Set<String> declared = new java.util.HashSet<>(own.methods().keySet());
+        for (Add a : adds) if (a.m().kind() == 'M') declared.add(a.m().name() + a.m().desc());
+        List<String> out = new ArrayList<>();
+        for (String i : paper.interfaces()) {
+            if (have.contains(i) || !i.startsWith("net/minecraft/")) continue;
+            String why = interfaceGap(i, own, declared);
+            if (why != null) {
+                skip("interface not added: " + why, n + " implements " + i);
+                continue;
+            }
+            out.add(i);
+            count("interface");
+        }
+        return out;
+    }
+
+    /** 인터페이스를 못 더하는 까닭(더할 수 있으면 null). */
+    private String interfaceGap(String itf, Decl own, Set<String> declared) {
+        ArrayDeque<String> todo = new ArrayDeque<>(List.of(itf));
+        Set<String> seen = new java.util.HashSet<>();
+        while (!todo.isEmpty()) {
+            String i = todo.poll();
+            if (!seen.add(i) || !i.startsWith("net/minecraft/")) continue;
+            SigTable.Cls ci = g.table(i).classes().get(i);
+            if (ci == null || !g.shells.contains(i) && !g.existing.has(i)) return "it is not in the shell world";
+            if (ci.signature() != null && ci.signature().startsWith("<")) return "it is generic";
+            for (SigTable.Member m : g.table(i).members(i)) {
+                String key = m.name() + m.desc();
+                if (m.kind() != 'M' || (m.access() & Opcodes.ACC_ABSTRACT) == 0) continue;
+                if (!declared.contains(key) && !methodInherited(own, key)) return "an abstract method has no body in the hand shim";
+            }
+            todo.addAll(ci.interfaces());
+        }
+        return null;
     }
 
     /** T-263 G0: 바닐라·Paper 가 같은 짧은 값 몸통(빈 void·리터럴·인자·살아 있는 정적 필드 반환)이면 그 몸통(표지 없음). */
@@ -542,19 +750,67 @@ final class ShellMerge {
     }
 
     /** 상위 클래스 사슬의 private 아닌 메서드, 상위 인터페이스의 private·static 아닌 메서드에서 찾아지나. 모르는 상위가 있으면 찾아지는 것으로 본다. */
-    private boolean methodInherited(Decl own, String key) {
+    private boolean methodInherited(Decl own, String key) { return methodInherited(own, key, false); }
+
+    /** needBody: 추상 선언만 찾아지면 "없음"으로 본다(Paper 는 이 클래스에 몸통이 있는데 넣지 않으면 부를 때 AbstractMethodError 다, 2026-12-22). */
+    private boolean methodInherited(Decl own, String key, boolean needBody) {
+        int skip = Opcodes.ACC_PRIVATE | (needBody ? Opcodes.ACC_ABSTRACT : 0);
         for (String s = own.superName(); s != null; ) {
             Decl d = decl(s);
             if (d == null) return true;
             Integer a = d.methods().get(key);
-            if (a != null && (a & Opcodes.ACC_PRIVATE) == 0) return true;
+            if (a != null && (a & skip) == 0) return true;
             s = d.superName();
         }
         Set<String> itfs = interfaceClosure(own, null);
         if (itfs == null) return true;
         for (String i : itfs) {
             Integer a = decl(i).methods().get(key);
-            if (a != null && (a & (Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC)) == 0) return true;
+            if (a != null && (a & (skip | Opcodes.ACC_STATIC)) == 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 위에는 추상 선언만 있어도 실제 객체가 되는 손 하위(자신 포함)가 모두 몸통을 갖나. 그러면 덧붙일 것이 없다 — 덧붙이면 그 던지는 몸통 때문에
+     * 플러그인 로더가 이 클래스 이름으로 부른 호출을 막아, 하위의 몸통이 있어도 못 부른다(FAWE 의 CraftBlockData#getAsString, 2026-12-22).
+     */
+    private boolean handSubtypesImplement(String n, String key) {
+        ArrayDeque<String> todo = new ArrayDeque<>(List.of(n));
+        Set<String> seen = new HashSet<>();
+        boolean any = false;
+        while (!todo.isEmpty()) {
+            String t = todo.poll();
+            Decl d = decl(t);
+            if (d == null || !seen.add(t)) continue;
+            todo.addAll(subtypes.getOrDefault(t, List.of()));
+            if (d.isInterface() || (d.access() & Opcodes.ACC_ABSTRACT) != 0) continue;
+            Integer a = d.methods().get(key);
+            boolean body = a != null ? (a & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) == 0 : methodInherited(d, key, true);
+            if (!body) return false;
+            any = true;
+        }
+        return any;
+    }
+
+    /**
+     * 손 shim 에 없는 Paper 익명 하위(AbstractHorse$1 extends SimpleContainer) 가운데 제 사슬에 몸통이 없어 n 의 것에 기대는 것이 있나. 몸통 복사가 그런
+     * 클래스를 나중에 만들므로, 손 하위만 보고 덧붙이기를 거르면 그 객체에서 AbstractMethodError 가 난다(2026-12-22). NMS 에만 본다 — Craft 의 익명 클래스는
+     * 손으로 쓴 Craft 코드의 것이라 Furnace 에서 만들어지지 않는다(CraftItemStack$3 등).
+     */
+    private boolean copiedSubtypeNeeds(String n, String key) {
+        for (Map.Entry<String, SigTable.Cls> e : g.paper.classes().entrySet()) {
+            String name = e.getKey();
+            if (!ANONYMOUS.matcher(name).find() || g.existing.bytesOf(name) != null || !paperSubtype(name, n)) continue;
+            boolean own = false;
+            for (String c = name; c != null && !c.equals(n) && !own; ) {
+                SigTable.Cls k = g.paper.classes().get(c);
+                if (k == null) break;
+                Integer a = paperAccess(c, key);
+                own = a != null && (a & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) == 0;
+                c = k.superName();
+            }
+            if (!own) return true;
         }
         return false;
     }
@@ -590,7 +846,8 @@ final class ShellMerge {
                 if (itfs == null) return false;
                 for (String i : itfs) {
                     Integer ia = decl(i).methods().get(key);
-                    if (ia != null && (ia & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) == 0) return false;
+                    // 추상 선언만 물려받는 하위는 지금 몸통이 없는 것이다 — 덧붙인 클래스 메서드가 그 자리를 채운다(2026-12-22)
+                    if (ia != null && (ia & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE | Opcodes.ACC_ABSTRACT)) == 0) return false;
                 }
             }
             if (!walkSubtypes(sub, key, exclude, c, declares, seen)) return false;
@@ -634,6 +891,7 @@ final class ShellMerge {
         Object[] head = new Object[3];
         Map<String, Integer> methods = new HashMap<>();
         Map<String, Integer> fields = new HashMap<>();
+        Set<String> stubs = new HashSet<>();
         new ClassReader(b).accept(new ClassVisitor(Opcodes.ASM9) {
             @Override
             public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
@@ -650,12 +908,22 @@ final class ShellMerge {
 
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
-                methods.put(name + descriptor, access);
-                return null;
+                String key = name + descriptor;
+                methods.put(key, access);
+                return new MethodVisitor(Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                        if (descriptor.equals(UNLINKED)) {
+                            methods.remove(key);
+                            stubs.add(key);
+                        }
+                        return null;
+                    }
+                };
             }
         }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
         @SuppressWarnings("unchecked") List<String> itfs = (List<String>) head[2];
-        return new Decl((Integer) head[0], (String) head[1], itfs, methods, fields);
+        return new Decl((Integer) head[0], (String) head[1], itfs, methods, fields, stubs);
     }
 
     private void count(String kind) { added.merge(kind, 1, Integer::sum); }

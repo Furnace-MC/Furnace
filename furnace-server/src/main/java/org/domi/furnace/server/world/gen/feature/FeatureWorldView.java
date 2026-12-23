@@ -125,6 +125,7 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
 
     /** vanilla WorldGenLevel.setBlock의 성공 여부 — 쓰기 범위·월드 높이 안이면 true. */
     public boolean trySetBlock(int worldX, int worldY, int worldZ, int stateId) {
+        if (placeHook != null && placeHook.transformsBlocks()) return setTransformed(worldX, worldY, worldZ, stateId, null);
         if (!inWorldY(worldY)) return false;
         if (gridCols != null) {
             int nx = Math.floorDiv(worldX, 16);
@@ -170,23 +171,11 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         target.putGeneratedBlockEntity(lx, worldY, lz, nbt);
     }
 
-    /** 엔티티 스폰 요청(구조물 마커 등) — 위치가 속한 청크에 NBT 로 남긴다. 월드 좌표 정확 위치. 몹(finalizeSpawn)은 {@link #addStructureMob}. */
-    public org.domi.furnace.server.net.io.nbt.NbtCompound addEntity(String id, double x, double y, double z, float yaw, float pitch) {
-        if (pluginPlacement) {
-            pluginEntity(id, x, y, z);
-            if (sink != null) return new org.domi.furnace.server.net.io.nbt.NbtCompound();   // 통로가 받았다 — 사본에 남기지 않는다
-        }
-        int bx = (int) Math.floor(x), bz = (int) Math.floor(z);
-        ChunkColumn target;
-        if (gridCols != null) {
-            int nx = Math.floorDiv(bx, 16);
-            int nz = Math.floorDiv(bz, 16);
-            if (!inWriteRange(nx, nz) || cell(nx, nz) == null) return new org.domi.furnace.server.net.io.nbt.NbtCompound();
-            target = cell(nx, nz);
-        } else {
-            if (!inCenterChunk(bx, bz)) return new org.domi.furnace.server.net.io.nbt.NbtCompound();
-            target = col;
-        }
+    /**
+     * 엔티티 스폰 요청(구조물 마커 등) — 위치가 속한 청크에 NBT 로 남긴다. 월드 좌표 정확 위치. fill 은 더하기 전에 나머지 값을 채운다(없으면 null).
+     * 몹(finalizeSpawn)은 {@link #addStructureMob}.
+     */
+    public void addEntity(String id, double x, double y, double z, float yaw, float pitch, java.util.function.Consumer<org.domi.furnace.server.net.io.nbt.NbtCompound> fill) {
         org.domi.furnace.server.net.io.nbt.NbtCompound nbt = new org.domi.furnace.server.net.io.nbt.NbtCompound();
         nbt.putString("id", id);
         org.domi.furnace.server.net.io.nbt.NbtList pos = new org.domi.furnace.server.net.io.nbt.NbtList((byte) 6);
@@ -195,11 +184,116 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         org.domi.furnace.server.net.io.nbt.NbtList rot = new org.domi.furnace.server.net.io.nbt.NbtList((byte) 5);
         rot.add(yaw); rot.add(pitch);
         nbt.put("Rotation", rot);
-        target.addGeneratedEntity(nbt);
-        return nbt;
+        if (fill != null) fill.accept(nbt);
+        addTemplateEntity(nbt, id, x, y, z);
+    }
+
+    // ------------------------------------------------------------------ 배치 갈고리(구조물 변형기)
+
+    /**
+     * 구조물을 놓는 동안 이 보기의 쓰기를 가로채는 갈고리(Paper 는 조각에 TransformerGeneratorAccess 로 감싼 레벨을 준다) — 없으면 null.
+     * 갈고리가 도는 동안과 템플릿 본문({@code TemplatePlacer})에서는 떼어 둔다.
+     */
+    private org.domi.furnace.server.world.gen.structure.template.PlaceHook placeHook;
+
+    /** 걸고 옛 갈고리를 돌려준다. */
+    public org.domi.furnace.server.world.gen.structure.template.PlaceHook placeHook(org.domi.furnace.server.world.gen.structure.template.PlaceHook hook) {
+        var old = placeHook;
+        placeHook = hook;
+        return old;
+    }
+
+    /** 지금 놓는 칸이 변형기를 거치는가 — 거치면 유체 예약·후처리 표시까지 {@link #setBlockEntity}·setBlock 이 한다. */
+    public boolean transformsBlocks() { return placeHook != null && placeHook.transformsBlocks(); }
+
+    /** 블록 엔티티가 있는 블록을 내용과 함께 놓는다(바닐라: setBlock 뒤 getBlockEntity 에 내용 — Paper placeCraftBlockEntity). */
+    public void setBlockEntity(int x, int y, int z, int state, org.domi.furnace.server.net.io.nbt.NbtCompound nbt) {
+        if (transformsBlocks()) {
+            setTransformed(x, y, z, state, nbt);
+            return;
+        }
+        setBlock(x, y, z, state);
+        putGeneratedBlockEntity(x, y, z, nbt);
+    }
+
+    /** Paper TransformerGeneratorAccess.setCraftBlock: 변형 → 놓기 → 놓인 유체 예약 → 모양 검사 표시 → 블록 엔티티 내용. */
+    private boolean setTransformed(int x, int y, int z, int state, org.domi.furnace.server.net.io.nbt.NbtCompound nbt) {
+        var hook = placeHook(null);
+        try {
+            var to = hook.block(new org.domi.furnace.server.world.gen.structure.template.StructureTemplate.BlockInfo(x, y, z, state, nbt));
+            if (!trySetBlock(x, y, z, to.state())) return false;
+            scheduleFluidTickIfFluid(x, y, z, 0);
+            if (org.domi.furnace.server.world.gen.structure.StructurePiece.shapeChecked(to.state())) markPosForPostprocessing(x, y, z);
+            if (to.nbt() != null) {
+                to.nbt().putInt("x", x); to.nbt().putInt("y", y); to.nbt().putInt("z", z);
+                putGeneratedBlockEntity(x, y, z, to.nbt());
+            }
+            return true;
+        } finally {
+            placeHook(hook);
+        }
+    }
+
+    /** 엔티티를 넣기 직전의 갈고리(없으면 받은 그대로). null 이면 넣지 않는다. */
+    private org.domi.furnace.server.net.io.nbt.NbtCompound transformEntity(org.domi.furnace.server.net.io.nbt.NbtCompound nbt) {
+        if (placeHook == null) return nbt;
+        var hook = placeHook(null);
+        try {
+            return hook.entity(nbt);
+        } finally {
+            placeHook(hook);
+        }
     }
 
     // ------------------------------------------------------------------ 구조물 몹(T-221)
+
+    /** 템플릿이 놓은 사용자 블록 칸(표시까지 옮길 것) — 실제 레벨에 반영하는 격자와 청크 생성 view 가 받는다. */
+    @FunctionalInterface
+    public interface CustomBlockSink {
+        /** state: 돌리지 않은 바탕 상태. row: CustomBlockEntry.write 꼴(고치지 않는다). */
+        void put(int x, int y, int z, int state, org.domi.furnace.server.net.io.nbt.NbtCompound row);
+    }
+
+    private CustomBlockSink customBlocks;
+
+    public void customBlocks(CustomBlockSink s) { this.customBlocks = s; }
+
+    /** null 이면 이 배치는 표시를 옮기지 않는다(플러그인 레벨 통로). */
+    public CustomBlockSink customBlocks() { return customBlocks; }
+
+    private boolean generating;
+
+    /** 청크 생성 view 인가(아니면 명령·플러그인이 실제 레벨에 놓는 것). */
+    public boolean isGenerating() { return generating; }
+
+    /** 청크 생성(장식·후처리) view 로 쓴다: 템플릿의 사용자 블록 표시를 생성 중인 청크에 바로 단다. */
+    public FeatureWorldView generating() {
+        generating = true;
+        customBlocks = this::putGeneratedCustomBlock;
+        return this;
+    }
+
+    private void putGeneratedCustomBlock(int x, int y, int z, int state, org.domi.furnace.server.net.io.nbt.NbtCompound row) {
+        int nx = Math.floorDiv(x, 16), nz = Math.floorDiv(z, 16);
+        ChunkColumn c = !inWorldY(y) ? null : gridCols == null ? (inCenterChunk(x, z) ? col : null) : inWriteRange(nx, nz) ? cell(nx, nz) : null;
+        if (c == null) return;
+        var entry = org.domi.furnace.server.block.CustomBlockEntry.read(row);
+        if (entry == null) return;
+        entry.cell().awaitingCopied(true);   // copied 걸개는 청크가 레벨에 붙은 뒤 region 스레드에서
+        c.setBlock(x - nx * 16, y, z - nz * 16, state);
+        c.putCustomBlock(x - nx * 16, y, z - nz * 16, entry);
+    }
+
+    /**
+     * 생성 중 이웃 모양 갱신이 바꾸지 않을 칸인가: 이미 표시를 단 사용자 블록 칸(바탕 상태가 바뀌면 표시가 빠진다). 다른 블록으로 덮어쓰는 것은 막지 않는다.
+     * 모양이 실제로 바뀔 때만 묻는다.
+     */
+    public boolean keepsShape(int x, int y, int z) {
+        if (!generating || !inWorldY(y)) return false;
+        int nx = Math.floorDiv(x, 16), nz = Math.floorDiv(z, 16);
+        ChunkColumn c = gridCols == null ? (inCenterChunk(x, z) ? col : null) : inReadRange(nx, nz) ? cell(nx, nz) : null;
+        return c != null && c.customBlockAt(x - nx * 16, y, z - nz * 16) != null;
+    }
 
     /** 몹을 만들고 마무리할 world(배치 길마다 — 월드젠 장식·실제 레벨·플러그인 레벨). */
     private org.domi.furnace.server.world.gen.structure.StructureMobs.Env mobEnv;
@@ -210,7 +304,7 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
 
     private org.domi.furnace.server.world.gen.structure.StructureMobs.Env requireMobEnv() {
         if (mobEnv == null) throw new IllegalStateException("structure mobs need a placement world (setMobEnv) - this placement path does not set one");
-        return mobEnv;
+        return placeHook == null ? mobEnv : org.domi.furnace.server.world.gen.structure.StructureMobs.transforming(mobEnv, this::transformEntity);
     }
 
     /**
@@ -309,6 +403,10 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
             StackTraceElement[] st = new Throwable().getStackTrace();
             System.out.println("FURNACE_WATCH set " + worldX + " " + worldY + " " + worldZ + " state=" + stateId + " viewCenter=" + cx + "," + cz
                 + " origin=" + debugOrigin + " by " + (st.length > 1 ? st[1] : "?") + " <- " + (st.length > 2 ? st[2] : "?") + " <- " + (st.length > 3 ? st[3] : "?"));
+        }
+        if (placeHook != null && placeHook.transformsBlocks()) {
+            setTransformed(worldX, worldY, worldZ, stateId, null);
+            return;
         }
         if (gridCols != null) {
             setGridBlock(worldX, worldY, worldZ, stateId);
@@ -820,11 +918,17 @@ public final class FeatureWorldView implements org.domi.furnace.server.world.blo
         if (sink != null) sink.addEntity(id, x, y, z);
     }
 
-    /** 몹이 아닌 템플릿 엔티티(바닐라 placeEntities): 플러그인 배치면 {@link #pluginEntity} 를 거치고, 통로 모드면 참(사본에 남기지 않는다). */
-    public boolean pluginTemplateEntity(String id, double x, double y, double z) {
-        if (!pluginPlacement) return false;
-        pluginEntity(id, x, y, z);
-        return sink != null;
+    /**
+     * 완성된 엔티티 NBT(Pos 포함)를 넣는다(바닐라 world.addFreshEntity): 갈고리를 거치고, 플러그인 배치면 {@link #pluginEntity}, 통로 모드가 아니면 그 청크에 남긴다.
+     */
+    public void addTemplateEntity(org.domi.furnace.server.net.io.nbt.NbtCompound nbt, String id, double x, double y, double z) {
+        org.domi.furnace.server.net.io.nbt.NbtCompound to = transformEntity(nbt);
+        if (to == null) return;
+        if (pluginPlacement) {
+            pluginEntity(id, x, y, z);
+            if (sink != null) return;   // 통로가 받았다 — 사본에 남기지 않는다
+        }
+        addEntityNbt(to, x, z);
     }
 
     /**

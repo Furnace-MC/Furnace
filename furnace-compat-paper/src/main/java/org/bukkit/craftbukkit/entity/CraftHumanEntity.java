@@ -13,7 +13,7 @@ import org.bukkit.plugin.Plugin;
  * 권한은 CraftBukkit 처럼 {@code perm} 필드의 {@link PermissibleBase} 에 맡긴다 — 권한 플러그인(LuckPerms 등)이 리플렉션으로
  * 이 필드를 자기 PermissibleBase 하위 클래스로 바꾼다(필드 이름·종류를 바꾸지 말 것).
  */
-public abstract class CraftHumanEntity extends CraftLivingEntity implements HumanEntity {
+public class CraftHumanEntity extends CraftLivingEntity implements HumanEntity {
 
     /** Paper CraftHumanEntity: 장비는 인벤토리. */
     @Override
@@ -22,10 +22,104 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
 
     protected final PermissibleBase perm;
 
-    protected CraftHumanEntity(org.domi.furnace.api.entity.LivingEntity handle) {
+    /** 호환 모듈 전용. */
+    public CraftHumanEntity(org.domi.furnace.api.entity.LivingEntity handle) {
         super(handle);
         this.perm = new PermissibleBase(this);
     }
+
+    /**
+     * Paper {@code CraftHumanEntity(server, entity)}: 플러그인이 만든 NMS 플레이어 객체({@code new Player(level, pos, yaw, profile)} 의 하위 클래스)의
+     * Bukkit 쪽을 플러그인 하위 클래스로 만든다. 상태는 그 객체와 같은 것을 본다.
+     */
+    public CraftHumanEntity(org.bukkit.craftbukkit.CraftServer server, net.minecraft.world.entity.player.Player entity) {
+        this((org.domi.furnace.api.entity.LivingEntity) entity.furnaceBukkitRaw().furnaceHandle());
+        this.entity = entity;
+    }
+
+    /** 이 객체의 NMS 플레이어가 어느 월드에도 없는, 플러그인이 만든 객체인가 — 칸·창이 서버가 아니라 그 객체에 있다. */
+    protected final boolean furnaceOutsideWorld() {
+        var e = peekHandle();
+        return e != null && e.furnaceOutsideWorld();
+    }
+
+    // ---- 칸·창: 사람 모양 엔티티의 공통(접속한 플레이어는 CraftPlayer 가 서버 것으로 덮는다)
+
+    private org.bukkit.craftbukkit.inventory.CraftInventoryPlayer nmsInventory;
+    private org.bukkit.craftbukkit.inventory.CraftInventory nmsEnderChest;
+    private org.bukkit.GameMode mode;
+
+    @Override
+    public org.bukkit.inventory.PlayerInventory getInventory() {
+        var i = nmsInventory;
+        if (i == null) nmsInventory = i = new org.bukkit.craftbukkit.inventory.CraftInventoryPlayer(getHandle().getInventory());
+        return i;
+    }
+
+    @Override
+    public org.bukkit.inventory.Inventory getEnderChest() {
+        var e = nmsEnderChest;
+        if (e == null) nmsEnderChest = e = new org.bukkit.craftbukkit.inventory.CraftInventory(
+                new org.domi.furnace.compat.nms.NmsContainerInventory(getHandle().getEnderChestInventory()),
+                org.bukkit.event.inventory.InventoryType.ENDER_CHEST, () -> this);
+        return e;
+    }
+
+    @Override
+    public org.bukkit.inventory.ItemStack getItemInHand() { return getInventory().getItemInHand(); }
+
+    @Override
+    public void setItemInHand(org.bukkit.inventory.ItemStack item) { getInventory().setItemInHand(item); }
+
+    @Override
+    public org.bukkit.inventory.InventoryView getOpenInventory() {
+        return org.domi.furnace.compat.nms.NmsEntityFields.containerMenu(getHandle()).getBukkitView();
+    }
+
+    /** Paper: 접속한 플레이어가 아니면 열 화면이 없어 null. */
+    @Override
+    public org.bukkit.inventory.InventoryView openInventory(org.bukkit.inventory.Inventory inventory) { return null; }
+
+    @Override
+    public void openInventory(org.bukkit.inventory.InventoryView view) {}
+
+    @Override
+    public org.bukkit.inventory.InventoryView openMerchant(org.bukkit.entity.Villager trader, boolean force) { return null; }
+
+    @Override
+    public org.bukkit.inventory.InventoryView openMerchant(org.bukkit.inventory.Merchant merchant, boolean force) { return null; }
+
+    /** 바닐라 Player.closeContainer: 창을 인벤토리 창으로 되돌린다. */
+    @Override
+    public void closeInventory() {
+        var e = getHandle();
+        org.domi.furnace.compat.nms.NmsEntityFields.containerMenu(e, org.domi.furnace.compat.nms.NmsEntityFields.inventoryMenu(e));
+    }
+
+    /** Paper 는 이 객체를 CraftPlayer 로 캐스트한다 — 접속한 플레이어만 표지판을 연다. */
+    @Override
+    public void openSign(org.bukkit.block.Sign sign, org.bukkit.block.sign.Side side) { ((CraftPlayer) this).openSign(sign, side); }
+
+    @Override
+    public org.bukkit.GameMode getGameMode() { return mode != null ? mode : org.bukkit.Bukkit.getDefaultGameMode(); }
+
+    @Override
+    public void setGameMode(org.bukkit.GameMode mode) {
+        if (mode == null) throw new IllegalArgumentException("GameMode cannot be null");
+        this.mode = mode;
+    }
+
+    @Override
+    public int getExpToLevel() { return human().xpNeededForNextLevel(); }
+
+    @Override
+    public int getFoodLevel() { return human().foodLevel(); }
+
+    @Override
+    public void setFoodLevel(int value) { human().setFoodLevel(value); }
+
+    @Override
+    public String getName() { return human().name(); }
 
     /** 호환 모듈 전용 — 지금 끼워진 권한 계산 객체(권한 플러그인이 바꿨을 수 있다). */
     public PermissibleBase permissible() { return perm; }
@@ -41,6 +135,9 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
     }
 
     // ---- Paper CraftHumanEntity: 바닐라 Player 필드 그대로(허기·회복 주기·씨앗·잠·공격 충전·손·재사용 대기·죽은 곳)
+
+    /** 호환 모듈 전용 — 이 플레이어의 서버 인벤토리. */
+    public org.domi.furnace.api.inventory.Inventory furnaceInventory() { return human().inventory(); }
 
     private org.domi.furnace.api.entity.Player human() { return (org.domi.furnace.api.entity.Player) furnaceHandle(); }
 
@@ -116,6 +213,12 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
     public void setCooldown(org.bukkit.Material material, int ticks) {
         String key = cooldownItem(material);
         if (ticks < 0) throw new IllegalArgumentException("Cannot have negative cooldown");
+        // Paper ServerItemCooldowns.addCooldown: PlayerItemCooldownEvent 를 먼저 부르고, 취소면 걸지 않으며 바뀐 틱으로 건다
+        if (this instanceof org.bukkit.entity.Player player) {
+            var event = new io.papermc.paper.event.player.PlayerItemCooldownEvent(player, material, ticks);
+            if (!event.callEvent()) return;
+            ticks = event.getCooldown();
+        }
         human().setItemCooldown(key, ticks);
     }
 
@@ -173,13 +276,34 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
     /** Paper getItemOnCursor: 열린 창(없으면 인벤토리 창)의 커서. */
     @Override
     public org.bukkit.inventory.ItemStack getItemOnCursor() {
-        return new org.bukkit.inventory.ItemStack(new org.domi.furnace.compat.paper.CursorSlot(human()));   // 거울: 고치면 커서가 바뀐다
+        return org.bukkit.craftbukkit.inventory.CraftItemStack.furnaceMirror(new org.domi.furnace.compat.paper.CursorSlot(human()));   // 거울: 고치면 커서가 바뀐다
     }
 
     /** Paper setItemOnCursor: 커서를 바꾸고 바로 클라이언트에 보낸다(CraftBukkit 은 넣은 사본을 쓴다). */
     @Override
     public void setItemOnCursor(org.bukkit.inventory.ItemStack item) {
         human().setCursorItem(org.domi.furnace.compat.paper.CompatItems.toFurnace(item));
+    }
+
+    /**
+     * Paper MenuType#create(..).open() 용: 그 종류의 바닐라 창을 내 자리에서 force 로, 준 제목으로 연다(블록이 없어도 된다).
+     * 열리지 않으면(InventoryOpenEvent 가 막음) null. 연결 스레드에서 이뤄지므로 끝날 때까지 최대 10초 기다린다.
+     */
+    public org.bukkit.inventory.InventoryView furnaceOpenMenu(org.domi.furnace.api.menu.BlockMenu kind, net.kyori.adventure.text.Component title) {
+        org.bukkit.Location location = getLocation();
+        boolean opened;
+        try {
+            opened = human().openBlockMenu(kind, location.getBlockX(), location.getBlockY(), location.getBlockZ(), true,
+                    title == null ? null : org.domi.furnace.compat.paper.AdventureBridge.text(title)).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("opening the " + kind + " window did not finish in time", e);
+        }
+        return opened ? getOpenInventory() : null;
     }
 
     @Override
@@ -246,6 +370,13 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
 
     @Override
     public Set<PermissionAttachmentInfo> getEffectivePermissions() { return perm.getEffectivePermissions(); }
+
+    @Override
+    public org.bukkit.entity.FishHook getFishHook() {
+        if (!(furnaceHandle() instanceof org.domi.furnace.api.entity.Player p)) return null;
+        java.util.UUID id = p.fishHook();
+        return id == null ? null : (org.bukkit.entity.FishHook) org.bukkit.Bukkit.getEntity(id);
+    }
 
     private org.domi.furnace.api.entity.Player recipePlayer() {
         if (furnaceHandle() instanceof org.domi.furnace.api.entity.Player p) return p;
@@ -370,5 +501,27 @@ public abstract class CraftHumanEntity extends CraftLivingEntity implements Huma
         java.util.Set<org.bukkit.NamespacedKey> out = new java.util.LinkedHashSet<>();
         for (String k : recipePlayer().discoveredRecipes()) out.add(org.bukkit.NamespacedKey.fromString(k));
         return java.util.Collections.unmodifiableSet(out);
+    }
+
+    @Override
+    public boolean setWindowProperty(org.bukkit.inventory.InventoryView.Property prop, int value) { return false; }
+
+    @Override
+    @Deprecated
+    public void setHurtDirection(float hurtDirection) { human().setHurtDirection(hurtDirection); }
+
+    @Override
+    public org.bukkit.entity.Firework fireworkBoost(org.bukkit.inventory.ItemStack fireworkItemStack) {
+        com.google.common.base.Preconditions.checkArgument(fireworkItemStack != null, "fireworkItemStack must not be null");
+        com.google.common.base.Preconditions.checkArgument(fireworkItemStack.getType() == org.bukkit.Material.FIREWORK_ROCKET, "fireworkItemStack must be of type %s", org.bukkit.Material.FIREWORK_ROCKET);
+        return human().fireworkBoost(org.domi.furnace.compat.paper.CompatItems.toFurnace(fireworkItemStack))
+                .map(e -> (org.bukkit.entity.Firework) org.domi.furnace.compat.paper.Compat.entity(e)).orElse(null);
+    }
+
+    @Override
+    public void startRiptideAttack(int duration, float attackStrength, org.bukkit.inventory.ItemStack attackItem) {
+        com.google.common.base.Preconditions.checkArgument(duration > 0, "Duration must be greater than 0");
+        com.google.common.base.Preconditions.checkArgument(attackStrength >= 0, "Damage must not be negative");
+        human().startSpinAttack(duration, attackStrength, org.domi.furnace.compat.paper.CompatItems.toFurnace(attackItem));
     }
 }

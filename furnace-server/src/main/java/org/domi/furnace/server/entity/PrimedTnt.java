@@ -74,6 +74,9 @@ public class PrimedTnt extends Entity {
 
     @Override public double eyeYForExplosion() { return y(); }
 
+    /** 폭발에 맞아도 밀리기만 하는가: 바닐라 Entity.hurt 는 점화된 TNT 에 아무 일도 하지 않는다. 플러그인이 재정의한 것은 원래 길로. */
+    public boolean onlyPushedByBlast() { return overrides == null && getClass() == PrimedTnt.class; }
+
     @Override
     public void tick() {
         applyGravity();
@@ -96,6 +99,25 @@ public class PrimedTnt extends Entity {
         if (prime == null) return;
         level.explode(this, x(), y() + bbHeight() / 16.0F, z(), prime.radius(), prime.fire(), level.destroyType("TNT"));
     }
+
+    /** 바닐라 usedPortal: 포털로 건너온 TNT 의 폭발은 지옥문을 부수지 않고, 지옥문 칸에서 약해지지도 않는다(USED_PORTAL_DAMAGE_CALCULATOR). 저장하지 않는다. */
+    private boolean usedPortal;
+
+    @Override protected void afterDimensionArrival() { usedPortal = true; }
+
+    private static boolean netherPortal(int state) { return org.domi.furnace.server.block.B.is(state, "minecraft:nether_portal"); }
+
+    @Override
+    public float blockExplosionResistance(ChunkLevel level, org.domi.furnace.server.block.Pos pos, int state, float resistance) {
+        return usedPortal && netherPortal(state) ? Float.NaN : resistance;
+    }
+
+    @Override
+    public boolean shouldBlockExplode(ChunkLevel level, org.domi.furnace.server.block.Pos pos, int state, float power) {
+        return !(usedPortal && netherPortal(state));
+    }
+
+    @Override public boolean plainBlockExplosion() { return !usedPortal; }
 
     @Override
     protected void addAdditionalSaveData(NbtCompound tag) {

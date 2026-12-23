@@ -330,6 +330,8 @@ public class DetachedEntityHandle implements Entity, ChunkInternals.WorldlessEnt
         WRITE,
         /** 이 클래스가 직접 답한다. */
         OVERRIDE,
+        /** 월드에 일을 벌이거나 월드의 다른 엔티티를 찾아야 해서 월드 밖에서는 못 한다(넣은 뒤에는 서버 엔티티로 간다). */
+        WORLD,
         /** 탈것·승객: 월드 밖에서 서로 태운 연결을 읽는다(넣은 뒤에는 서버에서). */
         LINKS
     }
@@ -344,33 +346,36 @@ public class DetachedEntityHandle implements Entity, ChunkInternals.WorldlessEnt
         String es = "EntityState#", ev = "EntityValues#", ls = "LivingEntityState#", as = "ArmorStandState#", ai = "AttributeInstance#";
         for (String n : new String[] {"uniqueId", "type", "isValid", "remove", "location"}) POLICY.put(es + n, Policy.OVERRIDE);
         for (String n : new String[] {"headYaw", "customName", "isCustomNameVisible", "isSilent", "isNoGravity", "isInvulnerable", "hasGlowingTag", "isInvisible", "boundingBox",
-                "noPhysics", "pose", "fixedPose", "fireTicks", "tags"}) POLICY.put(es + n, Policy.READ);
-        for (String n : new String[] {"setCustomName", "setCustomNameVisible", "setSilent", "setNoGravity", "setInvulnerable", "setGlowingTag", "setNoPhysics", "setPose", "setFireTicks", "addTag", "removeTag"}) {
+                "noPhysics", "alwaysTickActive", "trackingRange", "trackingInterval", "pose", "fixedPose", "fireTicks", "tags"}) POLICY.put(es + n, Policy.READ);
+        for (String n : new String[] {"setCustomName", "setCustomNameVisible", "setSilent", "setNoGravity", "setInvulnerable", "setGlowingTag", "setNoPhysics", "setAlwaysTickActive", "setTrackingRange", "setTrackingInterval", "setPose", "setFireTicks", "addTag", "removeTag"}) {
             POLICY.put(es + n, Policy.WRITE);
         }
         for (String n : new String[] {"onGround", "inWater", "inRain", "inBubbleColumn", "inLava", "underWater", "inPowderSnow", "ticksLived", "fallDistance", "portalCooldown",
-                "ticksFrozen", "spawnOrigin", "spawnOriginWorld", "freezeLocked", "fireImmuneTicks", "visualFire", "persistent", "bbWidth", "bbHeight", "motionDirection", "sneaking", "ignoresPistonPush", "isInvisible"}) POLICY.put(ev + n, Policy.READ);
+                "ticksFrozen", "entitySpawnReason", "spawnOrigin", "spawnOriginWorld", "freezeLocked", "fireImmuneTicks", "visualFire", "persistent", "bbWidth", "bbHeight", "motionDirection", "sneaking", "ignoresPistonPush", "isInvisible"}) POLICY.put(ev + n, Policy.READ);
         for (String n : new String[] {"setTicksLived", "setFallDistance", "setPortalCooldown", "setTicksFrozen", "setFreezeLocked", "setVisualFire", "setInvisible", "setPersistent",
-                "setRotation", "setSneaking"}) POLICY.put(ev + n, Policy.WRITE);
+                "setRotation", "setSneaking", "playEntityEvent", "playTakenBy"}) POLICY.put(ev + n, Policy.WRITE);
+        for (String n : new String[] {"swimSound", "swimSplashSound", "swimHighSpeedSplashSound", "teamDisplayName"}) POLICY.put(ev + n, Policy.READ);
+        for (String n : new String[] {"collidesAt", "collidesIn"}) POLICY.put(ev + n, Policy.OVERRIDE);
         String lvk = "LivingValues#";
         for (String n : new String[] {"air", "maxAir", "noDamageTicks", "maxNoDamageTicks", "lastDamage", "killer", "gliding", "swimming", "sleeping", "climbing", "jumping",
                 "canPickupItems", "canBreatheUnderwater", "shieldBlockingDelay", "frictionState", "usingItem", "blocking",
                 "arrowCount", "removeArrowTime", "stingerCount", "removeStingerTime",
                 "noActionTime", "bodyYaw", "forwardsMovement", "sidewaysMovement", "upwardsMovement", "riptiding", "usingHand", "useItemRemaining", "useItemDuration"}) POLICY.put(lvk + n, Policy.READ);
-        for (String n : new String[] {"setAir", "setMaxAir", "setNoDamageTicks", "setMaxNoDamageTicks", "setLastDamage", "setKiller", "setGliding", "setSwimming", "setJumping",
-                "setCanPickupItems", "setShieldBlockingDelay", "setFrictionState", "hurtSource", "setArrowCount", "setRemoveArrowTime", "setStingerCount", "setRemoveStingerTime",
-                "setNoActionTime", "setBodyYaw", "setRiptiding", "setUseItemRemaining", "startUsingItem", "stopUsingItem", "completeUsingItem"}) POLICY.put(lvk + n, Policy.WRITE);
+        for (String n : new String[] {"setAir", "knockback", "setMaxAir", "setNoDamageTicks", "setMaxNoDamageTicks", "setLastDamage", "setKiller", "setGliding", "setSwimming", "setJumping",
+                "setCanPickupItems", "setShieldBlockingDelay", "setFrictionState", "hurtSource", "setArrowCount", "changeArrowCount", "setRemoveArrowTime", "setStingerCount", "setRemoveStingerTime",
+                "setNoActionTime", "setBodyYaw", "setRiptiding", "setUseItemRemaining", "startUsingItem", "stopUsingItem", "completeUsingItem", "damageEquipment", "damageItemStack"}) POLICY.put(lvk + n, Policy.WRITE);
         for (String n : new String[] {"passengers", "vehicle"}) POLICY.put(es + n, Policy.LINKS);
         for (String n : new String[] {"addPassenger", "removePassenger", "ejectPassengers", "leaveVehicle"}) POLICY.put(es + n, Policy.RIDE);
         for (String n : new String[] {"health", "maxHealth", "tamed", "effects", "effect", "isCollidable", "attribute", "attributes", "removeWhenFarAway",
-                "equipment", "equipmentDropChance"}) POLICY.put(ls + n, Policy.READ);
+                "equipment", "equipmentDropChance", "canUseSlot", "hurtSound", "deathSound", "fallSound"}) POLICY.put(ls + n, Policy.READ);
         for (String n : new String[] {"setHealth", "addEffect", "removeEffect", "clearEffects", "setCollidable", "registerAttribute", "setRemoveWhenFarAway",
                 "setEquipment", "setEquipmentDropChance"}) POLICY.put(ls + n, Policy.WRITE);
         for (String n : new String[] {"isSmall", "isMarker", "hasArms", "hasBasePlate", "pose", "disabledSlots", "canMove", "canTick"}) POLICY.put(as + n, Policy.READ);
         for (String n : new String[] {"setSmall", "setMarker", "setArms", "setBasePlate", "setInvisible", "setPose", "setDisabledSlots", "setCanMove", "setCanTick"}) {
             POLICY.put(as + n, Policy.WRITE);
         }
-        POLICY.put(lvk + "absorption", Policy.READ);
+        for (String n : new String[] {"absorption", "collisionExemptions", "hurtDirection"}) POLICY.put(lvk + n, Policy.READ);
+        POLICY.put(lvk + "setCollisionExempt", Policy.WRITE);
         for (String n : new String[] {"hurt", "heal", "setAbsorption", "swing", "playHurtAnimation", "attack"}) POLICY.put(lvk + n, Policy.WRITE);
         String ms = "MobState#";
         for (String n : new String[] {"aware", "aggressive", "leftHanded", "sunBurnTick", "headRotSpeed", "maxHeadXRot", "experienceReward", "ageable", "age",
@@ -403,8 +408,9 @@ public class DetachedEntityHandle implements Entity, ChunkInternals.WorldlessEnt
                 "endermanTeleportTowards", "rangedAttack", "leashTo", "unleash", "setLootTable", "setLootSeed"}) {
             POLICY.put(ms + n, Policy.WRITE);
         }
-        for (String n : new String[] {"attribute", "defaultValue", "baseValue", "value", "modifiers", "modifier", "hasModifier"}) POLICY.put(ai + n, Policy.READ);
+        for (String n : new String[] {"attribute", "defaultValue", "baseValue", "value", "modifiers", "modifier", "hasModifier", "isPermanent"}) POLICY.put(ai + n, Policy.READ);
         for (String n : new String[] {"setBaseValue", "addModifier", "addTransientModifier", "setModifier", "removeModifier", "clearModifiers"}) POLICY.put(ai + n, Policy.WRITE);
+        DetachedStatePolicies.fill(POLICY);
     }
 
     static String key(Method m) { return m.getDeclaringClass().getSimpleName() + "#" + m.getName(); }
@@ -458,6 +464,11 @@ public class DetachedEntityHandle implements Entity, ChunkInternals.WorldlessEnt
                 case LINKS:
                     if (src.target() != null) return wrap(call(path, false), path);
                     return m.getName().equals("passengers") ? src.linkedPassengers() : Optional.ofNullable(src.linkedVehicle());
+                case WORLD:
+                    if (src.target() == null) {
+                        throw new UnsupportedFeature(key(m) + " of an entity that is not in a world", "it acts on the world or on another entity there - add the entity first");
+                    }
+                    return call(path, true);
                 case READ:
                     return wrap(call(path, false), path);
                 case WRITE:
@@ -505,6 +516,9 @@ public class DetachedEntityHandle implements Entity, ChunkInternals.WorldlessEnt
                     return DetachedEntityHandle.this.isValid();
                 case "location":
                     return DetachedEntityHandle.this.location();
+                case "collidesAt", "collidesIn":   // 월드 밖 세션에는 블록이 없어 늘 "안 걸림" 이 된다
+                    if (src.target() == null) throw unsupported("Entity collision checks");
+                    return onTarget(src.target(), path, false);
                 case "remove": {
                     Entity t = src.target();
                     if (t != null) return onTarget(t, path, true);

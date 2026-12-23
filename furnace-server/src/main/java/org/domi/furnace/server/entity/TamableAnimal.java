@@ -59,7 +59,7 @@ public abstract class TamableAnimal extends Animal {
     @Override
     protected boolean checkLeashDistance(Rider holder, float dist) {
         if (isInSittingPose()) {
-            if (dist > 10.0F) dropLeash(true, true);
+            if (dist > 10.0F) unleash(org.domi.furnace.api.event.entity.UnleashReason.DISTANCE, true, true);
             return false;
         }
         return super.checkLeashDistance(holder, dist);
@@ -90,8 +90,8 @@ public abstract class TamableAnimal extends Animal {
     @Override
     public void die(Damage source) {
         if (!isRemoved() && !dead && level.gameRule("showDeathMessages") && getOwner() instanceof Player owner) {
-            var msg = getCombatTracker().getDeathMessage(displayName(), getKillCredit() == null ? null : getKillCredit().displayName());
-            owner.runOnOwner(() -> owner.sendSystemMessage(msg, false));   // 주인은 다른 region 일 수 있어 그 스레드에서 보낸다
+            var msg = level.gameEvents().tameableDeathMessage(this, combatDeathMessage());   // Paper TameableDeathMessageEvent
+            if (msg != null) owner.runOnOwner(() -> owner.sendSystemMessage(msg, false));   // 주인은 다른 region 일 수 있어 그 스레드에서 보낸다
         }
         super.die(source);
     }
@@ -168,7 +168,10 @@ public abstract class TamableAnimal extends Animal {
 
     private boolean maybeTeleportTo(int x, int y, int z) {
         if (!canTeleportTo(new Pos(x, y, z))) return false;
-        moveTo(x + 0.5, y, z + 0.5, yRot(), xRot());
+        var to = level.gameEvents().entityTeleport(this,
+                new org.domi.furnace.server.plugin.GameEvents.TeleportTarget(dimensionKey(), x + 0.5, y, z + 0.5, yRot(), xRot()));
+        if (to == null) return false;
+        moveTo(to.x(), to.y(), to.z(), to.yaw(), to.pitch());
         navigation.stop();
         return true;
     }

@@ -79,7 +79,29 @@ public final class WorldManager {
         /** 플러그인 월드젠 단계 훅(W3) — 없거나 꺼졌으면 null. 생성 스레드에서 불린다. */
         default org.domi.furnace.api.worldgen.ChunkGenerationHooks generationHooks(String key) { return null; }
 
+        /** 플러그인 저장 백엔드 공급자(점검 묶음 마) — 없거나 꺼졌으면 null. */
+        default org.domi.furnace.api.storage.WorldStorageProvider worldStorage(String key) { return null; }
+
         Hooks NONE = new Hooks() {};
+    }
+
+    /**
+     * 저장 백엔드 키를 고른 월드인데 그 키가 등록돼 있지 않다(점검 묶음 마). 디스크로 몰래 열면 백엔드의 데이터와 갈라지므로 열지 않는다 —
+     * 그 키를 등록하는 플러그인을 넣고 다시 열거나, 설명서의 키를 지운다. 서버가 스스로 여는 길(worlds.autoload·/worlds load)은 이 예외로 건너뛴다.
+     */
+    public static final class NeedsStorageException extends IllegalStateException {
+        private final String world;
+        private final String storage;
+
+        public NeedsStorageException(String world, String storage) {
+            super("world " + world + " uses storage backend " + storage + ", which no enabled plugin registered");
+            this.world = world;
+            this.storage = storage;
+        }
+
+        public String world() { return world; }
+
+        public String storage() { return storage; }
     }
 
     /**
@@ -162,14 +184,27 @@ public final class WorldManager {
     // ------------------------------------------------------------------ 조립(기본 차원과 추가 월드 공용)
 
     /** 차원 월드 하나를 조립한다 — 저장소(region·entities·poi), 청크 코덱, 생성기 위의 Anvil 원천, region 스케줄러. 틱은 켜지 않는다. */
-    public Built build(DimensionType type, Path worldDir, WorldSource generator) {
+    public Built build(DimensionType type, Path worldDir, WorldSource generator) { return build(type, worldDir, generator, null); }
+
+    /**
+     * {@link #build(DimensionType, Path, WorldSource)} 에 플러그인 저장 백엔드(점검 묶음 마)를 붙인 것. backend 가 null 이면 바닐라 지역 파일.
+     * 백엔드는 세 저장소를 만들자마자(첫 읽기 전에) 붙인다.
+     */
+    public Built build(DimensionType type, Path worldDir, WorldSource generator, org.domi.furnace.server.world.anvil.PluginChunkStorage backend) {
         Path dir = type.storageDir(worldDir);
+        try {
+            // 바닐라 ServerChunkCache 생성자의 data 폴더 mkdirs: 아직 아무도 안 간 차원도 폴더는 있다(폴더를 보고 월드를 알아보는 플러그인 — BlueMap)
+            java.nio.file.Files.createDirectories(dir.resolve("data"));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
         var store = new RegionFileStore(dir, "region", parts.syncChunkWrites());
         var codec = new AnvilChunkCodec(parts.blocks(), parts.items(), parts.registries().entries("minecraft:worldgen/biome"),
                 parts.plainsBiome(), type.minY(), type.sectionCount());
         var src = new AnvilWorldSource(worldDir, store, codec, generator);
         var ents = new RegionFileStore(dir, "entities", parts.syncChunkWrites());
         var pois = new RegionFileStore(dir, "poi", parts.syncChunkWrites());
+        if (backend != null) backend.bind(store, ents, pois);
         src.entityStore(ents);
         src.poiStore(pois);
         Config c = parts.config();
@@ -251,6 +286,9 @@ public final class WorldManager {
     private boolean reservedName(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         String main = mainLevelName.toLowerCase(Locale.ROOT);
+        for (World w : dimensions.all()) {   // 데이터 팩이 더한 차원의 이름
+            if (w.dimensionType().packLevel() && n.equals(PackDimensions.worldName(main, w.dimension()))) return true;
+        }
         return n.equals(main) || n.equals(main + "_nether") || n.equals(main + "_the_end")
                 || List.of("plugins", "logs", "libraries", "config", "cache", "crash-reports", "versions", "debug").contains(n);
     }
@@ -461,7 +499,6 @@ public final class WorldManager {
         }
         NoiseWorldSource.Dimension family = family(spec.environment());
         DimensionType type = resolveType(spec, family);
-        checkHeight(spec, type, family);
 
         Path dir = parts.universe().resolve(spec.name());
         LevelStorage storage = LevelStorage.open(dir);   // 다른 서버가 잡고 있으면 DirectoryLock.LockException
@@ -482,6 +519,16 @@ public final class WorldManager {
                     default -> { }
                 }
             }
+            // 저장 백엔드: 설명서에 키가 없어도 이 폴더가 백엔드 월드였으면(level.dat 의 storage) 그 키를 쓴다 — 키 없이 다시 부른 플러그인이
+            // 디스크(.mca)로 몰래 열어 백엔드 데이터와 갈라지지 않게. 키를 바꿔 준 설명서는 그 키를 쓴다(옮기기는 플러그인 몫)
+            String storedStorage = !fresh && ld.furnaceWorld() != null && ld.furnaceWorld().tags().get("storage") instanceof String st ? st : "";
+            if (spec.storage().isEmpty() && !storedStorage.isEmpty()) spec = spec.toBuilder().storage(storedStorage).build();
+            org.domi.furnace.api.storage.WorldStorageProvider storageProvider = spec.storage().isEmpty() ? null : hooks.worldStorage(spec.storage());
+            if (!spec.storage().isEmpty() && storageProvider == null) throw new NeedsStorageException(spec.name(), spec.storage());
+            // 규칙·날씨가 서버 전체에 하나였을 때 만든 월드: 파일의 규칙·날씨 칸은 처음 값 그대로이고 실제로 쓰던 것은 주 월드 값이다
+            if (!fresh && ld.furnaceWorld() != null && !ld.ownState()) adoptMainState(ld);
+            if (!fresh && ld.furnaceWorld() != null && !ld.ownBorder()) adoptMainBorder(ld, type.coordinateScale());
+            ld.markOwnState();
             ld.furnaceWorld(specNbt(spec));
             long seed = ld.seed;
             if (spec.biomeProvider() != null) {
@@ -505,7 +552,9 @@ public final class WorldManager {
                 }
             }
             org.domi.furnace.server.world.gen.ChunkDecorators.bind(gen, spec.key(), seed, parts.blocks(), parts.registries());
-            Built built = build(type, dir, gen);
+            var backend = storageProvider == null ? null : org.domi.furnace.server.world.anvil.PluginChunkStorage.open(spec.storage(), storageProvider,
+                    new org.domi.furnace.api.storage.WorldStorageContext(spec.name(), spec.key(), seed, type.storageDir(dir)));
+            Built built = build(type, dir, gen, backend);
             World w = built.world();
             w.levelRoot(dir);                                            // 청크·data 는 <이름>/
             w.worldDir(parts.universe().resolve(mainLevelName));         // playerdata·stats 등 서버 공용은 주 월드 폴더(Paper 와 같다)
@@ -524,6 +573,10 @@ public final class WorldManager {
                 ld.initialized = true;
             }
             w.defaultSpawn(new SpawnPoint(ld.spawnX, ld.spawnY, ld.spawnZ, ld.spawnAngle));
+            // Paper CraftServer.createWorld: 추가 월드는 자기 level.dat 의 규칙·시간·날씨로 돈다(새 월드는 기본 규칙·시각 0·맑음)
+            w.gameRules(GameRules.fromStrings(ld.gameRules));
+            w.ownClock(WorldClock.of(spec.key(), ld));
+            w.ownBorder(ld.worldBorder);
             final LevelData level = ld;
             if ("minecraft:the_end".equals(type.typeKey())) {
                 // 바닐라 ServerLevel: 엔드 타입 레벨은 드래곤 전투를 가진다. 데이터는 이 월드 자신의 level.dat(CraftBukkit 과 같다 — 주 엔드와 섞이지 않게)
@@ -531,6 +584,7 @@ public final class WorldManager {
                 w.dragonFightSaver(d -> level.dragonFight = d);
             }
             storage.saveLevelData(ld);
+            w.bukkitValuesOwner(ld);
             w.difficultyState(WorldDifficulty.own(ld));   // Paper: 추가 월드는 자기 level.dat 난이도
             dimensions.register(w);
             try {
@@ -582,8 +636,10 @@ public final class WorldManager {
         // 공급자를 주지 않은 쪽(저장된 설명서로 다시 부르기 등)은 지금 월드를 받는다. 다른 공급자 객체면 다른 설명서
         boolean providerOk = b.biomeProvider() == null || a.biomeProvider() == b.biomeProvider();
         boolean hooksOk = b.generationHooksObject() == null || a.generationHooksObject() == b.generationHooksObject();   // 공급자와 같은 규칙(T-217)
+        boolean storageOk = b.storage().isEmpty() || a.storage().equals(b.storage());   // 키를 안 준 쪽은 지금 월드를 받는다
         return a.key().equals(b.key()) && a.environment() == b.environment() && a.generator() == b.generator()
-                && a.dimensionType().equals(b.dimensionType()) && a.generationHooks().equals(b.generationHooks()) && seedOk && providerOk && hooksOk;
+                && a.dimensionType().equals(b.dimensionType()) && a.generationHooks().equals(b.generationHooks()) && seedOk && providerOk && hooksOk
+                && storageOk;
     }
 
     static NoiseWorldSource.Dimension family(WorldEnvironment env) {
@@ -591,67 +647,45 @@ public final class WorldManager {
             case NORMAL -> NoiseWorldSource.Dimension.OVERWORLD;
             case NETHER -> NoiseWorldSource.Dimension.NETHER;
             case THE_END -> NoiseWorldSource.Dimension.END;
+            case CUSTOM -> throw new IllegalArgumentException("a CUSTOM world comes from a data pack and cannot be created");
         };
     }
 
-    /** 설명서의 차원 타입 → 서버 값(레벨 키는 그 월드 것). 바닐라 타입 또는 켜져 있는 플러그인 타입(W2)만. */
+    /** 설명서의 차원 타입 → 서버 값(레벨 키는 그 월드 것). 바닐라·데이터 팩 타입 또는 켜져 있는 플러그인 타입(W2)만. */
     private DimensionType resolveType(WorldCreator spec, NoiseWorldSource.Dimension family) {
         String key = spec.dimensionType();
-        DimensionType vanilla = DimensionType.vanillaType(key);
-        if (vanilla != null) return vanilla.forLevel(spec.key(), family);
+        // 환경의 기본 타입이면 기본 월드의 것(CraftServer.createWorld: 그 환경의 LevelStem) — 데이터 팩이 다른 타입으로 이었을 수 있다
+        DimensionType known = key.equals(family.levelId) ? DimensionType.byLevelKey(family.levelId) : DimensionType.byTypeKey(key);
+        if (known != null) return known.forLevel(spec.key(), family);
         var def = hooks.pluginDimensionType(key);
-        if (def == null) throw new IllegalArgumentException("unknown dimension type (neither vanilla nor registered by an enabled plugin): " + key);
+        if (def == null) throw new IllegalArgumentException("unknown dimension type (neither vanilla, in a data pack, nor registered by an enabled plugin): " + key);
         if (parts.registries().indexOf("minecraft:dimension_type", key) < 0) {
             throw new IllegalArgumentException("dimension type missing from the client registry (registered after server start?): " + key);
         }
         return DimensionType.fromDefinition(spec.key(), key, def, family);
     }
 
-    /** 노이즈 생성기는 그 계열 원래 높이(오버월드 -64..320, 네더·엔드 0..256)에서만 바닐라와 같은 지형을 만든다. 평지·빈 월드는 아무 높이. */
-    private static void checkHeight(WorldCreator spec, DimensionType type, NoiseWorldSource.Dimension family) {
-        boolean noise = spec.generator() != WorldGenerator.FLAT && spec.generator() != WorldGenerator.VOID
-                && spec.generator() != WorldGenerator.DEBUG_ALL_BLOCK_STATES;
-        if (noise && (type.minY() != family.minY || type.sectionCount() != family.sectionCount)) {
-            throw new IllegalArgumentException("the noise generator (" + spec.environment() + ") only works with dimension types of height " + family.minY + ".." + (family.minY + family.sectionCount * 16)
-                    + ": " + type.typeKey() + " is " + type.minY() + ".." + type.maxY() + " - use FLAT or VOID, or match the height");
-        }
-    }
-
     /**
-     * 그 월드의 생성기. 바이옴 공급자(T-210)는 노이즈 생성기(모든 환경)와 오버월드 높이의 FLAT 만 받는다 — CraftBukkit 이 바이옴 원천을 바꾸는
-     * 생성기가 NoiseBasedChunkGenerator·FlatLevelSource 둘뿐인 것과 같다(디버그·빈 월드·다른 높이의 평지는 거절).
+     * 그 월드의 생성기. 바이옴 공급자(T-210)는 노이즈 생성기(모든 환경)와 FLAT 만 받는다 — CraftBukkit 이 바이옴 원천을 바꾸는
+     * 생성기가 NoiseBasedChunkGenerator·FlatLevelSource 둘뿐인 것과 같다(디버그·빈 월드는 거절).
      */
     private WorldSource generator(WorldCreator spec, DimensionType type, NoiseWorldSource.Dimension family, long seed, LevelData ld) {
         var provider = spec.biomeProvider();
-        if (provider != null && (spec.generator() == WorldGenerator.VOID || spec.generator() == WorldGenerator.DEBUG_ALL_BLOCK_STATES
-                || (spec.generator() == WorldGenerator.FLAT && !overworldHeight(type)))) {
-            throw new IllegalArgumentException("a biome provider needs a noise generator or a FLAT world of overworld height (-64..320): "
-                    + spec.generator() + " " + type.typeKey() + " " + type.minY() + ".." + type.maxY());
+        if (provider != null && (spec.generator() == WorldGenerator.VOID || spec.generator() == WorldGenerator.DEBUG_ALL_BLOCK_STATES)) {
+            throw new IllegalArgumentException("a biome provider needs a noise generator or a FLAT world: " + spec.generator());
         }
+        var height = type.levelHeight();
         return switch (spec.generator()) {
-            case FLAT -> {
-                if (overworldHeight(type)) {
-                    // 바닐라 FlatLevelSource 와 같은 생성기(구조물·지형지물·호수·fill_layer) — 설정은 level.dat 의 평지 설정(바닐라의 진실)
-                    yield structures(NoiseWorldSource.flat(seed, parts.blocks(), parts.registries(), flatSpec(spec, ld), provider), spec);
-                }
-                List<SuperflatWorldSource.Layer> layers = new ArrayList<>();
-                for (var l : spec.flatLayers()) layers.add(new SuperflatWorldSource.Layer(l.block(), l.height()));
-                if (layers.isEmpty()) layers = SuperflatWorldSource.DEFAULT_LAYERS;
-                for (var l : layers) parts.blocks().defaultStateId(l.block());   // 모르는 블록이면 IllegalArgumentException
-                yield new SuperflatWorldSource(parts.blocks(), layers, biomeId(spec.flatBiome()), type.minY(), type.sectionCount());
-            }
+            // 바닐라 FlatLevelSource 와 같은 생성기(구조물·지형지물·호수·fill_layer) — 설정은 level.dat 의 평지 설정(바닐라의 진실)
+            case FLAT -> structures(NoiseWorldSource.flat(seed, parts.blocks(), parts.registries(), flatSpec(spec, ld), provider, height), spec);
             case VOID -> new SuperflatWorldSource(parts.blocks(), List.of(), biomeId("minecraft:the_void"), type.minY(), type.sectionCount());
-            case LARGE_BIOMES -> structures(NoiseWorldSource.create(family, "minecraft:large_biomes", seed, parts.blocks(), parts.registries(), null, provider), spec);
-            case AMPLIFIED -> structures(NoiseWorldSource.create(family, "minecraft:amplified", seed, parts.blocks(), parts.registries(), null, provider), spec);
+            case LARGE_BIOMES -> structures(NoiseWorldSource.create(family, "minecraft:large_biomes", seed, parts.blocks(), parts.registries(), null, provider, height), spec);
+            case AMPLIFIED -> structures(NoiseWorldSource.create(family, "minecraft:amplified", seed, parts.blocks(), parts.registries(), null, provider, height), spec);
             case SINGLE_BIOME_SURFACE -> structures(NoiseWorldSource.create(family, "minecraft:overworld", seed, parts.blocks(), parts.registries(),
-                    "minecraft:plains", provider), spec);
+                    "minecraft:plains", provider, height), spec);
             case DEBUG_ALL_BLOCK_STATES -> new DebugWorldSource(parts.blocks(), biomeId("minecraft:plains"), type.minY(), type.sectionCount());
-            case DEFAULT -> structures(NoiseWorldSource.create(family, family.noiseSettingsId(), seed, parts.blocks(), parts.registries(), null, provider), spec);
+            case DEFAULT -> structures(NoiseWorldSource.create(family, family.noiseSettingsId(), seed, parts.blocks(), parts.registries(), null, provider, height), spec);
         };
-    }
-
-    private static boolean overworldHeight(DimensionType type) {
-        return type.minY() == NoiseWorldSource.Dimension.OVERWORLD.minY && type.sectionCount() == NoiseWorldSource.Dimension.OVERWORLD.sectionCount;
     }
 
     /**
@@ -742,6 +776,7 @@ public final class WorldManager {
         if (!spec.generationHooks().isEmpty()) c.putString("generation_hooks", spec.generationHooks());
         if (!spec.biomeProviderName().isEmpty()) c.putString("biome_provider", spec.biomeProviderName());   // 공급자 객체는 저장할 수 없다(T-210)
         if (!spec.generationHooksObjectName().isEmpty()) c.putString("generation_hooks_object", spec.generationHooksObjectName());   // T-217
+        if (!spec.storage().isEmpty()) c.putString("storage", spec.storage());   // 점검 묶음 마 — 다시 열 때도 같은 백엔드
         NbtList layers = new NbtList(NbtIo.TAG_COMPOUND);
         for (var l : spec.flatLayers()) {
             NbtCompound lc = new NbtCompound();
@@ -766,6 +801,7 @@ public final class WorldManager {
         if (c.tags().get("generation_hooks") instanceof String gh) b.generationHooks(gh);
         if (c.tags().get("biome_provider") instanceof String bp) b.biomeProviderName(bp);
         if (c.tags().get("generation_hooks_object") instanceof String gho) b.generationHooksObjectName(gho);
+        if (c.tags().get("storage") instanceof String st) b.storage(st);
         if (c.contains("flat_layers")) {
             List<WorldCreator.FlatLayer> layers = new ArrayList<>();
             for (Object o : c.getList("flat_layers").items()) {
@@ -826,6 +862,15 @@ public final class WorldManager {
         return out;
     }
 
+    /** IO 레인에 넣은 저장·읽기가 끝나기를 기다린다(60초 넘으면 알리고 계속). */
+    private static void drainIo(World w, String name) throws Exception {
+        try {
+            w.ioBarrier().get(60, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException te) {
+            log.error(Lang.t("world.io-lane-busy", name));
+        }
+    }
+
     private boolean unloadNow(World w, boolean save) throws Exception {
         Extra e = extras.get(w.levelName());
         if (e == null || e.world() != w) return false;   // 이미 내렸다
@@ -839,6 +884,7 @@ public final class WorldManager {
                 if (!hooks.beforeUnload(w, save)) return false;
                 if (!w.playersHere().isEmpty() || w.incomingTravels() > 0) return false;   // 알림 처리기가 누군가 들여보냈다
                 if (!state.compareAndSet(0, 1)) return false;
+                if (save) w.fireWorldSave();   // Paper CraftServer.unloadWorld: WorldUnloadEvent 뒤 ServerLevel.save 맨 앞
                 try {
                     dimensions.unregister(w);
                 } finally {
@@ -879,17 +925,12 @@ public final class WorldManager {
             while (w.pendingChunkLoads() > 0 && System.nanoTime() < deadline) Thread.sleep(20);
             awaitAll(w.flushAll(), Lang.t("world.what-save-final"));
         }
-        try {
-            w.ioBarrier().get(60, TimeUnit.SECONDS);
-        } catch (java.util.concurrent.TimeoutException te) {
-            log.error(Lang.t("world.io-lane-busy", e.name()));
-        }
+        drainIo(w, e.name());
         w.closeForUnload();
+        drainIo(w, e.name());   // 위에서 비운 뒤 내림 표시 전에 들어온 플러그인의 저장 파일 읽기·쓰기 — 표시 뒤 것은 거절된다(World.checkStoredOpen)
         e.built().closeStores();
         if (save) {
-            e.levelData().gameTime = w.gameTime();
-            e.levelData().dayTime = w.dayTime();
-            copySpawn(e.levelData(), w);
+            copyState(e.levelData(), w);
             e.storage().saveLevelData(e.levelData());
         }
         e.storage().close();
@@ -898,8 +939,42 @@ public final class WorldManager {
         return true;
     }
 
-    /** 플러그인이 바꾼 추가 월드 스폰(World#setSpawnLocation)을 level.dat 칸으로 옮긴다. */
-    private static void copySpawn(LevelData ld, World w) {
+    /** 규칙·날씨가 서버 전체에 하나였을 때 저장한 추가 월드 파일에 그때 실제로 쓰던 주 월드 값을 채운다. 시각은 그때도 함께 저장했으므로 파일 것이다. */
+    private void adoptMainState(LevelData ld) {
+        World main = dimensions.overworld();
+        GameRules rules = main == null ? null : main.gameRules();
+        // 파일에 기본값이 아닌 규칙이 있으면 Paper 에서 온 월드의 것 — 버리지 않는다
+        boolean untouched = GameRules.RULES.keySet().stream().allMatch(k -> LevelData.DEFAULT_GAME_RULES.get(k).equals(ld.gameRules.get(k)));
+        if (rules != null && untouched) {
+            ld.gameRules.clear();
+            ld.gameRules.putAll(rules.toStrings());
+        }
+        if (main == null) return;
+        long gameTime = ld.gameTime, dayTime = ld.dayTime;
+        main.clock().saveTo(ld);
+        ld.gameTime = gameTime;
+        ld.dayTime = dayTime;
+    }
+
+    /** 보더가 주 월드를 따라가던 때의 파일: 그동안 실제로 서 있던 보더를 이어받는다. 파일에 기본값이 아닌 보더가 있으면 Paper 에서 온 것이라 둔다. */
+    private void adoptMainBorder(LevelData ld, double scale) {
+        World main = dimensions.overworld();
+        var own = ld.worldBorder;
+        var def = WorldBorder.DEFAULT_SETTINGS;
+        boolean untouched = new WorldBorder.Settings(own.centerX(), own.centerZ(), own.damagePerBlock(), own.safeZone(), own.warningBlocks(),
+                own.warningTime(), own.size(), own.sizeLerpTime(), def.sizeLerpTarget()).equals(def);
+        if (main == null || !untouched) return;
+        var m = main.border().createSettings();
+        ld.worldBorder = new WorldBorder.Settings(m.centerX() / scale, m.centerZ() / scale, m.damagePerBlock(), m.safeZone(), m.warningBlocks(),
+                m.warningTime(), m.size(), m.sizeLerpTime(), m.sizeLerpTarget());
+    }
+
+    /** 추가 월드의 지금 규칙·시간·날씨·보더·스폰(World#setSpawnLocation)을 level.dat 칸으로 옮긴다. */
+    private static void copyState(LevelData ld, World w) {
+        w.clock().saveTo(ld);
+        ld.worldBorder = w.border().createSettings();
+        ld.gameRules.clear();
+        ld.gameRules.putAll(w.gameRules().toStrings());
         var sp = w.defaultSpawn();
         ld.spawnX = sp.x();
         ld.spawnY = sp.y();
@@ -926,9 +1001,7 @@ public final class WorldManager {
         for (Extra e : extras.values()) {
             try {
                 e.built().closeStores();
-                e.levelData().gameTime = e.world().gameTime();
-                e.levelData().dayTime = e.world().dayTime();
-                copySpawn(e.levelData(), e.world());
+                copyState(e.levelData(), e.world());
                 e.storage().saveLevelData(e.levelData());
                 e.storage().close();
             } catch (Exception ex) {
@@ -942,9 +1015,7 @@ public final class WorldManager {
     public void saveLevelData() {
         for (Extra e : extras.values()) {
             synchronized (e.levelData()) {
-                e.levelData().gameTime = e.world().gameTime();
-                e.levelData().dayTime = e.world().dayTime();
-                copySpawn(e.levelData(), e.world());
+                copyState(e.levelData(), e.world());
                 try {
                     e.storage().saveLevelData(e.levelData());
                 } catch (java.io.IOException ex) {

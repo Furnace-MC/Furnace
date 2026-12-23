@@ -79,9 +79,9 @@ the<SourceSetContainer>()["main"].java.srcDir(generateNmsProtocolShims)
 // 바닐라 jar 없이 돈다(잠금 파일이 서명표에서 푼 선언을 담는다). 형식: src/shimspec/README.md. 결과물은 build/generated 에만(커밋 안 함).
 dependencies {
     "shimgenImplementation"(project(":vanilla-extract"))   // 잠금 파일 만들 때 서명표 읽개(SigTable)
-    "shimgenImplementation"("org.ow2.asm:asm:9.8")            // 제네릭 서명 읽기
-    "shimgenImplementation"("org.ow2.asm:asm-tree:9.8")       // 몸통 복사(BodyCopies): Paper 메서드 몸통을 트리로 읽어 껍데기에 옮긴다
-    "shimgenImplementation"("org.ow2.asm:asm-analysis:9.8")   // 몸통 복사: 정적 초기화를 필드 하나씩 자를 때 스택 깊이 분석
+    "shimgenImplementation"("org.ow2.asm:asm:9.9.1")            // 제네릭 서명 읽기
+    "shimgenImplementation"("org.ow2.asm:asm-tree:9.9.1")       // 몸통 복사(BodyCopies): Paper 메서드 몸통을 트리로 읽어 껍데기에 옮긴다
+    "shimgenImplementation"("org.ow2.asm:asm-analysis:9.9.1")   // 몸통 복사: 정적 초기화를 필드 하나씩 자를 때 스택 깊이 분석
 }
 val mcVersion: String = (rootProject.extra["mc"] as java.util.Properties).getProperty("mc.version")
 val shimSpecDir = layout.projectDirectory.dir("src/shimspec")
@@ -117,7 +117,7 @@ val generateNmsShims by tasks.registering(JavaExec::class) {
 dependencies {
     testImplementation(shimgen.output)
     testImplementation(project(":vanilla-extract"))
-    testImplementation("org.ow2.asm:asm-analysis:9.7.1")   // 몸통 복사 시험(BodyCopies 가 정적 초기화를 자를 때 쓴다) — 시험 경로의 asm 9.7.1 과 맞춘다
+    testImplementation("org.ow2.asm:asm-analysis:9.9.1")   // 몸통 복사 시험(BodyCopies 가 정적 초기화를 자를 때 쓴다) — 시험 경로의 asm 판과 맞춘다
 }
 the<SourceSetContainer>()["main"].java.srcDir(files(nmsShimOut).builtBy(generateNmsShims))
 
@@ -257,6 +257,9 @@ dependencies {
     api(project(":furnace-api"))
     // 서버가 slf4j 를 싣고 있다 — 설명 파일 경고를 서버 로그로 보낸다
     compileOnly("org.slf4j:slf4j-api:2.0.16")
+    // Plugin#getLog4JLogger 의 반환형(서버·바닐라 판이 log4j-api 를 싣는다)
+    compileOnly("org.apache.logging.log4j:log4j-api:2.22.1")
+    compileOnly("org.apache.logging.log4j:log4j-core:2.22.1")   // 서버 로그를 log4j-core 루트에 잇는 다리(compat.log, 플러그인이 log4j 를 쓸 때만 공유 로더에 올라온다)
     // N3 1단계: 패킷 등록부 shim 의 형식 인자(ByteBuf)·서버 소켓 채널 목록(ChannelFuture). 서버가 netty 를 싣고 있다.
     compileOnly("io.netty:netty-codec:4.1.115.Final")   // transport·buffer 를 함께 끌어온다
     // T-212: NMS GsonHelper(FAWE 옛 도식 변환기)의 서명이 Gson 형식을 받는다. 서버가 gson 을 싣고 있다(Paper 도 플러그인에 gson 을 준다).
@@ -272,9 +275,10 @@ dependencies {
     compileOnly("it.unimi.dsi:fastutil:8.5.12")
     testImplementation("it.unimi.dsi:fastutil:8.5.12")
     // H6: 플러그인 클래스를 올릴 때 CraftBukkit 버전 접미사·리플렉션 이름을 바꾸는 바이트코드 변환(BSD). 서버 fatJar 에 함께 싣는다.
-    implementation("org.ow2.asm:asm-commons:9.7.1")
+    // 판은 최신 Java 클래스 파일을 읽을 수 있어야 한다: 못 읽으면 JDK 클래스(Object 등)가 "없음"이 되어 상속 멤버가 전부 미지원 덫이 된다
+    implementation("org.ow2.asm:asm-commons:9.9.1")
     // H7a: 없는 NMS 심볼 호출을 덫으로 바꿀 때 메서드 하나를 트리로 다룬다(asm-commons 가 이미 끌어오는 것을 명시)
-    implementation("org.ow2.asm:asm-tree:9.7.1")
+    implementation("org.ow2.asm:asm-tree:9.9.1")
     // T-141 E: Player.spigot() 의 BungeeCord 채팅 컴포넌트. 서버에 싣지 않는다 — 쓰는 플러그인이 있으면 서버 라이브러리 묶음 bungeecord-chat 으로 받는다
     compileOnly("net.md-5:bungeecord-chat:1.20-R0.2")
 
@@ -284,6 +288,8 @@ dependencies {
     testImplementation(serverTest)
     testImplementation(project(":furnace-test"))
     testImplementation("org.slf4j:slf4j-api:2.0.16")
+    testImplementation("org.apache.logging.log4j:log4j-api:2.22.1")
+    testImplementation("org.apache.logging.log4j:log4j-core:2.22.1")
     testImplementation("net.md-5:bungeecord-chat:1.20-R0.2")
     testImplementation("ch.qos.logback:logback-classic:1.5.12")   // H4: 서버 로그의 예외를 모아 플러그인 실패 원인을 읽는다
     testImplementation(platform("org.junit:junit-bom:6.0.0"))
@@ -500,9 +506,12 @@ val fullShellsDataSlots = rootProject.layout.projectDirectory.file("furnace-serv
 val fullShellsPaperJar = file("$fullShellsCache/$mcVersion/work/paper-server-mojmap.jar")
 val fullShellsVanillaJar = file("$fullShellsCache/$mcVersion/work/server-mojmap.jar")   // 바닐라 몸통 꾸러미(모양 격자 — BodyCopies.VANILLA_BODIED)
 val noBodyCopies = providers.gradleProperty("noBodyCopies").map { it != "false" }.orElse(false)
+// 측정용: 막힌 몸통의 모든 이유를 body-copies-all-reasons.txt 에(BodyCopies.ALL_REASONS_PROP). 생성 결과는 같다
+val bodyCopiesAllReasons = providers.gradleProperty("bodyCopiesAllReasons").map { it != "false" }.orElse(false)
 val bodyCopiesArgs = CommandLineArgumentProvider {
     if (noBodyCopies.get()) listOf("-Dfurnace.copies.off=true")
-    else listOf("-Dfurnace.copies.paperJar=" + fullShellsPaperJar.absolutePath, "-Dfurnace.copies.vanillaJar=" + fullShellsVanillaJar.absolutePath)
+    else listOf("-Dfurnace.copies.paperJar=" + fullShellsPaperJar.absolutePath, "-Dfurnace.copies.vanillaJar=" + fullShellsVanillaJar.absolutePath,
+        "-Dfurnace.copies.allReasons=" + bodyCopiesAllReasons.get())
 }
 val generateFullShells by tasks.registering(JavaExec::class) {
     group = "build"
@@ -531,6 +540,7 @@ val generateFullShells by tasks.registering(JavaExec::class) {
     inputs.files(fullShellsPaperJar).optional().withPathSensitivity(PathSensitivity.NONE)
     inputs.files(fullShellsVanillaJar).optional().withPathSensitivity(PathSensitivity.NONE)
     inputs.property("noBodyCopies", noBodyCopies)
+    inputs.property("bodyCopiesAllReasons", bodyCopiesAllReasons)
     jvmArgumentProviders.add(bodyCopiesArgs)
     val writeFp = providers.gradleProperty("fullShellsFpWrite").isPresent
     argumentProviders.add(CommandLineArgumentProvider {
@@ -607,6 +617,68 @@ val fullShellsJar by tasks.registering(Jar::class) {
     archiveFileName = "furnace-compat-shells.jar"
     destinationDirectory = layout.buildDirectory.dir("full-shells")
 }
+// 첫 기동 생성(RuntimeShells): 배포 서버 jar 는 껍데기 jar 대신 생성기(lib/)와 그 입력(inputs/)을 싣는다. 서명표 캐시 없이 만들어진다.
+val shimgenJar by tasks.registering(Jar::class) {
+    from(shimgen.output)
+    archiveFileName = "furnace-shimgen.jar"
+    // 서버는 이 표시로 시작 클래스를 찾는다(서버 클래스 파일은 호환 모듈 이름을 적지 않는다 — CompatIsolationStaticTest)
+    manifest { attributes["Main-Class"] = "org.domi.furnace.compat.shimgen.RuntimeShells" }
+    destinationDirectory = layout.buildDirectory.dir("shimgen-jar")
+}
+val shimgenStubs by tasks.registering(JavaExec::class) {
+    description = "첫 기동 생성기가 보는 라이브러리 선언 jar"
+    classpath = shimgen.runtimeClasspath
+    mainClass.set("org.domi.furnace.compat.shimgen.StubJar")
+    val libs = fullShellsServerLibs
+    val main = fullShellsMain.runtimeClasspath.filter { it.name.endsWith(".jar") }
+    val out = layout.buildDirectory.file("shellgen-stubs/existing-stubs.jar")
+    inputs.files(libs, main).withNormalizer(ClasspathNormalizer::class)
+    outputs.file(out)
+    argumentProviders.add(CommandLineArgumentProvider { listOf(out.get().asFile.absolutePath) + (main.files + libs.files).map { it.absolutePath } })
+}
+val shellgenBundle by tasks.registering(Sync::class) {
+    dependsOn(generatePorts)
+    into(layout.buildDirectory.dir("shellgen"))
+    into("lib") {
+        from(shimgenJar)
+        from(shimgen.runtimeClasspath.filter { it.name.endsWith(".jar") })
+    }
+    into("inputs") {
+        from(shimgenStubs)
+        from(fullShellsFp) { rename { "full-shells.fp" } }
+        from(fullShellsFillFp) { rename { "fill-tables.fp" } }
+        from(fullShellsDataSlots) { rename { "data-slots.txt" } }
+        into("links") { from(fullShellsLinks) }
+        into("ports-links") { from(portsLinksDir) }
+    }
+    val dir = layout.buildDirectory.dir("shellgen")
+    doLast {
+        val root = dir.get().asFile
+        val names = root.walkTopDown().filter { it.isFile && it.name != "index.txt" }.map { it.relativeTo(root).invariantSeparatorsPath }.sorted()
+        root.resolve("index.txt").writeText(names.joinToString("\n", postfix = "\n"))
+    }
+}
+val shellgenElements by configurations.creating {
+    isCanBeConsumed = true
+    isCanBeResolved = false
+}
+artifacts.add(shellgenElements.name, shellgenBundle.map { layout.buildDirectory.dir("shellgen").get().asFile }) { builtBy(shellgenBundle) }
+// 생성기를 그대로 돌려(공식 주소에서 받음) 빌드가 만든 껍데기 jar 와 클래스 하나하나 같은지 본다 — CI vanilla-gates.
+val runtimeShellsCheck by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "첫 기동 생성 결과가 fullShellsJar 와 같은지 확인"
+    dependsOn(shellgenBundle, fullShellsJar, tasks.named("jar"))
+    classpath = files(shimgen.runtimeClasspath)
+    mainClass.set("org.domi.furnace.compat.shimgen.RuntimeShellsCheck")
+    maxHeapSize = "3g"
+    val work = layout.buildDirectory.dir("runtime-shells-check")
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf(work.get().asFile.absolutePath, "$fullShellsCache/$mcVersion/server.jar", layout.buildDirectory.dir("shellgen/inputs").get().asFile.absolutePath,
+            tasks.named<Jar>("jar").get().archiveFile.get().asFile.absolutePath,
+            fullShellsJar.get().archiveFile.get().asFile.absolutePath)
+    })
+}
+
 val fullShellsElements by configurations.creating {
     isCanBeConsumed = true
     isCanBeResolved = false
@@ -627,7 +699,10 @@ tasks.register<Test>("fullShellsTest") {
     classpath = test.runtimeClasspath
     useJUnitPlatform { includeTags("full-shells") }
     enableAssertions = true
-    maxHeapSize = "2g"
+    // 시험마다 전체 껍데기 로더·시험 서버를 새로 올리는데 닫은 로더가 다 풀리지 않는다(서버 정적 스레드 풀 등 여러 뿌리) — 한 JVM 에
+    // 쌓이면 힙이 차서 42번째 시험에서 러너 JVM 이 OutOfMemoryError 로 내려갔다. 클래스 8개마다 새 JVM 으로 나눠 쌓임을 끊고 힙도 넉넉히
+    maxHeapSize = "4g"
+    forkEvery = 8
     dependsOn(fullShellsJar, fullShellsServerRes)
     inputs.files(fullShellsJar)
     inputs.files(fullShellsServerRes)
@@ -643,7 +718,7 @@ tasks.register<Test>("fullShellsTest") {
     jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dfurnace.fullShells.compatJar=" + tasks.jar.get().archiveFile.get().asFile.absolutePath) })
     // 실제 실행과 같은 모양의 따로 된 로더: 껍데기 jar(합친 손 shim 이 이긴다, T-261) → 호환 jar → 호환 실행 의존 → 서버 제공 라이브러리 → 바닐라 라이브러리(부모는 플랫폼 로더)
     jvmArgumentProviders.add(CommandLineArgumentProvider {
-        // 바닐라의 log4j→slf4j 백엔드(log4j-slf4j2-impl)는 Furnace 가 싣지 않는다 — 서버 제공 log4j-to-slf4j 와 함께 있으면 로그 초기화가 실패한다
+        // 바닐라의 slf4j→log4j 백엔드(log4j-slf4j2-impl)는 Furnace 가 싣지 않는다 — 서버 slf4j 는 logback 이고, log4j 는 호환 다리(compat.log)가 서버 로그에 잇는다
         val libs = fileTree(fullShellsLibs) { include("**/*.jar"); exclude("**/log4j-slf4j2-impl-*.jar") }.files.sorted()
         val cp = listOf(fullShellsJar.get().archiveFile.get().asFile, tasks.jar.get().archiveFile.get().asFile) +
             fullShellsMain.runtimeClasspath.files.filter { it.isFile } + fullShellsServerLibs.files + libs +

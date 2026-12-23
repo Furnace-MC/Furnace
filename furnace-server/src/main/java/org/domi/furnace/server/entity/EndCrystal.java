@@ -11,6 +11,8 @@ import org.domi.furnace.server.net.protocol.play.SetEntityData;
 public class EndCrystal extends Entity {
     public static final int DATA_BEAM_TARGET = EntityDataIds.EndCrystal_DATA_BEAM_TARGET, DATA_SHOW_BOTTOM = EntityDataIds.EndCrystal_DATA_SHOW_BOTTOM;
     public int time;
+    /** Paper: 엔드 기둥(월드 생성·드래곤 되살리기)이 만든 수정인가. 저장 이름 Paper.GeneratedByDragonFight. */
+    public boolean generatedByDragonFight;
 
     public EndCrystal(ChunkLevel level, int id) {
         super(EntityType.END_CRYSTAL, level, id);
@@ -28,20 +30,32 @@ public class EndCrystal extends Entity {
         time++;
         checkInsideBlocks();
         Pos p = blockPosition();
-        if (level.dragonFight() != null && org.domi.furnace.server.block.B.isAir(level.getBlockState(p))) {
+        if (level.dragonFight() != null && org.domi.furnace.server.block.B.isAir(level.getBlockState(p))
+                && level.gameEvents().blockIgnite(level.dimension(), p, this)) {
             level.setBlock(p, org.domi.furnace.server.block.types.BaseFireBlock.getState(level, p), 3);
+        }
+        // Paper fixInvulnerableEndCrystalExploit(기본 켜짐): 되살리기 의식이 끝났거나 끊겼거나 다른 월드로 옮겨졌는데 무적으로 남은 기둥 수정을 되돌린다
+        if (generatedByDragonFight && isInvulnerable() && !(raisingDragon() && (spawnOriginWorld() == null || spawnOriginWorld().equals(OriginWorld.uid(level.dimension()))))) {
+            setInvulnerable(false);
+            setBeamTarget(null);
         }
     }
 
-    @Override
-    public boolean hurt(Damage source, float amount) { return hurtBy(source, amount, null); }
+    /** 이 월드의 드래곤 전투가 되살리기 의식 중인가(마지막 END 단계는 뺀다). */
+    private boolean raisingDragon() {
+        EndDragonFight f = level.dragonFight();
+        return f != null && f.respawnStage() != null && f.respawnStage() != EndDragonFight.RespawnStage.END;
+    }
+
+    @Override protected boolean hurtBody(Damage source, float amount) { return hurtBy(source, amount, null); }
 
     /** 맞으면(드래곤에게는 아님) 사라지고, 폭발 피해가 아니면 위력 6 으로 터진 뒤 전투에 알린다. */
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isInvulnerableTo(source)) return false;
         if (attacker instanceof EnderDragon) return false;
         if (!isRemoved()) {
+            if (nonLivingDamageCancelled(source, amount, attacker, false, false)) return false;   // Paper 피해 이벤트(취소면 남는다)
             if (!source.explosion()) {
                 // Paper: ExplosionPrimeEvent 를 취소하면 수정이 남는다(false). 피해 원인은 때린 엔티티(바닐라 explosion(this, 공격자))
                 var prime = level.gameEvents().explosionPrime(this, 6.0F, false);
@@ -73,12 +87,14 @@ public class EndCrystal extends Entity {
         Pos target = getBeamTarget();
         if (target != null) tag.putIntArray("beam_target", new int[] {target.x(), target.y(), target.z()});
         tag.putBoolean("ShowBottom", showsBottom());
+        if (generatedByDragonFight) tag.putBoolean("Paper.GeneratedByDragonFight", true);
     }
 
     @Override
     protected void readAdditionalSaveData(NbtCompound tag) {
         if (tag.tags().get("beam_target") instanceof int[] p && p.length == 3) setBeamTarget(new Pos(p[0], p[1], p[2]));
         if (tag.contains("ShowBottom")) setShowBottom(tag.getBoolean("ShowBottom"));
+        if (tag.contains("Paper.GeneratedByDragonFight")) generatedByDragonFight = tag.getBoolean("Paper.GeneratedByDragonFight");
     }
 
     public void setBeamTarget(Pos pos) { entityData.set(DATA_BEAM_TARGET, pos == null ? null : new int[] {pos.x(), pos.y(), pos.z()}); }

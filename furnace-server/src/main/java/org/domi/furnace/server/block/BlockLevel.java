@@ -15,6 +15,15 @@ public interface BlockLevel {
 
     int getBlockState(Pos pos);
 
+    /** 좌표 객체 없이 읽기(신호 계산처럼 같은 둘레를 수없이 읽는 곳). 늘 {@link #getBlockState(Pos)} 와 같은 답이어야 한다. */
+    default int getBlockState(int x, int y, int z) { return getBlockState(new Pos(x, y, z)); }
+
+    /** Paper Level#getBlockStateIfLoaded: 높이 안인데 청크가 안 올라왔으면 -1, 아니면 {@link #getBlockState(Pos)}. */
+    default int getBlockStateIfLoaded(Pos pos) {
+        if (!isOutsideBuildHeight(pos.y()) && !hasChunkAt(pos)) return -1;
+        return getBlockState(pos);
+    }
+
     /** 유체 상태(Fluids). */
     int getFluidState(Pos pos);
 
@@ -43,6 +52,14 @@ public interface BlockLevel {
      */
     default int countTriggeringEntities(double x0, double y0, double z0, double x1, double y1, double z1, boolean livingOnly) { return 0; }
 
+    /**
+     * 압력판 판: 위와 같되 plate 가 null 이 아니면 센 엔티티마다 Paper 처럼 플레이어는 PlayerInteractEvent(PHYSICAL), 그 밖은 EntityInteractEvent 를 불러
+     * 취소된 것은 세지 않는다. stopAtFirst 면 첫 취소 안 된 엔티티에서 멈춘다(일반 압력판), 아니면 모두 불러 센다(무게 압력판). 순서는 엔티티 목록 → 플레이어.
+     */
+    default int countTriggeringEntities(double x0, double y0, double z0, double x1, double y1, double z1, boolean livingOnly, Pos plate, int plateState, boolean stopAtFirst) {
+        return countTriggeringEntities(x0, y0, z0, x1, y1, z1, livingOnly);
+    }
+
     /** Level.getEntitiesOfClass(AbstractArrow, 상자) 의 첫 화살(없으면 null) — 화살로 눌리는 버튼. */
     default Object firstArrowIn(double x0, double y0, double z0, double x1, double y1, double z1) { return null; }
 
@@ -69,8 +86,16 @@ public interface BlockLevel {
     int UPDATE_NEIGHBORS = 1, UPDATE_CLIENTS = 2, UPDATE_INVISIBLE = 4, UPDATE_IMMEDIATE = 8, UPDATE_KNOWN_SHAPE = 16,
             UPDATE_SUPPRESS_DROPS = 32, UPDATE_MOVE_BY_PISTON = 64, UPDATE_NONE = 4, UPDATE_ALL = 3, UPDATE_ALL_IMMEDIATE = 11,
             UPDATE_LIMIT = 512;
+    /** Paper 의 추가 플래그: 놓기 반응(onPlace)을 건너뛴다(Bukkit setBlockData(applyPhysics=false)). 바닐라는 쓰지 않는다. */
+    int UPDATE_SKIP_PLACE = 1024;
 
     boolean setBlock(Pos pos, int state, int flags, int recursionLeft);
+
+    /** 뼛가루를 쓰는 동안 쓰기를 모으는 상자(Paper captureTreeGeneration). 없으면 null. */
+    default BlockCapture blockCapture() { return null; }
+
+    /** 기록 상자를 켜거나(null 이면 끈다) 한다. 지원하지 않는 레벨은 false(그러면 감싸지 않는다). */
+    default boolean captureInto(BlockCapture capture) { return false; }
 
     default boolean setBlock(Pos pos, int state, int flags) { return setBlock(pos, state, flags, UPDATE_LIMIT); }
 
@@ -127,9 +152,17 @@ public interface BlockLevel {
 
     /** 바닐라 getDirectSignalTo: 6방향 이웃의 직접 신호 최댓값(15 면 멈춘다). */
     default int getDirectSignalTo(Pos pos) {
+        return directSignalTo(pos.x(), pos.y(), pos.z(), -1);
+    }
+
+    private int directSignalTo(int x, int y, int z, int mute) {
         int best = 0;
         for (int d : Dir.ALL) {
-            best = Math.max(best, getDirectSignal(pos.relative(d), d));
+            int ax = x + Dir.DX[d], ay = y + Dir.DY[d], az = z + Dir.DZ[d];
+            int s = getBlockState(ax, ay, az);
+            BlockBehavior b = BlockBehaviors.of(s);
+            if (!b.mayEmitSignal() || b.block == mute) continue;
+            best = Math.max(best, b.getDirectSignal(s, this, new Pos(ax, ay, az), d));
             if (best >= 15) return best;
         }
         return best;
@@ -137,23 +170,32 @@ public interface BlockLevel {
 
     /** getSignal(pos, dir): 그 블록이 dir 쪽(이웃 쪽에서 본 방향)으로 내는 신호 — 전도체면 직접 신호 최댓값. */
     default int getSignal(Pos pos, int dir) {
-        int s = getBlockState(pos);
+        return signal(pos.x(), pos.y(), pos.z(), dir, -1);
+    }
+
+    /** mute(블록 번호, -1 이면 없음)인 블록은 신호를 내지 않는 것으로 친다. 신호를 못 내는 블록은 부르지 않고, 부를 때만 좌표 객체를 만든다. */
+    private int signal(int x, int y, int z, int dir, int mute) {
+        int s = getBlockState(x, y, z);
         BlockBehavior b = BlockBehaviors.of(s);
-        int i = b.getSignal(s, this, pos, dir);
-        return b.isRedstoneConductor(s, this, pos) ? Math.max(i, getDirectSignalTo(pos)) : i;
+        int i = b.mayEmitSignal() && b.block != mute ? b.getSignal(s, this, new Pos(x, y, z), dir) : 0;
+        return BlockInfo.get().redstoneConductor(s) ? Math.max(i, directSignalTo(x, y, z, mute)) : i;
     }
 
     default boolean hasSignal(Pos pos, int dir) { return getSignal(pos, dir) > 0; }
 
     default boolean hasNeighborSignal(Pos pos) {
-        for (int d : Dir.ALL) if (getSignal(pos.relative(d), d) > 0) return true;
+        int x = pos.x(), y = pos.y(), z = pos.z();
+        for (int d : Dir.ALL) if (signal(x + Dir.DX[d], y + Dir.DY[d], z + Dir.DZ[d], d, -1) > 0) return true;
         return false;
     }
 
-    default int getBestNeighborSignal(Pos pos) {
-        int best = 0;
+    default int getBestNeighborSignal(Pos pos) { return getBestNeighborSignal(pos, -1); }
+
+    /** 블록 mute 가 내는 신호를 뺀 최댓값(가루는 세기를 셀 때 가루끼리의 신호를 뺀다). */
+    default int getBestNeighborSignal(Pos pos, int mute) {
+        int best = 0, x = pos.x(), y = pos.y(), z = pos.z();
         for (int d : Dir.ALL) {
-            int v = getSignal(pos.relative(d), d);
+            int v = signal(x + Dir.DX[d], y + Dir.DY[d], z + Dir.DZ[d], d, mute);
             if (v >= 15) return 15;
             best = Math.max(best, v);
         }
@@ -324,6 +366,11 @@ public interface BlockLevel {
      */
     default boolean placeFeature(LevelFeature feature, Pos pos, RandomSource random) { return false; }
 
+    /** placeFeature 에 "적용 전 확인" 을 붙인다: gate 는 쓴 칸 {x,y,z,상태} 를 받아 고친 목록(null=취소, 아무것도 안 놓고 false)을 돌려준다. */
+    default boolean placeFeature(LevelFeature feature, Pos pos, RandomSource random, java.util.function.UnaryOperator<java.util.List<long[]>> gate) {
+        return placeFeature(feature, pos, random);
+    }
+
     /** Level.getBiome(pos) 의 바이옴 id(확대 지터 포함). 모르면 null. */
     default String biomeAt(int x, int y, int z) { return null; }
 
@@ -391,6 +438,18 @@ public interface BlockLevel {
 
     /** 블록 엔티티(없으면 null — 블록 엔티티 체계가 들어오기 전에는 상자만). */
     Object getBlockEntity(Pos pos);
+
+    /** 클라이언트에 보낼 그 칸의 상태(다른 모양으로 보이는 사용자 블록이면 그 모양 — 되돌려 보내기 패킷용). */
+    default int clientBlockState(Pos pos) { return CustomBlockHooks.clientState(this, pos, getBlockState(pos)); }
+
+    /** 그 칸의 사용자 블록 표시(공개 API CustomBlocks), 없거나 이 레벨이 표시를 들지 않으면 null. */
+    default CustomBlockEntry customBlockAt(Pos pos) { return null; }
+
+    /**
+     * state 를 쓰면서 그 칸에 사용자 블록 표시 entry 를 단다 — 표시는 칸을 쓴 바로 뒤, 놓기 반응·이웃 갱신보다 먼저 달린다. 칸이 이미 state 면 표시만 단다.
+     * 달았으면 true. 표시를 들지 않는 레벨은 false.
+     */
+    default boolean setCustomBlock(Pos pos, int state, CustomBlockEntry entry, int flags) { return false; }
 
     /** ContainerOpenersCounter.getEntitiesOfClass(Player, 칸 상자 ± radius): 그 용기를 연 창을 가진 플레이어 수. */
     default int countContainerOpeners(Pos pos, double radius, Object container) { return 0; }
@@ -473,6 +532,15 @@ public interface BlockLevel {
     /** Containers.dropContents(level, pos, container): 칸마다 dropItemStack(빈 칸도 위치 난수 3번), 칸은 비운다. */
     default void dropContents(Pos pos, ItemStack[] items) {}
 
+    /**
+     * Paper Level.captureDrops: 켜 두면 월드에 들어가려는 아이템 엔티티(스폰 이벤트 앞)를 목록에 모으기만 한다. 앞의 목록을 돌려준다(끄려면 null).
+     * 플레이어가 블록을 부술 때 BlockDropItemEvent 를 위해 쓴다(소유 스레드 전용).
+     */
+    default java.util.List<org.domi.furnace.server.entity.ItemEntity> setCaptureDrops(java.util.List<org.domi.furnace.server.entity.ItemEntity> list) { return null; }
+
+    /** 모아 둔 아이템 엔티티를 이제 월드에 넣는다(스폰 이벤트 포함, 모으기가 꺼진 뒤에만 부른다). */
+    default void addCapturedDrop(org.domi.furnace.server.entity.ItemEntity e) {}
+
     /** 아이템 엔티티 하나를 그 자리에 만든다(기본 줍기 지연, 난수 소비 없음 — 위치는 부르는 쪽이 정한다). */
     default void spawnItemEntity(double x, double y, double z, ItemStack stack) {}
 
@@ -506,9 +574,24 @@ public interface BlockLevel {
 
     /** Paper Block.dropResources(…, dropExperience): spawnAfterBreak 에 dropExperience 를 그대로 넘긴다. */
     default void dropResources(int state, Pos pos, Object blockEntity, BlockActor entity, ItemStack tool, boolean dropExperience) {
-        BlockBehavior b = BlockBehaviors.of(state);
+        BlockBehavior b = BlockBehaviors.at(this, pos, state);
         for (ItemStack s : b.getDrops(state, this, pos, blockEntity, entity, tool)) popResource(pos, s);
         b.spawnAfterBreak(state, this, pos, tool, dropExperience);
+    }
+
+    /**
+     * Paper Block.dropResources(state, level, pos, blockEntity, source): 물이 흘러들거나 피스톤이 밀어 부술 때.
+     * 드롭 목록 → 경험치 표본(getExpDrop) → BlockBreakBlockEvent → 드롭 놓기 → spawnAfterBreak(…, false) → popExperience.
+     */
+    default void dropResourcesFromSource(int state, Pos pos, Object blockEntity, Pos source) {
+        BlockBehavior b = BlockBehaviors.at(this, pos, state);
+        java.util.List<ItemStack> drops = new java.util.ArrayList<>(b.getDrops(state, this, pos, blockEntity, null, ItemStack.EMPTY));
+        int exp = b.expDrop(state, this, pos, ItemStack.EMPTY);
+        org.domi.furnace.server.plugin.GameEvents ge = gameEvents();
+        if (ge.wantsBlockBreakBlock()) exp = ge.blockBreakBlock(dimension(), pos, source, drops, exp);
+        for (ItemStack s : drops) popResource(pos, s);
+        b.spawnAfterBreak(state, this, pos, ItemStack.EMPTY, false);
+        if (exp > 0) popExperience(pos, exp);
     }
 
     /** Block.dropResources(state, level, pos). */

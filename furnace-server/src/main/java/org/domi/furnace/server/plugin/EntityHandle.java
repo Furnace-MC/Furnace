@@ -55,6 +55,9 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     private final org.domi.furnace.api.entity.Pose pose;
     private final boolean fixedPose;
     private final boolean noPhysics;
+    private final boolean alwaysTickActive;
+    private final int trackingRange;
+    private final int trackingInterval;
     /** 충돌 상자(만든 순간 값). */
     private final org.domi.furnace.api.world.Aabb boundingBox;
     /** 떨어진 아이템 엔티티의 아이템(불변이라 참조만 복사, API 값은 처음 물을 때 만든다)·줍기 지연. 아이템 엔티티가 아니면 null·0. */
@@ -80,6 +83,9 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
         this.pose = org.domi.furnace.api.entity.Pose.byId(e.getPose());
         this.fixedPose = e.fixedPose;
         this.noPhysics = e.noPhysics;
+        this.alwaysTickActive = e.pluginAlwaysActive;
+        this.trackingRange = e.pluginTrackingRange;
+        this.trackingInterval = e.pluginTrackingInterval;
         this.boundingBox = ApiBoxes.of(e.boundingBox());
         if (e instanceof org.domi.furnace.server.entity.ItemEntity ie) {
             droppedStack = ie.getItem();
@@ -107,12 +113,18 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     }
 
     /** 소유 region 스레드에서 만든다. */
+    /** 지금의 서버 엔티티(사라졌으면 null). */
+    Entity serverEntity() { return tasks.owner() instanceof Entity e ? e : null; }
+
     public static EntityHandle of(PluginHost host, Entity e) {
         if (e instanceof org.domi.furnace.server.entity.Villager v) return new VillagerHandle(host, v);
         if (e instanceof org.domi.furnace.server.trade.Merchant && e instanceof org.domi.furnace.server.entity.Mob m) return new MerchantHandle(host, m);
         if (e instanceof org.domi.furnace.server.entity.Mob m) return new MobHandle(host, m);
         return e instanceof LivingEntity le ? new Living(host, le) : new EntityHandle(host, e);
     }
+
+    /** 이 손잡이를 만든 서버 엔티티(지워졌어도, 메모리에서 사라졌으면 null). */
+    Entity lastServerEntity() { return lastServerEntity.get(); }
 
     @Override
     public UUID uniqueId() { return uuid; }
@@ -142,10 +154,43 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     public String type() { return type; }
 
     @Override
+    public org.domi.furnace.api.worldgen.SpawnCategory spawnCategory() {
+        String key = org.domi.furnace.server.entity.spawn.EntityMeta.category(type).key();
+        for (var c : org.domi.furnace.api.worldgen.SpawnCategory.values()) if (c.key().equals(key)) return c;
+        return org.domi.furnace.api.worldgen.SpawnCategory.MISC;
+    }
+
+    @Override
     public Location location() { return location; }
 
     @Override
     public float headYaw() { return headYaw; }
+
+    /** {@code ChunkInternals#entityPlaceNow}: 소유 스레드면 지금 값, 빠진 엔티티면 마지막 값, 아니면 핸들 시점 값. */
+    double placeNow(int what) {
+        Entity e = tasks.owner() instanceof Entity now ? now : null;
+        if (e == null) {
+            Entity last = lastServerEntity.get();   // 빠진 뒤로는 아무 스레드도 움직이지 않는다
+            if (last != null && last.isRemoved()) e = last;
+        } else if (!isOwnedByCurrentThread()) {
+            e = null;
+        }
+        return switch (what) {
+            case 0 -> e != null ? e.x() : location.x();
+            case 1 -> e != null ? e.y() : location.y();
+            case 2 -> e != null ? e.z() : location.z();
+            case 3 -> e != null ? e.yRot() : location.yaw();
+            case 4 -> e != null ? e.xRot() : location.pitch();
+            case 5 -> e == null ? headYaw : e instanceof LivingEntity le ? le.yHeadRot() : e.yRot();
+            default -> throw new IllegalArgumentException("what: " + what);
+        };
+    }
+
+    /** {@code ChunkInternals#entityValidNow}. */
+    boolean validNow() {
+        if (!(tasks.owner() instanceof Entity e)) return false;
+        return isOwnedByCurrentThread() ? !e.isRemoved() : valid;
+    }
 
     @Override
     public org.domi.furnace.api.world.Aabb boundingBox() { return boundingBox; }
@@ -253,7 +298,10 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     }
 
     @Override
-    public CompletableFuture<Boolean> teleport(Location to) {
+    public CompletableFuture<Boolean> teleport(Location to) { return teleport(to, "PLUGIN", 0); }
+
+    @Override
+    public CompletableFuture<Boolean> teleport(Location to, String cause, int flags) {
         CompletableFuture<Boolean> result = new CompletableFuture<>();   // 다른 월드로 가면 도착(또는 되돌림) 뒤에 true
         // Paper teleportAsync: 목적지 충돌 상자 둘레 청크를 먼저 올리고(만들어서라도) 옮긴다 — 다른 region·올라오지 않은 칸으로 가도 엔티티가 살아 있다
         preloadAround(to).whenComplete((loaded, loadErr) -> {
@@ -261,7 +309,7 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
                 result.complete(false);
                 return;
             }
-            onOwner(cur -> moveEntity(cur, to, () -> result.complete(true))).whenComplete((ok, err) -> {
+            onOwner(cur -> moveEntity(cur, to, flags, () -> result.complete(true))).whenComplete((ok, err) -> {
                 if (err != null) result.completeExceptionally(err);
                 else if (ok == null || !ok) result.complete(false);
             });
@@ -294,17 +342,26 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
      * pitch 가 들어가는 Paper 1.21.1 의 CraftBukkit 순서 그대로). 같은 월드 안 다른 region 으로 가면 이 region 틱 끝에 그 region 이 같은 객체를 이어 받는다.
      * done 은 같은 월드면 곧바로, 다른 월드면 도착 뒤 한 번 불린다.
      */
-    private boolean moveEntity(Entity cur, Location to, Runnable done) {
-        if (cur.isRemoved() || cur.isVehicle()) return false;
+    private boolean moveEntity(Entity cur, Location to, int flags, Runnable done) {
+        boolean retainVehicle = (flags & org.domi.furnace.api.entity.Entity.TP_RETAIN_VEHICLE) != 0;
+        boolean retainPassengers = (flags & org.domi.furnace.api.entity.Entity.TP_RETAIN_PASSENGERS) != 0;
         String here = cur.dimensionKey();
+        // Paper CraftEntity#teleport(loc, cause, flags): 승객을 데리고 또는 탈것에 탄 채로 다른 월드로는 못 간다
+        if (retainPassengers && cur.isVehicle() && !to.world().equals(here)) return false;
+        if (retainVehicle && cur.vehicle() != null && !to.world().equals(here)) return false;
+        if (cur.isRemoved()) return false;
         if (!to.world().equals(here) && host.core().world(to.world()) == null) return false;
         var events = cur.level().gameEvents();
+        if (!retainPassengers && cur.isVehicle()) {
+            // Paper 는 조용히 거절한다. 듣는 플러그인이 승객을 내렸거나 데려가라고 하면 이어 간다(데려가기는 같은 월드만)
+            boolean keep = events.teleportBlockedByPassengers(cur, to);
+            if (cur.isRemoved() || cur.isVehicle() && (!keep || !to.world().equals(here))) return false;
+        }
         var t = events.entityTeleport(cur, new GameEvents.TeleportTarget(to.world(), to.x(), to.y(), to.z(), to.yaw(), to.pitch()));
         if (t == null) return false;
         if (t.dimension().equals(here)) {
-            if (cur.vehicle() != null) cur.stopRiding();
+            if (!retainVehicle && cur.vehicle() != null) org.domi.furnace.server.entity.Entity.dismount(cur, org.domi.furnace.api.event.entity.DismountReason.TELEPORT);
             cur.moveTo(t.x(), t.y(), t.z(), t.yaw(), t.pitch());
-            cur.setDeltaMovement(0.0, 0.0, 0.0);   // Paper moveTo 처럼 텔레포트하면 속도를 지운다
             if (cur instanceof LivingEntity le) le.setYHeadRot(t.yaw());   // SPIGOT-619: 머리 방향도 맞춘다
             // 목적 칸이 다른 region 이면 이 region 틱 끝(handOffEntities)에 그 region 이 이 객체째 이어 받는다 — 걸어서 경계를 넘을 때와 같은 길이라
             // 엔티티 번호·추적 상태·플러그인 대기열이 그대로다(Paper 는 같은 엔티티를 moveTo). 그동안 남의 칸이라 이 region 에선 틱하지 않는다.
@@ -313,7 +370,7 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
             return true;
         }
         if (host.core().world(t.dimension()) == null) return false;
-        if (cur.vehicle() != null) cur.stopRiding();
+        if (cur.vehicle() != null) org.domi.furnace.server.entity.Entity.dismount(cur, org.domi.furnace.api.event.entity.DismountReason.TELEPORT);
         if (!cur.isAlive()) {   // Paper changeDimension 맨 앞: 죽는 중이면 null(옮기지 않음) — teleport 는 true
             done.run();
             return true;
@@ -322,15 +379,24 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
         // CraftBukkit 1.21.1 의 CraftEntity#teleport 는 DimensionTransition 에 (pitch, yaw) 순으로 넘겨 yRot 에 요청한 pitch 가 들어간다.
         // 포털 안에 서 있던 엔티티면 Paper 처럼 관문 이벤트(EntityTeleportEndGatewayEvent)·EntityPortalExitEvent 도 같은 자리에서 부른다
         float yRot = PAPER_SWAPS_YAW_PITCH ? t.pitch() : t.yaw();
-        var t2 = events.entityChangeDimension(cur, new GameEvents.Arrival(t.dimension(), t.x(), t.y(), t.z(), yRot, cur.xRot(), 0.0, 0.0, 0.0),
-                cur.endGatewayEntry(), cur.portalProcess() != null);
-        if (t2 == null || cur.isRemoved() || host.core().world(t2.dimension()) == null) {   // 처리기가 지웠어도 Paper 는 changeDimension 이 null 을 돌려줘도 teleport 는 true
+        Boolean moved = changeDimension(cur, new GameEvents.Arrival(t.dimension(), t.x(), t.y(), t.z(), yRot, cur.xRot(), 0.0, 0.0, 0.0), done);
+        if (moved == null) {   // Paper 는 changeDimension 이 null 을 돌려줘도 teleport 는 true
             done.run();
             return true;
         }
-        if (t2.dimension().equals(here)) {
-            // 두 번째 이벤트가 떠나온 월드로 되돌렸다: Paper changeDimension 의 같은 레벨 쪽 — 같은 엔티티를 moveTo(위치, yRot, 지금 xRot)·속도 0,
-            // resetEmptyTime(머리 방향은 맞추지 않는다). 다른 region 칸이면 위 같은 월드 이동처럼 틱 끝에 넘어간다
+        return moved;
+    }
+
+    /**
+     * Paper Entity#changeDimension 의 살아 있는지 본 뒤 몸통(소유 region 스레드): 이벤트를 내고, 정해진 월드가 이 월드면 제자리에서 옮기고 아니면 떠난다.
+     * 안 옮겼으면(취소·처리기가 지움·없는 월드) null, 떠나지 못했으면(종료 저장 기준점 뒤) false. done 은 옮겼을 때만 — 같은 월드면 곧바로, 다른 월드면 도착 뒤.
+     */
+    Boolean changeDimension(Entity cur, GameEvents.Arrival to, Runnable done) {
+        var t2 = cur.level().gameEvents().entityChangeDimension(cur, to, cur.endGatewayEntry(), cur.portalProcess() != null);
+        if (t2 == null || cur.isRemoved() || host.core().world(t2.dimension()) == null) return null;
+        if (t2.dimension().equals(cur.dimensionKey())) {
+            // 떠나온 월드 안이다(두 번째 이벤트가 되돌렸거나 처음부터): Paper changeDimension 의 같은 레벨 쪽 — 같은 엔티티를 moveTo(위치, yRot, 지금 xRot)·
+            // 속도, resetEmptyTime(머리 방향은 맞추지 않는다). 다른 region 칸이면 위 같은 월드 이동처럼 틱 끝에 넘어간다
             cur.moveTo(t2.x(), t2.y(), t2.z(), t2.yaw(), cur.xRot());
             cur.setDeltaMovement(t2.vx(), t2.vy(), t2.vz());
             cur.level().resetEmptyTime();
@@ -348,7 +414,10 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
      * 돌리고 도착은 목적 region 이 비동기로 한다(Paper 의 동기 호출과 달리 청크를 막고 기다리지 않는다).
      */
     @Override
-    public boolean teleportNow(Location to) {
+    public boolean teleportNow(Location to) { return teleportNow(to, "PLUGIN", 0); }
+
+    @Override
+    public boolean teleportNow(Location to, String cause, int flags) {
         if (!(tasks.owner() instanceof Entity e)) return false;
         if (inTransit(e)) throw inTransitError("call it inside an entityScheduler() task");
         if (e.isRemoved()) return false;
@@ -360,7 +429,7 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
             throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("entity " + type() + " is not owned by this region thread (current thread: "
                     + Thread.currentThread().getName() + ") - call it inside an entityScheduler() task");
         }
-        return moveEntity(e, to, () -> { });
+        return moveEntity(e, to, flags, () -> { });
     }
 
     @Override
@@ -401,6 +470,41 @@ public class EntityHandle implements org.domi.furnace.api.entity.Entity {
     public CompletableFuture<Boolean> setNoPhysics(boolean value) {
         return onEntity(e -> {
             e.noPhysics = value;
+            return true;
+        }, false, false);
+    }
+
+    @Override
+    public boolean alwaysTickActive() { return alwaysTickActive; }
+
+    @Override
+    public CompletableFuture<Boolean> setAlwaysTickActive(boolean value) {
+        return onEntity(e -> {
+            e.pluginAlwaysActive = value;
+            return true;
+        }, false, false);
+    }
+
+    @Override
+    public int trackingRange() { return trackingRange; }
+
+    @Override
+    public CompletableFuture<Boolean> setTrackingRange(int blocks) {
+        if (blocks < -1) throw new IllegalArgumentException("tracking range: " + blocks);
+        return onEntity(e -> {
+            e.level().setTrackingRange(e, blocks);
+            return true;
+        }, false, false);
+    }
+
+    @Override
+    public int trackingInterval() { return trackingInterval; }
+
+    @Override
+    public CompletableFuture<Boolean> setTrackingInterval(int ticks) {
+        if (ticks < 0) throw new IllegalArgumentException("tracking interval: " + ticks);
+        return onEntity(e -> {
+            e.level().setTrackingInterval(e, ticks);
             return true;
         }, false, false);
     }

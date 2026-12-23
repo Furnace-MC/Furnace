@@ -7,6 +7,7 @@ import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
 import org.domi.furnace.server.block.BlockLevel;
 import org.domi.furnace.server.block.BlockBehavior;
+import org.domi.furnace.server.block.BlockInfo;
 import org.domi.furnace.server.block.Dir;
 import org.domi.furnace.server.block.Hit;
 import org.domi.furnace.server.block.InteractionResult;
@@ -138,7 +139,10 @@ public class RedStoneWireBlock extends BlockBehavior {
         return B.isFaceSturdy(state, level, pos, Dir.UP) || B.is(state, HOPPER);
     }
 
-    private void updatePowerStrength(BlockLevel level, Pos pos, int state) {
+    /** 플러그인 어댑터용. Paper 는 설정에 따라 다른 계산기를 고르지만 여기서는 바닐라 것 하나다. */
+    public void updateSurroundingRedstone(BlockLevel level, Pos pos, int state, Pos source) { updatePowerStrength(level, pos, state); }
+
+    public void updatePowerStrength(BlockLevel level, Pos pos, int state) {
         int target = calculateTargetStrength(level, pos);
         int old = POWER.intValue(state);
         if (old != target) target = level.gameEvents().blockRedstone(level.dimension(), pos, state, old, target);   // 플러그인 BlockRedstoneEvent
@@ -166,28 +170,26 @@ public class RedStoneWireBlock extends BlockBehavior {
         return out;
     }
 
-    private int calculateTargetStrength(BlockLevel level, Pos pos) {
+    public int calculateTargetStrength(BlockLevel level, Pos pos) {
         boolean[] flag = NO_SIGNAL.get();
         boolean was = flag[0];
         flag[0] = true;
         int best;
         try {
-            best = level.getBestNeighborSignal(pos);
+            best = level.getBestNeighborSignal(pos, block);
         } finally {
             flag[0] = was;
         }
         int wire = 0;
         if (best < 15) {
+            BlockInfo info = BlockInfo.get();
+            int x = pos.x(), y = pos.y(), z = pos.z();
+            boolean coveredAbove = info.redstoneConductor(level.getBlockState(x, y + 1, z));
             for (int d : Dir.HORIZONTAL) {
-                Pos rel = pos.relative(d);
-                int s = level.getBlockState(rel);
+                int rx = x + Dir.DX[d], rz = z + Dir.DZ[d], s = level.getBlockState(rx, y, rz);
                 wire = Math.max(wire, getWireSignal(s));
-                Pos above = pos.above();
-                if (conductor(level, s, rel) && !conductor(level, level.getBlockState(above), above)) {
-                    wire = Math.max(wire, getWireSignal(level.getBlockState(rel.above())));
-                } else if (!conductor(level, s, rel)) {
-                    wire = Math.max(wire, getWireSignal(level.getBlockState(rel.below())));
-                }
+                if (!info.redstoneConductor(s)) wire = Math.max(wire, getWireSignal(level.getBlockState(rx, y - 1, rz)));
+                else if (!coveredAbove) wire = Math.max(wire, getWireSignal(level.getBlockState(rx, y + 1, rz)));
             }
         }
         return Math.max(best, wire - 1);

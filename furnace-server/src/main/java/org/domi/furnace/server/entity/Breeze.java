@@ -100,6 +100,9 @@ public class Breeze extends Monster {
         super.customServerAiStep();
     }
 
+    /** 바닐라는 playLocalSound(서버에서는 아무것도 하지 않음) — 클라이언트가 스스로 낸다. */
+    @Override protected void playAmbientSound() {}
+
     @Override
     public String getAmbientSound() {
         if (getTarget() != null && onGround()) return null;
@@ -120,9 +123,9 @@ public class Breeze extends Monster {
     public boolean isInvulnerableTo(Damage source) { return super.isInvulnerableTo(source); }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (attacker instanceof Breeze) return false;
-        return super.hurtBy(source, amount, attacker);
+        return super.hurtByBody(source, amount, attacker);
     }
 
     /** Breeze.getProjectileDeflection: 바람 구슬(wind_charge·breeze_wind_charge)이 아니면 소리를 내며 반대로 튕긴다. */

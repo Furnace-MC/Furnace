@@ -47,6 +47,15 @@ public final class ShimGenerator {
      * 접근자는 {@link #FIELD_REDIRECTS} 의 정적 메서드 {@code get$…(Decl)T}·{@code set$…(Decl,T)V}.
      */
     public static final String FIELD_REDIRECTS_INDEX = "META-INF/furnace/field-redirects.tsv";
+
+    /** 리다이렉트 색인 열한째 칸: 접근자의 self 가 Object(선언 클래스가 공개가 아니라 이름을 못 쓴다 — => bound 만). */
+    public static final String OBJECT_SELF = "object-self";
+
+    /**
+     * 색인 열한째 칸(2026-12-22, 엔티티 안쪽 목표·Phantom.AttackPhase): 필드의 형이 공개가 아니라 접근자가 그 형을 이름으로 못 쓴다 — 읽기는 Object 를 돌려주고 쓰기는
+     * Object 를 받는다. 읽는 쪽(몸통 복사·연결기)이 필드의 형으로 CHECKCAST 한다. 한 필드가 {@link #OBJECT_SELF} 와 함께 쓰는 일은 없다(그쪽은 => bound 만).
+     */
+    public static final String OBJECT_VALUE = "object-value";
     /** 묶인 보기 메서드 색인(명세 {@code -> @bound} 줄): 클래스(내부 이름)·이름·서술자 — 전체 껍데기 빌드가 그 몸통 앞에 머리를 붙인다(BoundCalls). */
     public static final String BOUND_CALLS_INDEX = "META-INF/furnace/bound-calls.tsv";
 
@@ -168,6 +177,9 @@ public final class ShimGenerator {
     record Result(Map<String, String> files, List<String> unimplemented, List<String> generated, List<String> kinds, List<String> refs, List<String> redirects) {}
 
     Result generate() throws IOException {
+        // 잠금을 풀 때와 같은 규칙으로 엔티티 종류 상위 사슬의 바닐라 생성자를 명세에 더한다(ShimLock.resolve 1a)
+        spec.addFreshAncestors(n -> { ShimLock.Cls c = lock.classes.get(n); return c == null ? null : c.superName(); },
+                n -> lock.members(n).stream().anyMatch(m -> m.kind() == 'M' && m.name().equals("<init>") && m.desc().equals(ShimSpec.FRESH_CTOR_DESC)));
         bind();
         classify();
         if (!problems.isEmpty()) throw fail();
@@ -620,6 +632,12 @@ public final class ShimGenerator {
             switch (b.spec().body()) {
                 case HAND, FAST -> { }
                 case REDIRECT -> sb.append(mirrorField(c, m, in));   // 거울(리플렉션 신원뿐 — 값은 늘 FieldRedirects 접근자로)
+                case CLIENT -> {
+                    if ((m.access() & 0x0008) != 0) problems.add(b.spec().where() + ": => client is for instance fields: " + m.name());
+                    sb.append(in).append("@org.domi.furnace.compat.nms.NmsClientField ").append(fieldMods(c, m)).append(fieldType(m)).append(' ').append(m.name());
+                    if (b.spec().target() != null) sb.append(" = ").append(b.spec().target());
+                    sb.append(";\n");
+                }
                 case VALUE -> sb.append(in).append(fieldMods(c, m)).append(fieldType(m)).append(' ').append(m.name()).append(" = ").append(b.spec().target()).append(";\n");
                 case DECLARE -> {
                     if ((m.access() & 0x0018) == 0x0018) problems.add(b.spec().where() + ": write static final fields as = value or = @hand: " + m.name());
@@ -686,7 +704,7 @@ public final class ShimGenerator {
         for (ShimLock.Member m : stubsFor.getOrDefault(n, List.of())) {
             ShimLock.Member concrete = new ShimLock.Member('M', n, m.name(), m.desc(), m.access() & ~0x0400 & ~0x0200, m.signature());
             sb.append(in).append("/** Not linked in the shim spec yet. NmsSymbols reports it as missing, so plugin calls through this class get a link-time trap; only calls through the interface reach this body. */\n");
-            sb.append(in).append("@Override\n");
+            sb.append(in).append("@org.domi.furnace.compat.nms.NmsUnlinked @Override\n");
             sb.append(in).append(methodHead(c, concrete, simple)).append(" {\n");
             sb.append(in).append("    throw new ").append(UNSUPPORTED).append("(\"").append(simple).append('#').append(m.name())
                     .append("\", \"not linked in the Furnace shim spec yet\");\n");
@@ -749,8 +767,24 @@ public final class ShimGenerator {
             sb.append(in).append(mark).append(methodHead(c, m, simple)).append(" {\n");
             // 생성자(손 하위 클래스가 껍데기의 진짜 생성자를 부르게 — 실행 때는 껍데기 몸통, 검사 2 가 살아 있는지 본다): 틀 상위가 shim 이면 생성기 전용 생성자로 잇는다
             if (m.name().equals("<init>") && isShim(c.superName())) sb.append(in).append("    super(").append(SHIM_CTOR).append(".TAG);\n");
+            // 레코드의 덧붙은 생성자는 자바 규칙상 다른 생성자를 먼저 불러야 한다 — 틀이라 돌지 않으니 빈 값으로 표준 생성자를
+            if (m.name().equals("<init>") && c.isRecord()) sb.append(in).append("    this(").append(lock.recordComponents.getOrDefault(n, List.of()).stream()
+                    .map(k -> blank(k.desc())).collect(java.util.stream.Collectors.joining(", "))).append(");\n");
             sb.append(in).append("    throw org.domi.furnace.compat.nms.NmsShell.unsupported(\"").append(n.replace('/', '.')).append('#').append(m.name()).append(m.desc()).append("\");\n");
             sb.append(in).append("}\n");
+        }
+        // 바닐라가 직접 쓴 equals·hashCode·toString 은 final 이 아니다 — javac 가 만들면 final 이라 틀에 적어 모양을 맞춘다
+        if (c.isRecord()) {
+            for (String m : lock.explicitObjectMethods.getOrDefault(n, List.of())) {
+                String head = switch (m) {
+                    case "equals" -> "boolean equals(Object o)";
+                    case "hashCode" -> "int hashCode()";
+                    default -> "String toString()";
+                };
+                sb.append(in).append(mark).append("@Override\n").append(in).append("public ").append(head).append(" {\n");
+                sb.append(in).append("    throw org.domi.furnace.compat.nms.NmsShell.unsupported(\"").append(n.replace('/', '.')).append('#').append(m).append("\");\n");
+                sb.append(in).append("}\n");
+            }
         }
         for (ShimLock.Member m : stubsFor.getOrDefault(n, List.of())) {
             ShimLock.Member concrete = new ShimLock.Member('M', n, m.name(), m.desc(), m.access() & ~0x0400 & ~0x0200, m.signature());
@@ -800,6 +834,18 @@ public final class ShimGenerator {
     }
 
     /** 레코드에서 컴파일러가 만드는 멤버: 표준 생성자, 성분 접근자, equals·hashCode·toString. */
+    /** 그 서술자의 빈 값(자바 식). */
+    private static String blank(String desc) {
+        return switch (desc.charAt(0)) {
+            case 'Z' -> "false";
+            case 'B', 'S', 'C', 'I' -> "(" + switch (desc.charAt(0)) { case 'B' -> "byte"; case 'S' -> "short"; case 'C' -> "char"; default -> "int"; } + ") 0";
+            case 'J' -> "0L";
+            case 'F' -> "0F";
+            case 'D' -> "0D";
+            default -> "null";
+        };
+    }
+
     boolean isRecordAuto(String n, ShimLock.Member m) {
         if (m.kind() != 'M' || m.isStatic()) return false;
         List<ShimLock.Component> cs = lock.recordComponents.getOrDefault(n, List.of());
@@ -891,11 +937,16 @@ public final class ShimGenerator {
         ShimLock.Member f = b.lock();
         String what = f.owner() + "#" + f.name();
         if (f.kind() != 'F') { problems.add(m.where() + ": => redirects fields only: " + what); return; }
-        if ((lock.classes.get(f.owner()).effectiveAccess() & 0x0001) == 0) problems.add(m.where() + ": the accessor class cannot name " + f.owner() + " (not public) - redirect fields of public classes only");
+        // 공개가 아닌 클래스(2026-12-20, 벌집 BeeData)는 => bound·goal·goal-own 만: 접근자가 그 형을 이름으로 못 써 self 를 Object 로 받는다(색인 열한째 칸 object-self)
+        if ((lock.classes.get(f.owner()).effectiveAccess() & 0x0001) == 0 && !ShimSpec.isOwnValueField(m.target())) {
+            problems.add(m.where() + ": the accessor class cannot name " + f.owner() + " (not public) - redirect fields of public classes only (or => bound, goal, goal-own)");
+        }
         if ((f.access() & 0x0008) != 0) problems.add(m.where() + ": => redirects instance fields only (static fields take = value or the link trap): " + what);
         if ((f.access() & 0x4000) != 0) problems.add(m.where() + ": an enum constant cannot be redirected: " + what);
         // long·double·float 필드도 된다(PR F): Field.setLong·setDouble 걸개는 값을 지역 변수 한 칸에 두는 꼴(NmsClassTransformer.ReflectionRewriter.FIELD_WIDE_SETS)
-        if (m.write() && (f.access() & 0x0010) != 0) problems.add(m.where() + ": " + what + " is final in vanilla - drop write (plugins cannot write it either)");
+        boolean isFinal = (f.access() & 0x0010) != 0;
+        if (m.write() && isFinal && !m.finalWrite()) problems.add(m.where() + ": " + what + " is final in vanilla - drop write (plugins cannot write it either), or write-final when its constructor must reach the server value");
+        if (m.finalWrite() && !isFinal) problems.add(m.where() + ": " + what + " is not final in vanilla - use write");
         boolean port = m.kind() == ShimSpec.Kind.PORT;
         if (c.owner() == null && (m.kind() == ShimSpec.Kind.READ_OWNER || m.write() && !port)) {
             problems.add(m.where() + ": " + (m.kind() == ShimSpec.Kind.READ_OWNER ? m.kind().token : "write") + " needs owner=<owner rule class> on the class line (or port when the target checks on the server side)");
@@ -944,6 +995,13 @@ public final class ShimGenerator {
         return false;
     }
 
+    /** 필드 서술자의 형이 공개가 아닌 바닐라 클래스인가(접근자 클래스가 이름을 못 쓴다). */
+    private boolean hiddenType(String desc) {
+        if (!desc.startsWith("L")) return false;
+        ShimLock.Cls c = lock.classes.get(desc.substring(1, desc.length() - 1));
+        return c != null && (c.effectiveAccess() & 0x0001) == 0;
+    }
+
     String fieldRedirects(List<String> index) {
         StringBuilder sb = new StringBuilder();
         Map<String, String> stems = new TreeMap<>();
@@ -958,56 +1016,50 @@ public final class ShimGenerator {
                 String prev = stems.put(stem, n + "#" + f.name());
                 if (prev != null) { problems.add(s.where() + ": accessor name " + stem + " is taken by " + prev + " (same simple class and field name in two packages)"); continue; }
                 String self = JavaTypes.source(n);
-                String type = JavaTypes.descType(f.desc());
+                boolean objectValue = hiddenType(f.desc()) && !ShimSpec.isOwnValueField(s.target());
+                String type = objectValue ? "Object" : JavaTypes.descType(f.desc());
                 String target = s.target().replace('$', '.');
                 String what = JavaTypes.simple(n) + "#" + f.name();
                 boolean port = s.kind() == ShimSpec.Kind.PORT;
                 sb.append("    /** ").append(s.where()).append(" (").append(s.kind().token).append(s.write() ? " write" : "").append("). */\n");
                 sb.append("    public static ").append(type).append(" get$").append(stem).append('(').append(self).append(" self) {\n");
                 sb.append("        if (self == null) throw new NullPointerException(\"Cannot read field \\\"").append(f.name()).append("\\\" because the object is null\");\n");
-                if (ShimSpec.isBoundField(s.target())) {
+                if (ShimSpec.isOwnValueField(s.target())) {
                     // 묶였으면 서버, 아니면 자기 필드(2026-12-16): 몹 길찾기·제어 보기는 서버 객체의 같은 이름 필드, new 로 만든 것은 껍데기 필드 자신 — port 만
                     String bb = BOXES.get(f.desc());
                     // 열거형 필드(2026-12-16, 행동 Status 등): 서버 상수 이름으로 오간다(NmsBoundFields 가 바꾼다)
                     String en = f.desc().startsWith("L") ? f.desc().substring(1, f.desc().length() - 1) : null;
                     if (bb == null && en != null && lock.classes.containsKey(en) && lock.classes.get(en).isEnum()) bb = type;
-                    // 객체 필드(2026-12-17, Brain.sensors): 서버 값이 아니라 보기 자신이 만든 값(묶인 감지기 지도 등) — 읽기 전용만
-                    if (bb == null && (f.desc().startsWith("L") || f.desc().startsWith("[")) && !s.write()) bb = type;
+                    // 객체 필드(2026-12-17, Brain.sensors): 서버 값이 아니라 보기 자신이 만든 값(묶인 감지기 지도 등). 쓰기도 허용(2026-12-19, BaseSpawner.nextSpawnData —
+                    // 값은 상자째 보기의 furnaceSetBoundField 로 가서 보기가 서버 형식으로 바꾼다. 묶이지 않은 객체는 껍데기 필드 자신)
+                    if (bb == null && (f.desc().startsWith("L") || f.desc().startsWith("["))) bb = type;
+                    if (ShimSpec.isGoalField(s.target()) && (BOXES.get(f.desc()) == null || n.indexOf('$') >= 0)) {
+                        // 몹 목표(2026-12-16): 서버 목표의 같은 이름 원시형 필드(NmsGoalFieldTest 가 서버에 있음을 본다) — 그 밖은 goal-own
+                        problems.add(s.where() + ": => goal links primitive fields of top-level goal classes (use goal-own for the rest): " + n + "#" + f.name() + ":" + f.desc());
+                        continue;
+                    }
                     if (bb == null || s.kind() != ShimSpec.Kind.PORT) {
-                        problems.add(s.where() + ": => bound links primitive or enum fields (or read-only object fields a view builds) and takes port: " + n + "#" + f.name() + ":" + f.desc());
+                        problems.add(s.where() + ": => bound links primitive or enum fields (or object fields a view builds) and takes port: " + n + "#" + f.name() + ":" + f.desc());
                         continue;
                     }
                     String bk = JavaTypes.simple(n).replace('.', '$') + "#" + f.name();
-                    String cls = JavaTypes.source(n) + ".class";
+                    // 공개가 아닌 선언 클래스: 클래스 리터럴 대신 이진 이름(NmsBoundFields 가 self 의 상위 사슬에서 찾는다), self 는 Object
+                    boolean objectSelf = (lock.classes.get(n).effectiveAccess() & 0x0001) == 0;
+                    String cls = objectSelf ? "\"" + n.replace('/', '.') + "\"" : JavaTypes.source(n) + ".class";
+                    if (objectSelf) {
+                        int at = sb.lastIndexOf("(" + self + " self) {\n");
+                        sb.replace(at, at + self.length() + 1, "(Object");
+                    }
                     sb.append("        return (").append(bb).append(") org.domi.furnace.compat.nms.NmsBoundFields.named(self, ").append(cls).append(", \"").append(f.name())
                             .append("\", \"").append(bk).append("\");\n    }\n");
                     if (s.write()) {
-                        sb.append("    public static void set$").append(stem).append('(').append(self).append(" self, ").append(type).append(" v) {\n");
+                        sb.append("    public static void set$").append(stem).append('(').append(objectSelf ? "Object" : self).append(" self, ").append(type).append(" v) {\n");
                         sb.append("        if (self == null) throw new NullPointerException(\"Cannot assign field \\\"").append(f.name()).append("\\\" because the object is null\");\n");
                         sb.append("        org.domi.furnace.compat.nms.NmsBoundFields.setNamed(self, ").append(cls).append(", \"").append(f.name()).append("\", \"").append(bk)
                                 .append("\", v);\n    }\n");
                     }
                     index.add(String.join("\t", n, f.name(), f.desc(), Integer.toString(f.access() & 0xFFFF), FIELD_REDIRECTS, "get$" + stem, s.write() ? "set$" + stem : "-",
-                            s.kind().token, s.write() ? "port" : "-", ShimSpec.BOUND_FIELD));
-                    continue;
-                }
-                boolean goal = ShimSpec.isGoalField(s.target());
-                if (goal) {
-                    // 몹 목표(2026-12-16): 서버 목표의 같은 이름 원시형 필드 — port 만(스레드 규칙은 목표 호출 경로가 지킨다)
-                    String gb = BOXES.get(f.desc());
-                    if (gb == null || n.indexOf('$') >= 0 || s.kind() != ShimSpec.Kind.PORT) {
-                        problems.add(s.where() + ": => goal links primitive fields of top-level goal classes and takes port: " + n + "#" + f.name() + ":" + f.desc());
-                        continue;
-                    }
-                    String gk = JavaTypes.simple(n) + "#" + f.name();
-                    sb.append("        return (").append(gb).append(") org.domi.furnace.compat.nms.NmsGoalFields.named(self, \"").append(gk).append("\");\n    }\n");
-                    if (s.write()) {
-                        sb.append("    public static void set$").append(stem).append('(').append(self).append(" self, ").append(type).append(" v) {\n");
-                        sb.append("        if (self == null) throw new NullPointerException(\"Cannot assign field \\\"").append(f.name()).append("\\\" because the object is null\");\n");
-                        sb.append("        org.domi.furnace.compat.nms.NmsGoalFields.setNamed(self, \"").append(gk).append("\", v);\n    }\n");
-                    }
-                    index.add(String.join("\t", n, f.name(), f.desc(), Integer.toString(f.access() & 0xFFFF), FIELD_REDIRECTS, "get$" + stem, s.write() ? "set$" + stem : "-",
-                            s.kind().token, s.write() ? "port" : "-"));
+                            s.kind().token, s.write() ? "port" : "-", ShimSpec.BOUND_FIELD) + (objectSelf ? "\t" + OBJECT_SELF : ""));
                     continue;
                 }
                 boolean server = ShimSpec.isServerField(s.target());
@@ -1040,7 +1092,7 @@ public final class ShimGenerator {
                     else sb.append("        ").append(target).append("(self, v);\n    }\n");
                 }
                 index.add(String.join("\t", n, f.name(), f.desc(), Integer.toString(f.access() & 0xFFFF), FIELD_REDIRECTS, "get$" + stem, s.write() ? "set$" + stem : "-",
-                        s.kind().token, s.write() ? (port ? "port" : "write") : "-"));
+                        s.kind().token, s.write() ? (port ? "port" : "write") : "-") + (objectValue ? "\t-\t" + OBJECT_VALUE : ""));
             }
         }
         if (index.isEmpty()) return null;
@@ -1062,6 +1114,7 @@ public final class ShimGenerator {
         for (String an : lock.classAnnotations.getOrDefault(n, List.of())) {
             if (annotationApplies(n, an) && !annotationInFragment(n, an)) sb.append('@').append(JavaTypes.descType(an)).append(' ');
         }
+        if (inheritableEntity(n) && !inheritableInFragment(n)) sb.append('@').append(INHERITABLE).append(' ');
         sb.append(visibility(a));
         boolean nested = n.indexOf('$') > 0;
         boolean rec = c.isRecord();
@@ -1120,6 +1173,26 @@ public final class ShimGenerator {
         int abstracts = 0;
         for (Bound b : bound.getOrDefault(n, List.of())) if (b.lock().kind() == 'M' && b.lock().isAbstract()) abstracts++;
         return abstracts == 1;
+    }
+
+    static final String INHERITABLE = "org.domi.furnace.compat.nms.NmsInheritable";
+
+    /** 손 조각 머리 앞에 이미 NmsInheritable 이 있나(짧은 이름·완전한 이름 모두). */
+    private boolean inheritableInFragment(String n) {
+        if (origin.get(n) != Origin.FRAGMENT || n.indexOf('$') > 0) return false;
+        String text = fragmentSrc.text(n);
+        return text != null && Pattern.compile("(?m)^\\s*@(?:org\\.domi\\.furnace\\.compat\\.nms\\.)?NmsInheritable\\b").matcher(text).find();
+    }
+
+    /**
+     * 플러그인이 상속해도 되는 엔티티 클래스(T-237): 바닐라 생성자 {@code (EntityType, Level)} 를 FRESH 로 가진 클래스 — 엔티티 종류 클래스와 그 상위 사슬
+     * ({@link ShimSpec#addFreshAncestors}). 하위 클래스의 재정의는 서버 걸개가 부르고, 그 안의 {@code super} 는 서버 기본 몸통으로 간다. final 클래스는 뺀다.
+     */
+    boolean inheritableEntity(String n) {
+        ShimSpec.Cls c = spec.classes.get(n.replace('/', '.'));
+        if (c == null || (lock.classes.get(n).effectiveAccess() & 0x0010) != 0) return false;
+        for (ShimSpec.Member m : c.members()) if (m.body() == ShimSpec.Body.FRESH) return true;
+        return false;
     }
 
     /** 손 조각이 머리 앞에 이미 같은 애노테이션을 쓰면 또 붙이지 않는다(겹치면 컴파일 오류). */

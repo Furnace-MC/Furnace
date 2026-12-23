@@ -43,6 +43,7 @@ public final class AnvilWorldSource implements WorldSource {
         if (b instanceof NoiseWorldSource n && store != null) {
             n.structureEngine().references().bind(store.regionDir().resolveSibling("data").resolve("furnace_structure_references.dat"),
                     this::storedReferences);
+            n.structureEngine().setStoredStarts(this::storedStarts);
         }
     }
 
@@ -59,6 +60,8 @@ public final class AnvilWorldSource implements WorldSource {
         NoiseWorldSource from = NoiseWorldSource.of(base), to = NoiseWorldSource.of(next);
         if (from != null && to != null && from != to) to.bindLevelServices(from.levelServicesBinding());   // 그 월드의 난이도·시간(구조물 몹)
         if (from != null && to != null && from != to && from.generatorOverride() != null) to.generatorOverride(from.generatorOverride());   // 바꿔 끼운 생성기
+        if (from != null && to != null && from != to) to.structureEngine().gatesFrom(from.structureEngine());   // 구조물 이벤트
+        if (from != null && to != null && from != to) to.structureEngine().templateManager(from.structureEngine().templateManager());
         base = next;
         bindReferences(next);
         return true;
@@ -80,6 +83,25 @@ public final class AnvilWorldSource implements WorldSource {
             return -1;
         } catch (IOException | RuntimeException e) {
             return -1;
+        }
+    }
+
+    /** 디스크에 완성돼 저장된 청크의 시작점 구조물 id 들(INVALID 는 뺀다). 청크가 없거나 완성되지 않았거나 읽지 못하면 null(다시 만들 청크다). */
+    private java.util.Set<String> storedStarts(int chunkX, int chunkZ) {
+        try {
+            RegionFile.Payload p = store.readPayload(chunkX, chunkZ);
+            if (p == null) return null;
+            NbtCompound root = NbtIo.read(p.decompress());
+            if (!AnvilChunkCodec.isFull(root)) return null;
+            java.util.Set<String> out = new java.util.HashSet<>();
+            if (root.tags().get("structures") instanceof NbtCompound s && s.tags().get("starts") instanceof NbtCompound starts) {
+                for (var e : starts.tags().entrySet()) {
+                    if (e.getValue() instanceof NbtCompound st && !"INVALID".equals(st.tags().get("id"))) out.add(e.getKey());
+                }
+            }
+            return out;
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
     }
 
@@ -111,10 +133,15 @@ public final class AnvilWorldSource implements WorldSource {
     /** 레인에서 읽은 압축 본문. 읽기 자체가 실패했으면 failure(본문 없음). */
     private record Read(RegionFile.Payload payload, Exception failure) {}
 
-    /** 레인에서: 압축 본문만 읽는다. 실패는 던지지 않고 담아 넘긴다(디코드 쪽이 깨진 청크로 다룬다). */
+    /**
+     * 레인에서: 압축 본문만 읽는다. 실패는 던지지 않고 담아 넘긴다(디코드 쪽이 깨진 청크로 다룬다). 단 플러그인 저장 백엔드의 읽기 실패는 던진다 —
+     * 새로 생성해 덮으면 백엔드의 진짜 데이터를 잃으므로, 이번에는 올리지 않고 다음 요청 때 다시 읽는다.
+     */
     private Read readPayload(int chunkX, int chunkZ) {
         try {
             return new Read(store.readPayload(chunkX, chunkZ), null);
+        } catch (org.domi.furnace.server.world.anvil.StorageBackendException e) {
+            throw e;
         } catch (IOException | RuntimeException e) {
             return new Read(null, e);
         }
@@ -142,6 +169,26 @@ public final class AnvilWorldSource implements WorldSource {
             corrupt(chunkX, chunkZ, e, payload, nbtBytes);
             return null;
         }
+    }
+
+    /**
+     * 저장된 다 만든 청크를 월드에 올리지 않고 읽는다(호환 계층의 EMPTY 단계 불러오기). 없거나 다 만들지 않은 청크면 null 로 끝난다. {@link #loadChunkAsync} 와 달리
+     * 다시 생성하지 않으므로 깨진 청크도 백업하지 않고 예외로 끝낸다. 돌려준 컬럼은 부른 쪽만 쥔다.
+     */
+    public CompletableFuture<ChunkColumn> readStoredColumnAsync(int chunkX, int chunkZ, Executor ioExecutor, Executor decodeExecutor) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return store.readPayload(chunkX, chunkZ);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }, ioExecutor).thenCompose(payload -> payload == null ? CompletableFuture.completedFuture(null) : CompletableFuture.supplyAsync(() -> {
+            try {
+                return decodeChunk(payload.decompress());
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }, decodeExecutor));
     }
 
     /** 바닐라 MinecraftServer.reportChunkLoadFailure 문구로 남기고, 덮어쓰이기 전에 원본을 백업한다. */

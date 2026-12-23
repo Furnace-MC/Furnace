@@ -36,7 +36,7 @@ public class Fox extends Animal {
 
     private final Predicate<Targetable> preyOrTurtle = t -> t instanceof Chicken || t instanceof Rabbit;
     private NearestAttackableTargetGoal landTargetGoal;
-    private NearestAttackableTargetGoal turtleTargetGoal;
+    private NearestAttackableTargetGoal turtleEggTargetGoal;
     private NearestAttackableTargetGoal fishTargetGoal;
     private float interestedAngle, interestedAngleO;
     float crouchAmount, crouchAmountO;
@@ -70,7 +70,7 @@ public class Fox extends Animal {
     @Override
     protected void registerGoals() {
         landTargetGoal = new NearestAttackableTargetGoal(this, Animal.class, 10, false, false, t -> t instanceof Chicken || t instanceof Rabbit);
-        turtleTargetGoal = new NearestAttackableTargetGoal(this, Turtle.class, 10, false, false, t -> t instanceof Turtle tt && tt.isBaby() && !tt.isInWater());
+        turtleEggTargetGoal = new NearestAttackableTargetGoal(this, Turtle.class, 10, false, false, t -> t instanceof Turtle tt && tt.isBaby() && !tt.isInWater());
         fishTargetGoal = new NearestAttackableTargetGoal(this, AbstractFish.class, 20, false, false, t -> t instanceof AbstractSchoolingFish);
         goalSelector.addGoal(0, new FoxFloatGoal());
         goalSelector.addGoal(0, new ClimbOnTopOfPowderSnowGoal(this));
@@ -239,16 +239,16 @@ public class Fox extends Animal {
 
     private void setTargetGoals() {
         targetSelector.removeGoal(landTargetGoal);
-        targetSelector.removeGoal(turtleTargetGoal);
+        targetSelector.removeGoal(turtleEggTargetGoal);
         targetSelector.removeGoal(fishTargetGoal);
         if (foxType().equals("red")) {
             targetSelector.addGoal(4, landTargetGoal);
-            targetSelector.addGoal(4, turtleTargetGoal);
+            targetSelector.addGoal(4, turtleEggTargetGoal);
             targetSelector.addGoal(6, fishTargetGoal);
         } else {
             targetSelector.addGoal(4, fishTargetGoal);
             targetSelector.addGoal(6, landTargetGoal);
-            targetSelector.addGoal(6, turtleTargetGoal);
+            targetSelector.addGoal(6, turtleEggTargetGoal);
         }
     }
 
@@ -385,23 +385,28 @@ public class Fox extends Animal {
             ie.setPickUpDelay(40);
             ie.setThrower(this);
             playSound("entity.fox.spit", 1.0F, 1.0F);
-            level.addFreshEntity(ie);
+            dropItemEntity(ie);
         }
     }
 
     private void dropItemStack(ItemStack stack) {
-        level.addFreshEntity(new ItemEntity(level, level.nextEntityId(), x(), y(), z(), stack));
+        dropItemEntity(new ItemEntity(level, level.nextEntityId(), x(), y(), z(), stack));
     }
 
     @Override
     protected void pickUpItem(ItemEntity ie) {
         ItemStack stack = ie.getItem();
-        if (canHoldItem(stack)) {
+        if (level.gameEvents().mobPickup(this, ie, stack.count() - 1, !canHoldItem(stack))) {
+            stack = ie.getItem();   // 처리기가 바꿨을 수 있다
             int count = stack.count();
-            if (count > 1) dropItemStack(stack.withCount(count - 1));
+            if (count > 1) {
+                dropItemStack(stack.withCount(count - 1));
+                ie.setItem(stack = stack.withCount(1));
+            }
             spitOutItem(getItemBySlot(EquipmentSlot.MAINHAND));
             onItemPickup(ie);
-            setItemSlotAndDropWhenKilled(EquipmentSlot.MAINHAND, stack.withCount(1));
+            setItemSlot(EquipmentSlot.MAINHAND, stack);
+            setDropChance(EquipmentSlot.MAINHAND, 2.0F);
             ie.broadcastTake(this, 1);
             ie.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
             ticksSinceEaten = 0;
@@ -576,21 +581,24 @@ public class Fox extends Animal {
             Fox other = (Fox) partner;
             Fox child = (Fox) fox.getBreedOffspring(fox.level, other);
             if (child != null) {
-                UUID a = fox.getLoveCauseUuid(), b = other.getLoveCauseUuid();
-                if (a != null) child.addTrustedUuid(a);
-                if (b != null && !b.equals(a)) child.addTrustedUuid(b);
+                Player a = fox.loveCausePlayer(), b = other.loveCausePlayer();
+                if (a != null) child.addTrustedUuid(a.uuid());
+                if (b != null && b != a) child.addTrustedUuid(b.uuid());
+                Player cause = a != null ? a : b;
+                child.setAge(-24000);
+                child.moveTo(fox.x(), fox.y(), fox.z(), 0.0F, 0.0F);
+                // CraftBukkit: 경험치(1~7)를 먼저 뽑아 EntityBreedEvent 에 싣는다. 취소면 새끼도 쿨다운도 없다
+                int xp = fox.level.gameEvents().entityBreed(child, fox, other, cause, fox.breedItem(), fox.random.nextInt(7) + 1);
+                if (xp < 0) return;
+                fox.creditBreeding(cause, other, child);
                 fox.setAge(6000);
                 other.setAge(6000);
                 fox.resetLove();
                 other.resetLove();
-                child.setAge(-24000);
-                child.moveTo(fox.x(), fox.y(), fox.z(), 0.0F, 0.0F);
-                fox.level.addFreshEntity(child);
+                fox.level.addFreshEntity(child.spawnReason("BREEDING"));
                 fox.broadcastEntityEvent((byte) 18);
-                if (fox.level.gameRule("doMobLoot")) {
-                    Player cause = fox.loveCausePlayer();   // Paper: 내 사랑 원인, 없으면 짝의 — 출처는 새끼
-                    if (cause == null) cause = other.loveCausePlayer();
-                    fox.level.addFreshEntity(new ExperienceOrb(fox.level, fox.level.nextEntityId(), fox.x(), fox.y(), fox.z(), fox.random.nextInt(7) + 1,
+                if (fox.level.gameRule("doMobLoot") && xp > 0) {
+                    fox.level.addFreshEntity(new ExperienceOrb(fox.level, fox.level.nextEntityId(), fox.x(), fox.y(), fox.z(), xp,
                             ExperienceOrb.BREED, ExperienceOrb.uuidOf(cause), child.uuid()));
                 }
             }
@@ -917,13 +925,13 @@ public class Fox extends Animal {
         @Override
         public void tick() {
             List<ItemEntity> items = level.getEntitiesOfClass(ItemEntity.class, boundingBox().inflate(8.0, 8.0, 8.0), ALLOWED);
-            if (getItemBySlot(EquipmentSlot.MAINHAND).isEmpty() && !items.isEmpty()) getNavigation().moveToEntityAt(items.get(0).blockPosition(), 1.2F);
+            if (getItemBySlot(EquipmentSlot.MAINHAND).isEmpty() && !items.isEmpty()) getNavigation().moveToEntity(items.get(0), 1.2F);
         }
 
         @Override
         public void start() {
             List<ItemEntity> items = level.getEntitiesOfClass(ItemEntity.class, boundingBox().inflate(8.0, 8.0, 8.0), ALLOWED);
-            if (!items.isEmpty()) getNavigation().moveToEntityAt(items.get(0).blockPosition(), 1.2F);
+            if (!items.isEmpty()) getNavigation().moveToEntity(items.get(0), 1.2F);
         }
     }
 

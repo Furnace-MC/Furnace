@@ -46,8 +46,9 @@ public final class PlayerMelee {
         @Override public boolean isPlayer() { return false; }
         @Override public boolean hurtByMob(Entity.Damage source, float amount, Mob attacker) { return entity.hurt(source, amount); }
         @Override public void addDeltaMovement(double dx, double dy, double dz) { entity.push(dx, dy, dz); }
+        @Override public void pushBy(double dx, double dy, double dz, Rider pusher) { entity.pushBy(dx, dy, dz, pusher); }
         @Override public void knockback(double strength, double dx, double dz) {}
-        @Override public org.domi.furnace.api.text.Text displayName() { return entity.getName(); }
+        @Override public org.domi.furnace.api.text.Text displayName() { return entity.displayName(); }
     }
 
     /** 대상이 엔티티면 그 엔티티(생물이 아닌 것은 어댑터 안의 것), 플레이어·드래곤 파트면 null. 종류 태그·불 붙이기에 쓴다. */
@@ -104,6 +105,22 @@ public final class PlayerMelee {
 
     private static boolean isLiving(Targetable t) { return t instanceof LivingEntity || t instanceof Player; }
 
+    private static final org.domi.furnace.server.entity.damage.DamageContext.Extras SWEEP = org.domi.furnace.server.entity.damage.DamageContext.Extras.flags(org.domi.furnace.server.entity.damage.DamageContext.SWEEP);
+
+    /**
+     * Paper Player.attack 의 튕길 수 있는 투사체 갈래: (getEnchantedDamage - 공격력) × 공격 세기(0.5)로 생물 아닌 엔티티 피해 이벤트를 불러 취소면 true.
+     */
+    public static boolean deflectDamageCancelled(Player p, Entity target) {
+        ItemStack weapon = p.inventory().get(p.inventory().heldWindowSlot());
+        float f = p.autoSpinAttackTicks > 0 ? p.autoSpinAttackDmg : (float) PlayerAttributes.value(p, org.domi.furnace.server.attribute.Attribute.ATTACK_DAMAGE);
+        float g = (f + enchantDamageBonus(weapon, new Raw(target))) - f;
+        g *= p.attackStrengthScale(0.5F);
+        ChunkLevel level = target.level();
+        if (level == null || !Float.isNaN(level.gameEvents().nonLivingDamage(target, "player_attack", g, p, p, false))) return false;
+        target.lastDamageCancelled = true;
+        return true;
+    }
+
     /** Player.attack(target). 주 손 무기는 p.inventory() 의 들고 있는 칸. */
     public static Result attack(World w, Player p, Targetable target) {
         ChunkLevel level = w.level();
@@ -113,7 +130,7 @@ public final class PlayerMelee {
         float h = p.attackStrengthScale(0.5F);
         f *= 0.2F + h * h * 0.8F;
         g *= h;
-        p.attackStrengthTicker = 0;   // resetAttackStrengthTicker
+        // 공격 쿨다운 초기화: Paper 는 Player.attack 에서 하지 않고 피해가 들어갈 때(LivingEntity.actuallyHurt) 한다 — 휘두르기 패킷도 초기화한다
         if (!(f > 0.0F || g > 0.0F)) return Result.MISS;
         boolean strong = h > 0.9F;
         boolean sprintHit = p.sprinting() && strong;
@@ -121,7 +138,9 @@ public final class PlayerMelee {
         f += MaceSmash.attackDamageBonus(p, weapon);   // item.getAttackDamageBonus: 치명타 배율 앞
         boolean crit = strong && p.vitals().fallDistance() > 0.0F && !p.onGround() && !p.onClimbable && !p.wasTouchingWater
                 && !p.vitals().hasEffect(MobEffect.BLINDNESS) && p.vehicle() == null && isLiving(target) && !p.sprinting();
-        if (crit) f *= 1.5F;
+        float critical = level != null && isLiving(target) ? level.gameEvents().criticalHit(p, target, crit) : crit ? 1.5F : Float.NaN;
+        crit = !Float.isNaN(critical);   // 플러그인 PlayerCriticalHitEvent 가 켜고 끌 수 있다
+        if (crit) f *= critical;
         float total = f + g;
         // walkDist - walkDistO: 이번 틱 수평 이동 × 0.6 (마지막 이동 패킷의 변위로 본다) < getSpeed(0.1)
         double[] mv = p.knownMovement();
@@ -130,7 +149,9 @@ public final class PlayerMelee {
         boolean sweep = strong && !crit && !sprintHit && p.onGround() && walked < speed && ItemTools.itemName(weapon).endsWith("_sword");
         float before = healthOf(target);
         double[] victimBefore = target instanceof Player v0 ? v0.saveVelocityForMelee() : null;   // 맞기 전 속도(바닐라 cmx.e: 보낸 뒤 되돌린다)
-        boolean hurt = hurt(level, p, target, total, weapon);
+        // Paper: 치명타면 damageSource.critical(true)(플러그인 EntityDamageByEntityEvent.isCritical)
+        boolean hurt = crit ? org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.flags(org.domi.furnace.server.entity.damage.DamageContext.CRITICAL), () -> hurt(level, p, target, total, weapon))
+                : hurt(level, p, target, total, weapon);
         if (!hurt) {
             sound(level, p, "minecraft:entity.player.attack.nodamage");
             return Result.MISS;
@@ -139,8 +160,8 @@ public final class PlayerMelee {
         float sin = org.domi.furnace.server.block.Dir.sin(yr), cos = org.domi.furnace.server.block.Dir.cos(yr);
         float k = knockback(weapon) + (sprintHit ? 1.0F : 0.0F);
         if (k > 0.0F) {
-            if (isLiving(target)) target.knockback(k * 0.5F, sin, -cos);
-            else target.addDeltaMovement(-sin * k * 0.5F, 0.1, cos * k * 0.5F);   // push
+            if (isLiving(target)) target.knockback(k * 0.5F, sin, -cos, p, "ENTITY_ATTACK");
+            else target.pushBy(-sin * k * 0.5F, 0.1, cos * k * 0.5F, p);   // push
             p.scaleVelocityAfterAttack();   // 바닐라: 때린 쪽 속도 × (0.6, 1, 0.6)
             p.sprinting(false);
         }
@@ -152,16 +173,19 @@ public final class PlayerMelee {
             for (LivingEntity le : level.getEntitiesOfClass(LivingEntity.class, box, e -> true)) {
                 if (le == target || p.isAlliedTo(le) || (le instanceof ArmorStand as && as.isMarker()) || distSqr(p, le) >= 9.0) continue;
                 float m = (l + enchantDamageBonus(weapon, le)) * h;
-                le.knockback(0.4F, sin, -cos);
-                le.hurtBy(Entity.Damage.playerAttack(p).withWeapon(weapon), m, p);
-                postAttack(level, p, weapon, le);
+                // Paper: playerAttack(p).sweep() 로 먼저 때리고, 들어갔을 때만 밀고 공격 뒤 효과(바닐라는 밀기 → 때리기 → 효과, 늘)
+                if (org.domi.furnace.server.entity.damage.DamageContext.run(SWEEP, () -> le.hurtBy(Entity.Damage.playerAttack(p).withWeapon(weapon), m, p))) {
+                    le.knockback(0.4F, sin, -cos, p, "SWEEP_ATTACK");
+                    postAttack(level, p, weapon, le);
+                }
             }
             for (Player o : w.players()) {
                 if (o == p || o == target || p.isAlliedTo(o) || !o.isAlive() || !o.boundingBox().intersects(box) || distSqr(p, o) >= 9.0) continue;
                 float m = (l + enchantDamageBonus(weapon, o)) * h;
-                o.knockback(0.4F, sin, -cos);
-                hurt(level, p, o, m, weapon);
-                postAttack(level, p, weapon, o);
+                if (org.domi.furnace.server.entity.damage.DamageContext.run(SWEEP, () -> hurt(level, p, o, m, weapon))) {
+                    o.knockback(0.4F, sin, -cos, p, "SWEEP_ATTACK");
+                    postAttack(level, p, weapon, o);
+                }
             }
             sound(level, p, "minecraft:entity.player.attack.sweep");
             if (level != null) {   // Player.sweepAttack
@@ -182,6 +206,10 @@ public final class PlayerMelee {
         Targetable entity = target instanceof EnderDragonPart part ? part.parent : target;
         int cost = isLiving(entity) ? weaponDurabilityCost(weapon) : 0;   // hurtEnemy → postHurtEnemy
         if (isLiving(entity)) MaceSmash.hurtEnemy(w, p, weapon, entity);   // Item.hurtEnemy → 철퇴 스매시
+        var enchantHooks = org.domi.furnace.server.block.EnchantmentHooks.get();   // 플러그인 마법부여 효과
+        if (enchantHooks != null && isLiving(entity)) enchantHooks.attack(p, target, weapon);
+        var itemHooks = org.domi.furnace.server.block.ItemBehaviorHooks.get();   // 플러그인 아이템 동작의 hurtEnemy
+        if (itemHooks != null && isLiving(entity)) itemHooks.hurtEnemy(p, entity, weapon);
         postAttack(level, p, weapon, target);
         if (isLiving(entity) && MaceSmash.isMace(weapon) && MaceSmash.canSmash(p)) p.vitals().resetFallDistance();   // Mace.postHurtEnemy
         float dealt = before - healthOf(target);   // 바닐라 순서: setLastHurtMob → 공격 후 효과 → 피해 표시 → 통계
@@ -190,7 +218,7 @@ public final class PlayerMelee {
                     target.x(), target.y() + target.bbHeight() * 0.5, target.z(), (int) (dealt * 0.5), 0.1, 0.0, 0.1, 0.2);
         }
         if (isLiving(target)) p.awardStat("minecraft:damage_dealt", Math.round((before - healthOf(target)) * 10.0F));
-        p.vitals().causeFoodExhaustion(0.1F);
+        p.vitals().causeFoodExhaustion(0.1F, org.domi.furnace.api.event.player.PlayerExhaustionEvent.Reason.ATTACK);
         return new Result(true, cost);
     }
 
@@ -203,7 +231,7 @@ public final class PlayerMelee {
             boolean r = victim.vitals().hurt(DamageType.PLAYER_ATTACK, amount, p, victim.shieldSource(DamageType.PLAYER_ATTACK.key(), p, null));
             if (victim.vitals().lastHurtFresh) {
                 // 방향이 거의 0 일 때의 보정은 knockback 안에서(엔티티 난수 소비 없음)
-                victim.knockback(0.4F, p.x() - victim.x(), p.z() - victim.z());
+                victim.knockback(0.4F, LivingEntity.hideFar(p.x() - victim.x()), LivingEntity.hideFar(p.z() - victim.z()), p, "ENTITY_ATTACK");
             }
             return r;
         }
@@ -220,17 +248,18 @@ public final class PlayerMelee {
      */
     static void postAttack(ChunkLevel level, Player p, ItemStack weapon, Targetable target) {
         if (isLiving(target)) EnchantEffects.thorns(level, target, p);
-        igniteByWeapon(target, weapon);
+        igniteByWeapon(level, p, target, weapon);
         EnchantEffects.windBurst(level, p, weapon);
         baneSlowness(target, weapon);
     }
 
     /** 무기의 발화(불 붙이기 4초 × 레벨) — 플레이어·몹 공통(바닐라 minecraft:ignite 는 어떤 엔티티에든, 보트·수레 포함). */
-    static void igniteByWeapon(Targetable target, ItemStack weapon) {
+    static void igniteByWeapon(ChunkLevel level, Rider attacker, Targetable target, ItemStack weapon) {
         int fire = ItemTools.enchantmentLevel(weapon, "minecraft:fire_aspect");
+        if (fire <= 0) return;
+        // Paper Ignite: 주인이 있으면 EntityCombustByEntityEvent(주인, 대상)
         Entity victim = entityOf(target);
-        if (fire > 0 && victim != null) victim.igniteForSeconds(4.0F * fire);
-        else if (fire > 0 && target instanceof Player pl) pl.igniteForSecondsLater(4.0F * fire);
+        Combust.byEntity(level, victim != null ? (Object) victim : target, attacker, 4.0F * fire);
     }
 
     /** 살충: 절지류에게 느림 IV — 플레이어·몹 공통. */

@@ -137,6 +137,105 @@ class PluginApiStage3Test {
         assertFalse(log.contains("item:minecraft:cow"));
     }
 
+    // ------------------------------------------------------------------ 발사체 던지기·겉날개 부스트(Paper)
+
+    /** PlayerLaunchProjectileEvent: 쏜 직후 월드에 넣기 전에 불리고, 취소하면 던지지 않고, consumeItem 을 끄면 던져도 아이템이 남는다. */
+    @Test
+    void launchEventCanCancelOrKeepTheItem() throws Exception {
+        int[] mode = {1};   // 1 취소, 2 소모 안 함, 3 그대로
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.player.PlayerLaunchProjectileEvent.class, e -> {
+            log.add(e.projectile().type() + ":" + e.item().type());
+            if (mode[0] == 1) e.setCancelled(true);
+            if (mode[0] == 2) e.consumeItem(false);
+        });
+        Player p = player(8.5, -60, 8.5);
+        int[] count = new int[3];
+        boolean[] added = new boolean[3];
+        at(r -> {
+            r.adopt(p);
+            var actor = new org.domi.furnace.server.block.PlayerActor(p);
+            for (int i = 1; i <= 3; i++) {
+                mode[0] = i;
+                var res = org.domi.furnace.server.block.ItemUse.use(r.level(), actor, 0, B.stack("minecraft:snowball", 5));
+                count[i - 1] = res.stack().count();
+                added[i - 1] = res.result() != org.domi.furnace.server.block.InteractionResult.FAIL;
+            }
+            return null;
+        });
+        assertEquals(List.of("minecraft:snowball:minecraft:snowball", "minecraft:snowball:minecraft:snowball", "minecraft:snowball:minecraft:snowball"), log);
+        assertEquals(5, count[0], "취소하면 소모 없음");
+        assertFalse(added[0], "취소하면 FAIL");
+        assertEquals(5, count[1], "consumeItem 을 끄면 아이템이 남는다");
+        assertTrue(added[1]);
+        assertEquals(4, count[2], "그대로면 하나 줄어든다");
+    }
+
+    /** PlayerElytraBoostEvent: 겉날개로 나는 중 폭죽을 쓰면 만든 직후 월드에 넣기 전에 불리고, 취소하면 넣지 않고, consumeItem 을 끄면 남는다. */
+    @Test
+    void elytraBoostEventCanCancelOrKeepTheItem() throws Exception {
+        int[] mode = {1};
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.player.PlayerElytraBoostEvent.class, e -> {
+            log.add(e.firework().type() + ":" + e.hand());
+            if (mode[0] == 1) e.setCancelled(true);
+            if (mode[0] == 2) e.consumeItem(false);
+        });
+        Player p = player(8.5, -60, 8.5);
+        p.setFallFlying(true);
+        int[] count = new int[3];
+        at(r -> {
+            r.adopt(p);
+            var actor = new org.domi.furnace.server.block.PlayerActor(p);
+            for (int i = 1; i <= 3; i++) {
+                mode[0] = i;
+                count[i - 1] = org.domi.furnace.server.block.ItemUse.use(r.level(), actor, 0, B.stack("minecraft:firework_rocket", 5)).stack().count();
+            }
+            return null;
+        });
+        assertEquals(3, log.size());
+        assertEquals("minecraft:firework_rocket:MAIN_HAND", log.get(0));
+        assertEquals(5, count[0]);
+        assertEquals(5, count[1]);
+        assertEquals(4, count[2]);
+    }
+
+    // ------------------------------------------------------------------ 구성 단계 서버 링크(Paper PlayerLinksSendEvent)
+
+    /** 이 접속자에게 보낼 링크 사본을 플러그인이 바꾼다 — 서버 전체 목록은 그대로. 구독자가 없으면 받은 목록 그대로. */
+    @Test
+    void linksSendEventLetsPluginChangeTheListForOnePlayer() throws Exception {
+        var base = java.util.List.of(org.domi.furnace.api.net.ServerLinks.Link.known(org.domi.furnace.api.net.ServerLinks.KnownType.WEBSITE, java.net.URI.create("https://a.example")));
+        Player p = player(8.5, -60, 8.5);
+        assertSame(base, host.gameEvents().playerLinksSend(p, base), "구독자가 없으면 그대로");
+        List<String> seen = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.player.PlayerLinksSendEvent.class, e -> {
+            seen.add(e.player().name() + ":" + e.links().size());
+            var more = new java.util.ArrayList<>(e.links());
+            more.add(org.domi.furnace.api.net.ServerLinks.Link.known(org.domi.furnace.api.net.ServerLinks.KnownType.SUPPORT, java.net.URI.create("https://b.example")));
+            e.links(more);
+        });
+        var out = host.gameEvents().playerLinksSend(p, base);
+        assertEquals(1, seen.size());
+        assertTrue(seen.get(0).endsWith(":1"), "받은 목록은 서버 목록의 사본(링크 1개)");
+        assertEquals(2, out.size());
+        assertEquals(1, base.size(), "서버 목록은 그대로");
+    }
+
+    /** Paper BeaconBlockEntity.setRemoved: 신호기를 치우면 BeaconDeactivatedEvent(점검 주기와 상관없이) — 한 번만. */
+    @Test
+    void removingABeaconFiresDeactivatedOnce() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.block.BeaconDeactivatedEvent.class, e -> log.add(e.world() + "@" + e.pos()));
+        at(r -> {
+            var pos = new Pos(8, -50, 8);
+            r.level().setBlock(pos, B.defaultState("minecraft:beacon"), 3);
+            r.level().setBlock(pos, B.defaultState("minecraft:air"), 3);
+            return null;
+        });
+        assertEquals(1, log.size(), "신호기를 치우면 한 번 알린다: " + log);
+    }
+
     // ------------------------------------------------------------------ 폭발
 
     private static final int STONE = B.defaultState("minecraft:stone");
@@ -205,7 +304,61 @@ class PluginApiStage3Test {
         assertTrue(kept);
     }
 
+    /** Paper Explosion.explode: 생물 밀림마다 EntityKnockbackEvent(EXPLOSION) — 바꾸면 그 벡터, 취소하면 밀리지 않는다. 원인 둘은 폭발 엔티티(Bukkit)·피해 원인 없으면 폭발 엔티티(Paper). */
+    @Test
+    void explosionKnockbackEventChangesOrCancelsThePush() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.entity.EntityKnockbackEvent.class, e -> {
+            log.add(e.cause() + ":" + e.entity().type() + ":" + (e.attacker() == null ? "-" : e.attacker().type()) + ":" + (e.damager() == null ? "-" : e.damager().type()));
+            if (e.knockback()[0] > 0) e.setKnockback(0.0, 2.0, 0.0);   // 동쪽 소: 위로만
+            else e.setCancelled(true);                                  // 서쪽 소: 취소
+        });
+        double[][] v = at(r -> {
+            var level = r.level();
+            Cow east = new Cow(level, level.nextEntityId());
+            east.moveTo(11.5, -50, 8.5, 0, 0);
+            level.addFreshEntity(east);
+            Cow west = new Cow(level, level.nextEntityId());
+            west.moveTo(5.5, -50, 8.5, 0, 0);
+            level.addFreshEntity(west);
+            Cow tnt = new Cow(level, level.nextEntityId());   // 폭발 엔티티(밀림 대상에서 빠지지 않게 다른 자리)
+            tnt.moveTo(8.5, -40, 8.5, 0, 0);
+            level.addFreshEntity(tnt);
+            east.setDeltaMovement(0, 0, 0);
+            west.setDeltaMovement(0, 0, 0);
+            level.explode(tnt, 8.5, -49.5, 8.5, 2.0F, false, Explosion.BlockInteraction.KEEP);
+            return new double[][] {{east.vx(), east.vy(), east.vz()}, {west.vx(), west.vy(), west.vz()}};
+        });
+        assertEquals(List.of("EXPLOSION:minecraft:cow:minecraft:cow:minecraft:cow", "EXPLOSION:minecraft:cow:minecraft:cow:minecraft:cow"), log);
+        assertArrayEquals(new double[] {0.0, 2.0, 0.0}, v[0], 0.0);
+        assertArrayEquals(new double[] {0.0, 0.0, 0.0}, v[1], 0.0);
+    }
+
     // ------------------------------------------------------------------ 투사체 적중
+
+    /** Paper ProjectileCollideEvent: 엔티티에 맞으면 먼저 불리고, 취소하면 뒤이은 ProjectileHitEvent 가 취소된 채 시작한다. */
+    @Test
+    void cancelledCollideCancelsTheHit() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.entity.ProjectileCollideEvent.class, e -> {
+            log.add("collide " + e.collidedWith().type());
+            e.setCancelled(true);
+        });
+        on(ProjectileHitEvent.class, e -> log.add("hit " + e.hitEntity().type() + " " + e.isCancelled()));
+        boolean alive = at(r -> {
+            var cow = new Cow(r.level(), r.level().nextEntityId());
+            cow.moveTo(8.5, -45, 8.5, 0, 0);
+            r.level().addFreshEntity(cow);
+            Snowball s = new Snowball(r.level(), r.level().nextEntityId());
+            s.moveTo(8.5, -43.0, 8.5, 0, 0);
+            s.setDeltaMovement(0, -1.0, 0);
+            r.level().addFreshEntity(s);
+            s.tick();
+            return !s.isRemoved();
+        });
+        assertEquals(List.of("collide minecraft:cow", "hit minecraft:cow true"), log);
+        assertTrue(alive);
+    }
 
     @Test
     void projectileHitCancelLetsSnowballFlyOn() throws Exception {
@@ -345,6 +498,32 @@ class PluginApiStage3Test {
         assertEquals(List.of("minecraft:cow:minecraft:cow:minecraft:cow:true"), log);
         assertEquals(true, res[0], "취소하면 사랑 상태가 남는다");
         assertEquals(0, res[1], "새끼가 없다");
+    }
+
+    @Test
+    void breedEventCarriesFoodAndExperienceAndHandlerCanChangeIt() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(EntityBreedEvent.class, e -> {
+            log.add(e.bredWith() == null ? "null" : e.bredWith().type());
+            e.setExperience(5);
+        });
+        int[] res = at(r -> {
+            var level = r.level();
+            Cow a = new Cow(level, level.nextEntityId());
+            a.moveTo(8, -60, 8, 0, 0);
+            Cow b = new Cow(level, level.nextEntityId());
+            b.moveTo(9, -60, 8, 0, 0);
+            level.addFreshEntity(a);
+            level.addFreshEntity(b);
+            a.setInLove(null, B.stack("minecraft:wheat", 1));
+            b.setInLove(null);
+            a.spawnChildFromBreeding(level, b);
+            int xp = 0;
+            for (var o : level.getEntitiesOfClass(ExperienceOrb.class, org.domi.furnace.server.entity.AABB.of(0, -70, 0, 20, -50, 20), t -> true)) xp += o.value();
+            return new int[] {xp};
+        });
+        assertEquals(List.of("minecraft:wheat"), log, "사랑 모드로 만든 먹이가 실린다");
+        assertEquals(5, res[0], "처리기가 바꾼 경험치로 구슬이 나온다");
     }
 
     @Test
@@ -521,6 +700,21 @@ class PluginApiStage3Test {
     }
 
     @Test
+    void pickupExperienceCancelKeepsOrbAndCooldown() throws Exception {
+        on(org.domi.furnace.api.event.player.PlayerPickupExperienceEvent.class, e -> e.setCancelled(true));
+        Player p = player(8.5, -60, 8.5);
+        int[] res = at(r -> {
+            r.adopt(p);
+            var orb = new ExperienceOrb(r.level(), r.level().nextEntityId(), 8.5, -60, 8.5, 3);
+            r.level().addFreshEntity(orb);
+            p.takeXpDelay = 0;
+            orb.playerTouch(p);
+            return new int[] {p.vitals().xpTotal(), p.takeXpDelay, orb.isRemoved() ? 1 : 0};
+        });
+        assertArrayEquals(new int[] {0, 0, 0}, res, "취소하면 경험치도 대기 시간도 구슬도 그대로");
+    }
+
+    @Test
     void regainHealthCancelKeepsHealthAndAmountIsUsed() throws Exception {
         List<String> log = new CopyOnWriteArrayList<>();
         on(org.domi.furnace.api.event.entity.EntityRegainHealthEvent.class, e -> {
@@ -633,6 +827,37 @@ class PluginApiStage3Test {
         assertEquals(0, res[2], "취소하면 화남 시간은 그대로");
     }
 
+    @Test
+    void dragonChangePhaseCancelKeepsPhaseAndPluginCanPickAnother() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger mode = new java.util.concurrent.atomic.AtomicInteger();
+        on(org.domi.furnace.api.event.entity.EnderDragonChangePhaseEvent.class, e -> {
+            log.add("phase:" + e.currentPhase() + "->" + e.newPhase());
+            if (mode.get() == 1) e.setCancelled(true);
+            if (mode.get() == 2) e.newPhase(4);
+        });
+        Object[] res = at(r -> {
+            var d = new org.domi.furnace.server.entity.EnderDragon(r.level(), r.level().nextEntityId());
+            d.moveTo(15, -60, 15, 0, 0);
+            r.level().addFreshEntity(d);
+            var pm = d.getPhaseManager();
+            pm.setPhase(org.domi.furnace.server.entity.DragonPhase.LANDING_APPROACH);
+            int first = pm.getCurrentPhase().id();
+            mode.set(1);
+            pm.setPhase(org.domi.furnace.server.entity.DragonPhase.LANDING);
+            int cancelled = pm.getCurrentPhase().id();
+            mode.set(2);
+            pm.setPhase(org.domi.furnace.server.entity.DragonPhase.CHARGING_PLAYER);
+            int swapped = pm.getCurrentPhase().id();
+            pm.setPhase(org.domi.furnace.server.entity.DragonPhase.TAKEOFF);   // 이미 그 단계 — 이벤트 없음
+            return new Object[] {first, cancelled, swapped};
+        });
+        assertEquals(2, res[0], "처리기가 손대지 않으면 그 단계로");
+        assertEquals(2, res[1], "취소하면 단계는 그대로");
+        assertEquals(4, res[2], "처리기가 새 단계를 바꾼다");
+        assertEquals(List.of("phase:10->2", "phase:2->3", "phase:2->8"), log);
+    }
+
     // ------------------------------------------------------------------ 서버 목록
 
     @Test
@@ -650,5 +875,43 @@ class PluginApiStage3Test {
         assertTrue(json.contains("plugin motd"), json);
         assertTrue(json.contains("\"max\":5"), json);
         assertTrue(json.contains("\"online\":3"), json);
+    }
+
+    @Test
+    void serverListPingSeesHandshakeAndEditsSampleAndCancels() throws Exception {
+        var ctx = org.domi.furnace.server.net.ServerLoginContextAccess.offline("hello");
+        var a = new org.domi.furnace.server.players.GameProfile(java.util.UUID.randomUUID(), "Alice");
+        on(ServerListPingEvent.class, e -> {
+            assertEquals("play.example.org", e.hostname());
+            assertEquals(25570, e.hostPort());
+            assertEquals(765, e.clientProtocol());
+            assertEquals(1, e.sample().size());
+            e.sample().clear();
+            e.setVersionName("MyProxy 1.0");
+            e.setProtocol(7);
+        });
+        String json = org.domi.furnace.server.net.ServerLoginContextAccess.statusJson(ctx, host.gameEvents(), "play.example.org", 25570, 765, java.util.List.of(a));
+        assertTrue(json.contains("MyProxy 1.0") && json.contains("\"protocol\":7"), json);
+        assertFalse(json.contains("Alice"), json);
+        on(ServerListPingEvent.class, e -> e.setCancelled(true));
+        assertNull(org.domi.furnace.server.net.ServerLoginContextAccess.statusJson(ctx, host.gameEvents(), "h", 1, 1, java.util.List.of()));
+    }
+
+    @Test
+    void unknownCommandEventCanReplaceOrSilenceTheFailure() throws Exception {
+        var out = new java.util.ArrayList<String>();
+        host.core().addConsoleListener(t -> out.add(t.getString()));
+        var run = (java.util.function.Consumer<String>) c -> host.core().commands().performPrefixedCommandAsync(
+                org.domi.furnace.server.command.CommandSource.console(host.core()), c).join();
+        on(org.domi.furnace.api.event.server.UnknownCommandEvent.class, e -> {
+            assertEquals("nope", e.commandLine());
+            e.message(e.commandLine().equals("nope") ? Text.text("custom") : null);
+        });
+        run.accept("nope");
+        assertEquals(java.util.List.of("custom"), out);
+        out.clear();
+        on(org.domi.furnace.api.event.server.UnknownCommandEvent.class, e -> e.message(null));
+        run.accept("nope");
+        assertTrue(out.isEmpty(), out.toString());
     }
 }

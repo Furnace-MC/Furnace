@@ -23,6 +23,12 @@ public final class NmsLinkedNavigation {
 
     private NmsLinkedNavigation() {}
 
+    /** 길찾기 없이 서버가 찾은 길(엔더 드래곤 노드 길)을 바닐라 길로(없으면 null). */
+    public static Path path(ChunkInternals.PathValue value) { return value == null ? null : L.fresh(value); }
+
+    /** 노드의 자리. */
+    public static double[] at(Node n) { return new double[] {(int) L.X.get(n), (int) L.Y.get(n), (int) L.Z.get(n)}; }
+
     /** 서버 몹의 길찾기 보기(종류에 맞는 클래스). 몹이 서버 몹이 아니면 UnsupportedNmsCall. */
     public static net.minecraft.world.entity.ai.navigation.PathNavigation create(Mob mob) {
         String kind = (String) mob.furnaceNavEdit("Mob#getNavigation", new NavEdit.Kind());
@@ -49,11 +55,39 @@ public final class NmsLinkedNavigation {
         };
     }
 
+    /** 익사체가 쥔 물 길찾기(바닐라 final {@code waterNavigation}). */
+    public static net.minecraft.world.entity.ai.navigation.WaterBoundPathNavigation water(Mob mob) {
+        return mob.furnacePaperValue("waterNavigation", () -> new Water(mob, mob.level(), "waterNavigation"));
+    }
+
+    /** 익사체가 쥔 땅 길찾기(바닐라 final {@code groundNavigation}). */
+    public static net.minecraft.world.entity.ai.navigation.GroundPathNavigation ground(Mob mob) {
+        return mob.furnacePaperValue("groundNavigation", () -> new Ground(mob, mob.level(), "groundNavigation"));
+    }
+
+    /** 지금 길찾기가 익사체가 쥔 것이면 그 보기(필드와 같은 객체), 아니면 null. */
+    public static net.minecraft.world.entity.ai.navigation.PathNavigation held(Mob mob) {
+        String f = (String) mob.furnaceNavEdit("Mob#getNavigation", new NavEdit.Held());
+        return f == null ? null : f.equals("waterNavigation") ? water(mob) : ground(mob);
+    }
+
+    /** {@code Mob.navigation} 대입: 지금 것과 같거나 그 몹이 쥔 길찾기만 받는다. 다른 객체는 서버 몹이 쓸 수 없어 UnsupportedNmsCall. */
+    public static void use(Mob mob, net.minecraft.world.entity.ai.navigation.PathNavigation value) {
+        if (value instanceof Linked v && v.furnaceMob() == mob && v.furnaceHeldAs() != null) {
+            mob.furnaceNavEdit("Mob#navigation", new NavEdit.Select(v.furnaceHeldAs()));
+            return;
+        }
+        if (value != mob.furnaceNavigationField()) throw new UnsupportedNmsCall("Mob#navigation", "the server mob cannot use a navigation object made by a plugin");
+    }
+
     /** 보기 공통. 필드({@code isStuck} 등)는 명세 {@code => bound} 줄로 서버 길찾기의 같은 이름 필드에 닿는다(2026-12-16). */
     public interface Linked extends NmsBoundView {
         Mob furnaceMob();
 
         Paths furnacePaths();
+
+        /** 지금 길찾기가 아니라 몹이 따로 쥔 길찾기를 보면 그 필드 이름(익사체의 물·땅). */
+        default String furnaceHeldAs() { return null; }
 
         /** 상위(Paper 몸통) 생성자가 도는 동안은 몹이 아직 null — 그동안 필드 쓰기·읽기는 자기 필드로 간다. */
         @Override
@@ -99,7 +133,7 @@ public final class NmsLinkedNavigation {
             }
         }
 
-        static Object edit(Linked v, String what, NavEdit e) { return v.furnaceMob().furnaceNavEdit(what, e); }
+        static Object edit(Linked v, String what, NavEdit e) { return v.furnaceMob().furnaceNavEdit(what, v.furnaceHeldAs() == null ? e : new NavEdit.On(v.furnaceHeldAs(), e)); }
 
         static void run(Linked v, String what) { edit(v, "PathNavigation#" + what, new NavEdit.Run(what)); }
 
@@ -156,27 +190,33 @@ public final class NmsLinkedNavigation {
                     known.setNextNodeIndex(value.nextNodeIndex());
                     return known;
                 }
-                List<Node> nodes = new ArrayList<>(value.nodes().size());
-                for (ChunkInternals.PathNode n : value.nodes()) {
-                    Node node = new Node(n.x(), n.y(), n.z());
-                    WALKED.set(node, n.walkedDistance());
-                    MALUS.set(node, n.costMalus());
-                    CLOSED.set(node, n.closed());
-                    TYPE.set(node, TYPES[n.type()]);
-                    G.set(node, n.g());
-                    H.set(node, n.h());
-                    F.set(node, n.f());
-                    nodes.add(node);
-                }
-                var t = value.target();
-                Path path = new Path(nodes, new BlockPos(t.x(), t.y(), t.z()), value.reached());
-                path.setNextNodeIndex(value.nextNodeIndex());
+                Path path = fresh(value);
                 if (value.token() != null) {
                     paths.byToken.put(value.token(), path);
                     paths.tokens.put(path, value.token());
                 }
                 return path;
             }
+        }
+
+        /** 노드 사본으로 만든 새 길. */
+        static Path fresh(ChunkInternals.PathValue value) {
+            List<Node> nodes = new ArrayList<>(value.nodes().size());
+            for (ChunkInternals.PathNode n : value.nodes()) {
+                Node node = new Node(n.x(), n.y(), n.z());
+                WALKED.set(node, n.walkedDistance());
+                MALUS.set(node, n.costMalus());
+                CLOSED.set(node, n.closed());
+                TYPE.set(node, TYPES[n.type()]);
+                G.set(node, n.g());
+                H.set(node, n.h());
+                F.set(node, n.f());
+                nodes.add(node);
+            }
+            var t = value.target();
+            Path path = new Path(nodes, new BlockPos(t.x(), t.y(), t.z()), value.reached());
+            path.setNextNodeIndex(value.nextNodeIndex());
+            return path;
         }
 
         /** 바닐라 길 → 값(서버가 준 길이면 그 서버 길을 가리킨다). */
@@ -203,10 +243,18 @@ public final class NmsLinkedNavigation {
         private final Mob owner;
         private final Paths paths = new Paths();
 
-        Ground(Mob mob, Level level) {
+        private final String heldAs;
+
+        Ground(Mob mob, Level level) { this(mob, level, null); }
+
+        Ground(Mob mob, Level level, String heldAs) {
             super(mob, level);
             this.owner = mob;
+            this.heldAs = heldAs;
         }
+
+        @Override
+        public String furnaceHeldAs() { return heldAs; }
 
         @Override
         public Mob furnaceMob() { return owner; }
@@ -445,10 +493,18 @@ public final class NmsLinkedNavigation {
         private final Mob owner;
         private final Paths paths = new Paths();
 
-        Water(Mob mob, Level level) {
+        private final String heldAs;
+
+        Water(Mob mob, Level level) { this(mob, level, null); }
+
+        Water(Mob mob, Level level, String heldAs) {
             super(mob, level);
             this.owner = mob;
+            this.heldAs = heldAs;
         }
+
+        @Override
+        public String furnaceHeldAs() { return heldAs; }
 
         @Override
         public Mob furnaceMob() { return owner; }

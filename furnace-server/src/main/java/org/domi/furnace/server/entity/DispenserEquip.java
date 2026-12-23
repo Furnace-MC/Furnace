@@ -44,7 +44,7 @@ public final class DispenserEquip {
     }
 
     /** canUseSlot: 생물 기본 false, 몹·거치대·플레이어는 몸통 칸만 빼고, 늑대·말·라마는 모두. */
-    static boolean canUseSlot(Object e, EquipmentSlot slot) {
+    public static boolean canUseSlot(Object e, EquipmentSlot slot) {
         if (e instanceof Wolf || e instanceof Horse || e instanceof Llama) return true;
         if (e instanceof Mob || e instanceof ArmorStand || e instanceof Player) return slot != EquipmentSlot.BODY;
         return false;
@@ -109,17 +109,34 @@ public final class DispenserEquip {
      * dispenseArmor: 앞 칸의 살아 있고 관전자가 아니며 받을 수 있는 첫 생물에게 하나를 입힌다. 몹이면 떨굼 확률 2.0·사라지지 않게.
      * 입혔으면 남은 스택, 아니면 null.
      */
-    public static ItemStack dispenseArmor(ChunkLevel level, Pos pos, ItemStack stack) {
+    public static ItemStack dispenseArmor(ChunkLevel level, Pos pos, ItemStack stack) { return dispenseArmor(level, pos, stack, null, null); }
+
+    /**
+     * 갑옷 입히기 이벤트 연결(Paper ArmorItem.dispenseArmor): gate 는 입을 생물과 한 개 아이템을 받아 처리기가 고친 아이템(취소면 null)을 돌려준다.
+     * 취소면 null(호출 쪽이 아이템을 던진다). 아이템이 바뀌면 스택은 줄지 않고, redispatch 가 true 면(바뀐 아이템의 다른 발사 동작이 돌았다) 입히지 않고 끝낸다.
+     */
+    public static ItemStack dispenseArmor(ChunkLevel level, Pos pos, ItemStack stack, java.util.function.BiFunction<Object, ItemStack, ItemStack> gate,
+                                          java.util.function.Predicate<ItemStack> redispatch) {
         for (Object e : wearersIn(level, pos)) {
             boolean alive = e instanceof Player p ? p.isAlive() && !p.isSpectator() : ((LivingEntity) e).isAlive() && !((LivingEntity) e).isSpectator();
             if (!alive || !canTakeItem(e, stack)) continue;
             EquipmentSlot slot = slotFor(e, stack);
-            setItemSlot(level, e, slot, stack.withCount(1));
+            ItemStack one = stack.withCount(1), wear = one;
+            boolean shrink = true;
+            if (gate != null) {
+                wear = gate.apply(e, one);
+                if (wear == null) return null;
+                if (!wear.equals(one)) {
+                    shrink = false;
+                    if (redispatch != null && redispatch.test(wear)) return stack;
+                }
+            }
+            setItemSlot(level, e, slot, wear);
             if (e instanceof Mob m) {
                 m.setDropChance(slot, 2.0F);
                 m.persistenceRequired = true;
             }
-            return stack.withCount(stack.count() - 1);
+            return shrink ? stack.withCount(stack.count() - 1) : stack;
         }
         return null;
     }
@@ -175,18 +192,37 @@ public final class DispenserEquip {
     // ------------------------------------------------------------------ 가위·솔
 
     /** 가위: 관전자가 아닌 생물 중 깎을 수 있는 첫째(양·버섯소·눈 골렘·보그드)를 깎는다(소리 분류 blocks). */
-    public static boolean shear(ChunkLevel level, Pos pos) {
+    public static boolean shear(ChunkLevel level, Pos dispenser, Pos pos, ItemStack tool) {
+        boolean events = level.gameEvents().wantsBlockShear();
         for (LivingEntity e : livingIn(level, pos)) {
             if (e.isSpectator()) continue;
-            if (e instanceof Sheep s && s.readyForShearing()) s.shear("blocks");
-            else if (e instanceof Mooshroom m && m.readyForShearing()) m.shear("blocks");
-            else if (e instanceof SnowGolem g && g.readyForShearing()) g.shear("blocks");
-            else if (e instanceof Bogged b && b.readyForShearing()) b.shear("blocks");
-            else continue;
+            if (!readyToShear(e)) continue;
+            List<ItemStack> drops = null;
+            if (events) {
+                // Paper: 기본 아이템을 먼저 뽑고 BlockShearEntityEvent 뒤에 깎는다
+                drops = level.gameEvents().blockShearEntity(level.dimension(), dispenser, e, tool, defaultDrops(e));
+                if (drops == null) continue;
+            }
+            if (e instanceof Sheep s) s.shear("blocks", drops != null ? drops : s.defaultDrops());
+            else if (e instanceof Mooshroom m) m.shear("blocks", drops != null ? drops : m.defaultDrops());
+            else if (e instanceof SnowGolem g) g.shear("blocks", drops != null ? drops : g.defaultDrops());
+            else if (e instanceof Bogged b) b.shear("blocks", drops != null ? drops : b.defaultDrops());
             level.gameEvent("minecraft:shear", pos, null, -1);
             return true;
         }
         return false;
+    }
+
+    private static boolean readyToShear(LivingEntity e) {
+        return e instanceof Sheep s && s.readyForShearing() || e instanceof Mooshroom m && m.readyForShearing()
+                || e instanceof SnowGolem g && g.readyForShearing() || e instanceof Bogged b && b.readyForShearing();
+    }
+
+    private static List<ItemStack> defaultDrops(LivingEntity e) {
+        if (e instanceof Sheep s) return s.defaultDrops();
+        if (e instanceof Mooshroom m) return m.defaultDrops();
+        if (e instanceof SnowGolem g) return g.defaultDrops();
+        return ((Bogged) e).defaultDrops();
     }
 
     /** 솔: 관전자가 아닌 아르마딜로가 있으면 첫째부터 비늘을 턴다. 하나라도 턴 게 있으면 true. 없으면 false, 아르마딜로가 하나도 없으면 null. */

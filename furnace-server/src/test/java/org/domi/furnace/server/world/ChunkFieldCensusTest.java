@@ -35,7 +35,7 @@ class ChunkFieldCensusTest {
 
     private static final Map<String, Kind> COLUMN = new TreeMap<>(Map.ofEntries(
         // 상수·정적 표
-        e("SECTION_COUNT", Kind.FIXED), e("MIN_Y", Kind.FIXED), e("MAX_Y", Kind.FIXED), e("HEIGHTMAP_BITS", Kind.FIXED),
+        e("SECTION_COUNT", Kind.FIXED), e("MIN_Y", Kind.FIXED), e("MAX_Y", Kind.FIXED),
         e("DEFAULT_BIOME_DIRECT_BITS", Kind.FIXED), e("UNSET_HEIGHT", Kind.FIXED),
         e("HAS_BE", Kind.FIXED), e("TOP_MB_NO_LEAVES", Kind.FIXED), e("TOP_MB", Kind.FIXED),
         e("TOP_OCEAN_FLOOR", Kind.FIXED), e("TOP_WORLD_SURFACE", Kind.FIXED),
@@ -51,7 +51,7 @@ class ChunkFieldCensusTest {
         // 월드젠 하이트맵(얼린 뒤엔 바뀌지 않음 — 바닐라 WG 하이트맵도 생성 뒤 갱신 안 함)
         e("surfaceWg", Kind.UNRELATED), e("wgOceanFloor", Kind.UNRELATED), e("wgHeightmapsFrozen", Kind.UNRELATED),
         // Furnace 전용 캐시 — touch() 가 버리는 것들과 섹션 공유·무작위 틱 마스크
-        e("modCount", Kind.FURNACE_CACHE), e("cachedSerializedBody", Kind.FURNACE_CACHE),
+        e("modCount", Kind.FURNACE_CACHE), e("cachedSerializedBody", Kind.FURNACE_CACHE), e("cachedBodyLooks", Kind.FURNACE_CACHE),
         e("inflightSerializedBody", Kind.FURNACE_CACHE), e("cachedMotionBlockingHeightmap", Kind.FURNACE_CACHE),
         e("cachedWorldSurfaceHeightmap", Kind.FURNACE_CACHE), e("cachedSnapshot", Kind.FURNACE_CACHE),
         e("sharedSections", Kind.FURNACE_CACHE), e("randomTickMask", Kind.FURNACE_CACHE),
@@ -68,12 +68,14 @@ class ChunkFieldCensusTest {
         e("dirty", Kind.UNRELATED), e("generatedBlockEntities", Kind.UNRELATED), e("postProcessMarks", Kind.UNRELATED),
         e("generatedFluidTicks", Kind.UNRELATED), e("generatedEntities", Kind.UNRELATED), e("freshlyGenerated", Kind.UNRELATED),
         // 생성 중 훅이 바꿔 넣은 바이옴 id(T-217) — 장식 단계 바이옴 집합에만 쓰는 생성 표시
-        e("newlyCreated", Kind.UNRELATED), e("bodyWaits", Kind.UNRELATED), e("lightWaits", Kind.UNRELATED),
+        e("newlyCreated", Kind.UNRELATED), e("populateEventPending", Kind.UNRELATED), e("bodyWaits", Kind.UNRELATED), e("lightWaits", Kind.UNRELATED),
         e("lightWaitTick", Kind.UNRELATED), e("lightPrecomputed", Kind.UNRELATED), e("lightStored", Kind.UNRELATED),
         e("lightStaleSeq", Kind.UNRELATED), e("listenerRegistries", Kind.UNRELATED), e("extraNbt", Kind.UNRELATED),
         e("inhabitedTime", Kind.UNRELATED), e("poiNbt", Kind.UNRELATED), e("poi", Kind.UNRELATED),
         e("structures", Kind.UNRELATED), e("foreignEntities", Kind.UNRELATED), e("entitiesOnDisk", Kind.UNRELATED),
-        e("entitiesLoaded", Kind.UNRELATED), e("pendingEntityLoad", Kind.UNRELATED), e("loadToken", Kind.UNRELATED)));
+        e("entitiesLoaded", Kind.UNRELATED), e("pendingEntityLoad", Kind.UNRELATED), e("loadToken", Kind.UNRELATED),
+        // 사용자 블록 표시(저장 대상, 블록에서 파생 안 됨) — 칸 상태가 바뀌면 setBlock·원시 쓰기·들여오기가 그 칸 표시를 지운다
+        e("customBlocks", Kind.UNRELATED)));
 
     private static final Map<String, Kind> SECTION = new TreeMap<>(Map.ofEntries(
         e("AIR", Kind.FIXED), e("DEFAULT_DIRECT_BITS", Kind.FIXED),
@@ -86,21 +88,23 @@ class ChunkFieldCensusTest {
         e("scratch", Kind.FURNACE_CACHE),
         // 공개 스냅샷의 섹션 재사용 판정(N2b-3) — 들여오기가 섹션 내용을 갈면 반드시 올린다
         e("version", Kind.FURNACE_CACHE),
+        // 폭발이 읽는 공기 아님 비트 — 만든 때의 version 과 다르면 다시 만든다(들여오기는 version 을 올리므로 저절로 버려진다)
+        e("nonAirBits", Kind.FURNACE_CACHE), e("nonAirBitsVersion", Kind.FURNACE_CACHE),
         // 컬럼 소속·빛 작업 얼림 — 섹션을 갈아 끼울 때 attach/detach·ownSection 규칙을 따라야 한다
         e("owner", Kind.FURNACE_CACHE), e("ownerIndex", Kind.FURNACE_CACHE), e("lightFrozen", Kind.FURNACE_CACHE),
         // 얼림 수의 원자 접근 손잡이(T-197 — 다른 스레드가 녹인다)
         e("LIGHT_FROZEN", Kind.FIXED)));
 
     private static final Map<String, Kind> LIGHT = new TreeMap<>(Map.ofEntries(
-        e("MIN_SECTION", Kind.FIXED), e("SECTIONS", Kind.FIXED), e("MIN_Y", Kind.FIXED), e("MAX_Y", Kind.FIXED),
-        e("NO_BLOCKER", Kind.FIXED), e("LAYER_BYTES", Kind.FIXED), e("ZERO", Kind.FIXED), e("FULL", Kind.FIXED),
+        e("MIN_SECTION", Kind.FIXED), e("SECTIONS", Kind.FIXED), e("minSection", Kind.FIXED), e("sections", Kind.FIXED),
+        e("minY", Kind.FIXED), e("maxY", Kind.FIXED), e("noBlocker", Kind.FIXED), e("LAYER_BYTES", Kind.FIXED), e("ZERO", Kind.FIXED), e("FULL", Kind.FIXED),
         // 빛 배열·하늘빛 원천은 바닐라 DataLayer·ChunkSkyLightSources 와 같은 파생 상태 — 바닐라처럼 낡은 채로 둔다(D2 추천 A)
         e("sky", Kind.VANILLA_DERIVED), e("block", Kind.VANILLA_DERIVED), e("lowestSource", Kind.VANILLA_DERIVED),
         e("lightEnabled", Kind.UNRELATED),
         // 빛 작업 쓰기 사본 관리(T-064)
-        e("base", Kind.UNRELATED), e("ownSky", Kind.UNRELATED), e("ownBlock", Kind.UNRELATED),
-        // 공개 스냅샷과 나눠 쓰는 배열 표시(T-205) — 쓸 때 사본을 뜨게 할 뿐, adoptLayersFrom 이 지운다
-        e("viewSky", Kind.UNRELATED), e("viewBlock", Kind.UNRELATED)));
+        e("base", Kind.UNRELATED), e("OWN_SKY", Kind.FIXED), e("OWN_BLOCK", Kind.FIXED), e("VIEW_SKY", Kind.FIXED), e("VIEW_BLOCK", Kind.FIXED),
+        // 층마다의 표시: 사본이 바꿔 가진 층, 공개 스냅샷과 나눠 쓰는 층(T-205) — 쓸 때 사본을 뜨게 할 뿐, adoptLayersFrom 이 뒤쪽을 지운다
+        e("marks", Kind.UNRELATED)));
 
     private static Map.Entry<String, Kind> e(String k, Kind v) { return Map.entry(k, v); }
 

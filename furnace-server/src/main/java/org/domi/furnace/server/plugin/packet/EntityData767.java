@@ -139,7 +139,7 @@ public final class EntityData767 {
 
     private static Map<String, java.util.Set<String>> loadOwners() {
         Map<String, java.util.Set<String>> m = new HashMap<>();
-        try (var in = EntityData767.class.getClassLoader().getResourceAsStream("entity_data/owners-" + GameVersion.RESOURCE_TAG + ".txt")) {
+        try (var in = org.domi.furnace.server.data.BuiltinResources.stream("entity_data/owners-" + GameVersion.RESOURCE_TAG + ".txt")) {
             if (in == null) throw new IllegalStateException("entity_data/owners-" + GameVersion.RESOURCE_TAG + ".txt is missing");
             var r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
             for (String line; (line = r.readLine()) != null; ) {
@@ -156,7 +156,7 @@ public final class EntityData767 {
 
     private static Map<String, EntityDataType<?>[]> loadLayouts() {
         Map<String, EntityDataType<?>[]> m = new HashMap<>();
-        try (var in = EntityData767.class.getClassLoader().getResourceAsStream("entity_data/layouts-" + GameVersion.RESOURCE_TAG + ".txt")) {
+        try (var in = org.domi.furnace.server.data.BuiltinResources.stream("entity_data/layouts-" + GameVersion.RESOURCE_TAG + ".txt")) {
             if (in == null) throw new IllegalStateException("entity_data/layouts-" + GameVersion.RESOURCE_TAG + ".txt is missing");
             var r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
             for (String line; (line = r.readLine()) != null; ) {
@@ -417,21 +417,7 @@ public final class EntityData767 {
 
     /** API 입자 → 서버 입자 옵션(없는 종류·블록·아이템이면 IllegalArgumentException). */
     ParticleOptions particle(Particle p) {
-        if (!ParticleOptions.Registry.has(p.type())) throw new IllegalArgumentException("unknown particle type: " + p.type());
-        return switch (p) {
-            case Particle.Simple s -> new ParticleOptions.Simple(s.type());
-            case Particle.Block bl -> new ParticleOptions.Block(bl.type(), ApiConvert.stateId(bl.block(), blocks()));
-            case Particle.Dust d -> new ParticleOptions.Dust(d.red(), d.green(), d.blue(), d.scale());
-            case Particle.DustTransition d -> new ParticleOptions.DustTransition(d.fromRed(), d.fromGreen(), d.fromBlue(), d.toRed(), d.toGreen(), d.toBlue(), d.scale());
-            case Particle.Color c -> new ParticleOptions.Color(c.argb());
-            case Particle.Item i -> new ParticleOptions.Item(ApiConvert.item(i.item(), items()));
-            case Particle.SculkCharge s -> new ParticleOptions.SculkCharge(s.roll());
-            case Particle.Shriek s -> new ParticleOptions.Shriek(s.delay());
-            case Particle.Vibration v -> switch (v.destination()) {
-                case Particle.Vibration.BlockDestination bd -> ParticleOptions.Vibration.toBlock(bd.pos().x(), bd.pos().y(), bd.pos().z(), v.arrivalTicks());
-                case Particle.Vibration.EntityDestination ed -> ParticleOptions.Vibration.toEntity(ed.entityId(), ed.yOffset(), v.arrivalTicks());
-            };
-        };
+        return org.domi.furnace.server.plugin.ApiEffects.particleOf(p, blocks(), items());
     }
 
     /** 입자 한 개를 읽는다(종류 번호 + 종류별 옵션). */

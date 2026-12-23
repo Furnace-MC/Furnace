@@ -25,7 +25,6 @@ import org.domi.furnace.api.command.CommandSender;
 import org.domi.furnace.api.command.CommandSourceView;
 import org.domi.furnace.api.plugin.FurnacePlugin;
 import org.domi.furnace.api.profiler.Timing;
-import org.domi.furnace.api.text.NamedTextColor;
 import org.domi.furnace.api.text.Text;
 import org.domi.furnace.server.command.CommandSource;
 import org.domi.furnace.server.command.brigadier.ArgumentBuilder;
@@ -79,6 +78,7 @@ final class PluginCommandNodes {
 
     /** name 이 null 이면 명세 이름 그대로(정체 지도를 쓴다), 아니면 그 이름의 새 노드(자식은 지도를 쓴다). */
     CommandNode<CommandSource> build(CommandBuilder spec, String name) {
+        if (spec.serverNode() != null) return serverNode(spec.serverNode());
         if (name == null) {
             CommandNode<CommandSource> hit = built.get(spec);
             if (hit != null) return hit;
@@ -95,6 +95,15 @@ final class PluginCommandNodes {
         specs.put(node, spec);
         for (CommandBuilder child : spec.children()) node.addChild(build(child, null));
         return node;
+    }
+
+    /** 이미 있는 서버 노드 참조(루트는 "") — Paper unwrapNode 의 ShadowBrigNode·바닐라 루트 자리. 지도에 넣지 않는다(플러그인 것이 아니다). */
+    private CommandNode<CommandSource> serverNode(String name) {
+        var root = host.core().commands().getDispatcher().getRoot();
+        if (name.isEmpty()) return root;
+        CommandNode<CommandSource> n = root.getChild(name);
+        if (n == null) throw new IllegalArgumentException("no command named '" + name + "' in the server command tree");
+        return n;
     }
 
     /** 자식 없는 노드 하나(리다이렉트 대상은 먼저 만든다 — Paper simpleUnwrap 차례). */
@@ -198,16 +207,14 @@ final class PluginCommandNodes {
     // ---- 실행·수정자
 
     private int run(CommandBuilder.Executor ex, CommandContext<CommandSource> ctx) throws CommandSyntaxException {
-        CommandSender sender = host.sender(ctx.getSource());
-        if (CommandRegistryImpl.refuseDisabled(plugin, ctx, sender)) return 0;
+        if (CommandRegistryImpl.refuseDisabled(plugin, ctx)) return 0;
         long t0 = exec.start();
         try {
             return ex.run(context(ctx));
         } catch (CommandParseException e) {
             throw syntax(e);
         } catch (Throwable t) {
-            log.error("Command exception: /{}", ctx.getInput(), t);
-            sender.sendMessage(Text.translatable("command.failed").color(NamedTextColor.RED));
+            CommandRegistryImpl.reportFailure(ctx, t);
             return 0;
         } finally {
             exec.stop(t0);
@@ -232,10 +239,10 @@ final class PluginCommandNodes {
 
     private CommandSource toSource(CommandSource base, CommandSourceView v) { return toSource(host, base, v); }
 
-    /** 수정자가 돌려준 자리 → 서버 출처. 서버가 준 것이면 그대로, 아니면 원래 출처에 월드·좌표·시선·실행 엔티티만 바꾼다. */
+    /** 수정자가 돌려준 자리 → 서버 출처. 서버가 준 것이면 그대로, 아니면 바탕 자리(없으면 원래 출처)에 월드·좌표·시선·실행 엔티티와 따로 정한 권한 단계만 바꾼다. */
     static CommandSource toSource(PluginHost host, CommandSource base, CommandSourceView v) {
         if (v instanceof View sv) return sv.src;
-        CommandSource s = base;
+        CommandSource s = v.base() instanceof View from ? from.src : base;
         if (v.world() != null) {
             World w = v.world() instanceof WorldHandle wh ? wh.handle() : host.core().world(v.world().dimension());
             if (w == null) throw new IllegalArgumentException("unknown world: " + v.world().dimension());
@@ -243,10 +250,10 @@ final class PluginCommandNodes {
         }
         s = s.withPosition(v.x(), v.y(), v.z()).withRotation(v.yaw(), v.pitch());
         if (v.executor() != null) s = s.withEntity(rider(v.executor()));
-        return s;
+        return v.permissionLevel().isPresent() ? s.withPermission(v.permissionLevel().getAsInt()) : s;
     }
 
-    private static Rider rider(org.domi.furnace.api.entity.Entity e) {
+    static Rider rider(org.domi.furnace.api.entity.Entity e) {
         if (e instanceof PlayerHandle ph) return ph.handle();
         if (e instanceof EntityHandle eh && eh.tasks().owner() instanceof Entity se && !se.isRemoved()) return se;
         throw ChunkInternalsImpl.ForeignEntity.reject(e, "not an entity handle created by the Furnace server");
@@ -364,6 +371,7 @@ final class PluginCommandNodes {
         @Override public double z() { return src.z(); }
         @Override public float yaw() { return src.yRot(); }
         @Override public float pitch() { return src.xRot(); }
+        @Override public java.util.OptionalInt permissionLevel() { return java.util.OptionalInt.of(src.permissionLevel()); }
 
         @Override
         public org.domi.furnace.api.entity.Entity executor() {

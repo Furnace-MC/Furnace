@@ -27,23 +27,27 @@ public class CompatBlockData extends CraftBlockData {
     private static final java.util.Map<String, Class<? extends CompatBlockData>> SUBCLASSES = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicInteger GENERATED = new java.util.concurrent.atomic.AtomicInteger();
 
-    /** 속성 이름 → 붙일 Bukkit 인터페이스. 속성이 있는 블록만 그 인터페이스가 된다(instanceof 로 종류를 가르는 플러그인이 맞게). */
-    private static final java.util.Map<String, Class<?>> ROLE = java.util.Map.ofEntries(
-            java.util.Map.entry("age", org.bukkit.block.data.Ageable.class),
-            java.util.Map.entry("facing", org.bukkit.block.data.Directional.class),
-            java.util.Map.entry("level", org.bukkit.block.data.Levelled.class),
-            java.util.Map.entry("lit", org.bukkit.block.data.Lightable.class),
-            java.util.Map.entry("powered", org.bukkit.block.data.Powerable.class),
-            java.util.Map.entry("waterlogged", org.bukkit.block.data.Waterlogged.class),
-            java.util.Map.entry("half", org.bukkit.block.data.Bisected.class),
-            java.util.Map.entry("open", org.bukkit.block.data.Openable.class),
-            java.util.Map.entry("rotation", org.bukkit.block.data.Rotatable.class),
-            java.util.Map.entry("axis", org.bukkit.block.data.Orientable.class),
-            java.util.Map.entry("snowy", org.bukkit.block.data.Snowable.class));
+    /** 블록 → 붙일 Bukkit 하위 인터페이스(Paper 1.21.1 의 org.bukkit.craftbukkit.block.impl.Craft* 가 구현하는 것과 같다). */
+    private static final java.util.Map<String, String[]> ROLES = roles();
+
+    private static java.util.Map<String, String[]> roles() {
+        java.util.Map<String, String[]> out = new java.util.HashMap<>();
+        try (var in = CompatBlockData.class.getResourceAsStream("/blockdata-interfaces-1.21.1.tsv")) {
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                int tab = line.indexOf('\t');
+                if (line.startsWith("#") || tab < 0 || tab == line.length() - 1) continue;
+                out.put(line.substring(0, tab), java.util.Arrays.stream(line.substring(tab + 1).split(","))
+                        .map(n -> "org/bukkit/block/data/" + n.replace('.', '/')).toArray(String[]::new));
+            }
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        return out;
+    }
 
     /** 종류에 맞는 하위 클래스로 만든다(없으면 이 클래스 그대로). */
     static CompatBlockData make(org.domi.furnace.api.world.BlockData data, Set<String> specified) {
-        Class<? extends CompatBlockData> c = SUBCLASSES.computeIfAbsent(data.type(), t -> subclassFor(t, data));
+        Class<? extends CompatBlockData> c = SUBCLASSES.computeIfAbsent(data.type(), CompatBlockData::subclassFor);
         if (c == CompatBlockData.class) return new CompatBlockData(data, specified);
         try {
             return c.getDeclaredConstructor(org.domi.furnace.api.world.BlockData.class, Set.class).newInstance(data, specified);
@@ -52,22 +56,13 @@ public class CompatBlockData extends CraftBlockData {
         }
     }
 
-    private static Class<? extends CompatBlockData> subclassFor(String type, org.domi.furnace.api.world.BlockData sample) {
-        java.util.TreeSet<String> ifaces = new java.util.TreeSet<>();
-        var info = Compat.furnace().blockTypes().get(type);
-        for (var e : ROLE.entrySet()) {
-            if (!sample.properties().containsKey(e.getKey())) continue;
-            if (e.getKey().equals("half")) {
-                var vals = info.flatMap(t -> t.property("half")).map(pi -> pi.values()).orElse(java.util.List.of());
-                if (!(vals.contains("top") || vals.contains("upper"))) continue;
-            }
-            ifaces.add(e.getValue().getName().replace('.', '/'));
-        }
-        if (ifaces.isEmpty()) return CompatBlockData.class;
+    private static Class<? extends CompatBlockData> subclassFor(String type) {
+        String[] ifaces = ROLES.get(type);
+        if (ifaces == null) return CompatBlockData.class;
         String self = "org/domi/furnace/compat/paper/CompatBlockData$G" + GENERATED.incrementAndGet();
         String sup = "org/domi/furnace/compat/paper/CompatBlockData";
         org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(0);
-        cw.visit(org.objectweb.asm.Opcodes.V21, org.objectweb.asm.Opcodes.ACC_FINAL | org.objectweb.asm.Opcodes.ACC_SYNTHETIC, self, null, sup, ifaces.toArray(new String[0]));
+        cw.visit(org.objectweb.asm.Opcodes.V21, org.objectweb.asm.Opcodes.ACC_FINAL | org.objectweb.asm.Opcodes.ACC_SYNTHETIC, self, null, sup, ifaces);
         String desc = "(Lorg/domi/furnace/api/world/BlockData;Ljava/util/Set;)V";
         var mv = cw.visitMethod(0, "<init>", desc, null, null);
         mv.visitCode();
@@ -87,6 +82,8 @@ public class CompatBlockData extends CraftBlockData {
             throw new IllegalStateException("BlockData subclass " + self, e);
         }
     }
+
+    public boolean hasProp(String name) { return data.properties().containsKey(name); }
 
     /** 속성 값 문자열. 이 블록에 없으면 IllegalStateException. */
     public String rawProp(String name) {
@@ -115,6 +112,15 @@ public class CompatBlockData extends CraftBlockData {
         int max = Integer.MIN_VALUE;
         for (String v : propValues(name)) max = Math.max(max, Integer.parseInt(v));
         return max;
+    }
+
+    public int minProp(String name) { return propValues(name).stream().mapToInt(Integer::parseInt).min().orElseThrow(); }
+
+    /** prefix0 … prefix(n-1) 중 true 인 번호. */
+    public java.util.Set<Integer> trueIndexes(String prefix, int n) {
+        java.util.Set<Integer> out = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < n; i++) if (boolProp(prefix + i)) out.add(i);
+        return java.util.Collections.unmodifiableSet(out);
     }
 
     public boolean boolProp(String name) { return Boolean.parseBoolean(rawProp(name)); }
@@ -252,6 +258,13 @@ public class CompatBlockData extends CraftBlockData {
     public boolean requiresCorrectToolForDrops() {
         int id = stateIdOrNeg();
         return id >= 0 && org.domi.furnace.compat.nms.NmsChunks.bridge().stateRequiresCorrectTool(id);
+    }
+
+    /** Paper CraftBlockData.getDestroySpeed: 도구 규칙 속도, 1 보다 크면 considerEnchants 일 때 효율 인챈트 값을 더한다. */
+    @Override
+    public float getDestroySpeed(org.bukkit.inventory.ItemStack itemStack, boolean considerEnchants) {
+        Objects.requireNonNull(itemStack, "ItemStack cannot be null");
+        return org.domi.furnace.compat.nms.NmsChunks.bridge().destroySpeed(CompatItems.toFurnace(itemStack), stateIdOrNeg(), considerEnchants);
     }
 
     /** Paper CraftBlockData.isPreferredTool: 맞는 도구가 필요 없거나 그 도구가 맞는 도구. */

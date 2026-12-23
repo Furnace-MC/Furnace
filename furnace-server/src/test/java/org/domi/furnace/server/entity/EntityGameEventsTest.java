@@ -257,4 +257,136 @@ class EntityGameEventsTest {
         assertTrue(((AbstractArrow) src).vy() < 0, "아래로 쏜다");
         assertEquals(AbstractArrow.Pickup.DISALLOWED, ((AbstractArrow) src).pickup, "AbstractArrow.setOwner: 주인이 불길한 생성기면 줍기 불가");
     }
+
+    /** 마녀가 물약을 다 마실 때 WitchConsumePotionEvent(Paper): 처리기가 물약을 바꾸거나 취소할 수 있다(0 그대로, 1 다른 물약, 2 취소). */
+    @Test
+    void witchConsumePotionEventCanReplaceOrCancelTheEffects() {
+        int[] mode = {0};
+        int[] asked = {0};
+        var level = new org.domi.furnace.server.block.BlockPlacementTest.TestLevel() {
+            @Override public org.domi.furnace.server.plugin.GameEvents gameEvents() {
+                return new org.domi.furnace.server.plugin.GameEvents() {
+                    @Override public ItemStack witchConsumePotion(Witch w, ItemStack potion) {
+                        asked[0]++;
+                        return mode[0] == 2 ? null : mode[0] == 1 ? swiftness() : potion;
+                    }
+                };
+            }
+        };
+        Witch witch = (Witch) Entities.create(level, "minecraft:witch");
+        witch.moveTo(0.5, -60, 0.5, 0, 0);
+        level.addFreshEntity(witch);
+        org.domi.furnace.server.effect.MobEffect speed = org.domi.furnace.server.effect.MobEffect.SPEED, fire = org.domi.furnace.server.effect.MobEffect.FIRE_RESISTANCE;
+        for (int m = 0; m < 3; m++) {
+            mode[0] = m;
+            witch.removeAllEffects();
+            witch.setDrinkingPotion(potion("fire_resistance"));
+            witch.setUsingTime(0);
+            witch.aiStep();
+            assertEquals(m + 1, asked[0], "다 마실 때마다 한 번 묻는다");
+            assertEquals(m == 0, witch.hasEffect(fire), "그대로면 원래 물약 효과: " + m);
+            assertEquals(m == 1, witch.hasEffect(speed), "바꾸면 바뀐 물약 효과: " + m);
+            assertFalse(witch.isDrinkingPotion());
+        }
+    }
+
+    private static ItemStack potion(String id) {
+        return org.domi.furnace.server.item.ItemTools.with(item("potion", 1), "minecraft:potion_contents", java.util.Map.of("potion", "minecraft:" + id));
+    }
+
+    private static ItemStack swiftness() { return potion("swiftness"); }
+
+    /** 거북의 알 낳기(Paper TurtleStartDiggingEvent·TurtleLayEggEvent): 파기 취소는 상태가 안 켜지고, 알 개수를 바꾸거나 0 으로 취소할 수 있다. */
+    @Test
+    void turtleDiggingAndLayEggEventsCanCancelOrResize() throws Exception {
+        boolean[] allowDig = {false};
+        int[] layMode = {-1};   // -1 그대로, 0 취소, 그 밖은 그 개수
+        var level = new org.domi.furnace.server.block.BlockPlacementTest.TestLevel() {
+            @Override public org.domi.furnace.server.plugin.GameEvents gameEvents() {
+                return new org.domi.furnace.server.plugin.GameEvents() {
+                    @Override public boolean turtleStartDigging(Turtle t, org.domi.furnace.server.block.Pos pos) { return allowDig[0]; }
+                    @Override public int turtleLayEgg(Turtle t, org.domi.furnace.server.block.Pos pos, int eggs) { return layMode[0] < 0 ? eggs : layMode[0]; }
+                };
+            }
+        };
+        var ground = new org.domi.furnace.server.block.Pos(0, -61, 0);
+        level.setBlock(ground, org.domi.furnace.server.block.Blocks.get().defaultState("minecraft:sand"), 3);
+        Turtle turtle = (Turtle) Entities.create(level, "minecraft:turtle");
+        turtle.moveTo(0.5, -60, 0.5, 0, 0);
+        level.addFreshEntity(turtle);
+        turtle.setHasEgg(true);
+        var goal = new Turtle.TurtleLayEggGoal(turtle, 1.0);
+        var f = org.domi.furnace.server.entity.ai.goal.MoveToBlockGoal.class.getDeclaredField("blockPos");
+        f.setAccessible(true);
+        f.set(goal, ground);
+
+        goal.tick();
+        assertFalse(turtle.isLayingEgg(), "파기 시작을 취소하면 파는 상태가 켜지지 않는다");
+        assertEquals(0, turtle.layEggCounter);
+
+        allowDig[0] = true;
+        goal.tick();
+        assertTrue(turtle.isLayingEgg());
+
+        var eggPos = ground.above();
+        layMode[0] = 0;
+        turtle.layEggCounter = 1000;
+        goal.tick();
+        assertFalse(org.domi.furnace.server.block.B.is(level.getBlockState(eggPos), "minecraft:turtle_egg"), "취소하면 알을 놓지 않는다");
+        assertFalse(turtle.hasEgg(), "알 품기는 끝난다");
+
+        turtle.setHasEgg(true);
+        turtle.setLayingEgg(true);
+        layMode[0] = 3;
+        turtle.layEggCounter = 1000;
+        goal.tick();
+        assertTrue(org.domi.furnace.server.block.B.is(level.getBlockState(eggPos), "minecraft:turtle_egg"));
+        assertEquals(3, org.domi.furnace.server.block.B.prop("eggs").intValue(level.getBlockState(eggPos)), "처리기가 정한 알 개수");
+    }
+
+    /** 염료로 양 염색(DyeItem.interactLivingEntity)과 SheepDyeWoolEvent: 색이 바뀌고 염료가 줄며, 처리기가 색을 바꾸거나 취소할 수 있다. */
+    @Test
+    void sheepDyeChangesColorEventCanRecolorOrCancel() {
+        int[] mode = {0};   // 0 그대로, 1 색 바꾸기(빨강 → 파랑), 2 취소
+        var level = new org.domi.furnace.server.block.BlockPlacementTest.TestLevel() {
+            @Override public org.domi.furnace.server.plugin.GameEvents gameEvents() {
+                return new org.domi.furnace.server.plugin.GameEvents() {
+                    @Override public int sheepDyeWool(Player player, Sheep sheep, int color) {
+                        return mode[0] == 2 ? -1 : mode[0] == 1 ? DyeColor.BLUE.id() : color;
+                    }
+                };
+            }
+        };
+        var host = new EntityInventoryMenuTest.Host();
+        Player p = new Player(951, UUID.randomUUID(), "p", new EmbeddedChannel());
+        p.vitals().env(new PlayerVitalsTest.TestEnv());
+        p.teleporter(t -> {});
+        p.applyMove(2.5, -60, 0.5, 0.0F, 0.0F, true);
+        p.currentLevel = level;
+        p.inventoryHost(host);
+        Sheep sheep = (Sheep) Entities.create(level, "minecraft:sheep");
+        sheep.moveTo(0.5, -60, 0.5, 0, 0);
+        level.addFreshEntity(sheep);
+        sheep.setColor(DyeColor.WHITE);
+        var inv = p.inventory();
+        int slot = inv.heldWindowSlot();
+        inv.set(slot, item("red_dye", 3));
+
+        assertTrue(sheep.interact(p, 0, inv.get(slot), null));
+        assertEquals(DyeColor.RED, sheep.getColor());
+        assertEquals(2, inv.get(slot).count(), "염료가 하나 줄었다");
+
+        assertFalse(sheep.interact(p, 0, inv.get(slot), null), "같은 색이면 아무 일도 없다");
+
+        mode[0] = 1;
+        inv.set(slot, item("green_dye", 2));
+        assertTrue(sheep.interact(p, 0, inv.get(slot), null));
+        assertEquals(DyeColor.BLUE, sheep.getColor(), "처리기가 바꾼 색");
+
+        mode[0] = 2;
+        inv.set(slot, item("black_dye", 2));
+        sheep.interact(p, 0, inv.get(slot), null);
+        assertEquals(DyeColor.BLUE, sheep.getColor(), "취소하면 색이 그대로");
+        assertEquals(2, inv.get(slot).count(), "취소하면 염료도 그대로");
+    }
 }

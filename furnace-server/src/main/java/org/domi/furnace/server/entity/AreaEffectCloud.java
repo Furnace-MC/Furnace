@@ -215,17 +215,21 @@ public class AreaEffectCloud extends Entity {
         List<Object> targets = new ArrayList<>();
         for (Entity e : level.getEntities(this, boundingBox(), en -> en instanceof LivingEntity le && le.isAffectedByPotions())) targets.add(e);
         level.forEachPlayerIn(boundingBox(), p -> { if (!(p.vitals().health() <= 0.0F)) targets.add(p); });   // 죽어 가는 대상은 건너뜀(isAffectedByPotions)
+        List<Rider> hit = new ArrayList<>();
         for (Object t : targets) {
             if (victims.containsKey(t)) continue;
             if (t instanceof LivingEntity le && effects.stream().noneMatch(le::canBeAffected)) continue;   // 걸 수 있는 효과가 하나도 없으면(언데드의 재생·독 등)
             double tx = t instanceof Player p ? p.x() : ((Entity) t).x(), tz = t instanceof Player p ? p.z() : ((Entity) t).z();
             double dx = tx - x(), dz = tz - z();
             if (dx * dx + dz * dz > radius * radius) continue;
+            hit.add((Rider) t);
+        }
+        // Paper AreaEffectCloudApplyEvent: 닿은 것들을 먼저 모아 한 번 알리고, 남은 것에만 건다(취소면 빈 목록)
+        for (Rider t : targets.isEmpty() ? hit : level.gameEvents().cloudApply(this, hit)) {
             victims.put(t, tickCount + reapplicationDelay);
             for (MobEffectInstance mi : effects) {
                 if (mi.effect().isInstantaneous()) {
-                    if (t instanceof Player p) p.vitals().applyInstantaneousEffect(mi.effect(), mi.amplifier(), 0.5);
-                    else mi.effect().applyInstantenousEffect(((LivingEntity) t).effectHost(), mi.amplifier(), 0.5);
+                    ThrownPotion.applyInstant(t, mi, 0.5, this, getOwner());   // 즉시 피해는 indirectMagic(구름, 주인)
                 } else if (t instanceof Player p) {
                     p.vitals().addEffect(new MobEffectInstance(mi), org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.AREA_EFFECT_CLOUD);
                 } else {
@@ -265,6 +269,31 @@ public class AreaEffectCloud extends Entity {
         if (ownerUUID != null) tag.putIntArray("Owner", new int[] {(int) (ownerUUID.getMostSignificantBits() >> 32), (int) ownerUUID.getMostSignificantBits(), (int) (ownerUUID.getLeastSignificantBits() >> 32), (int) ownerUUID.getLeastSignificantBits()});
     }
 
+    /** 호환 계층(바닐라 필드 {@code potionContents}): 저장 모양 그대로. */
+    public NbtCompound potionContentsTag() { return savePotionContents(); }
+
+    /** 호환 계층(바닐라 필드 대입): 내용만 바꾸고 입자 색은 그대로 둔다(색은 updateColor 의 몫). 모르는 물약은 IllegalArgumentException. */
+    public void potionContentsTag(NbtCompound c) {
+        String id = potionId(c);
+        if (id != null && !Potions.exists(id)) throw new IllegalArgumentException("unknown potion " + id);
+        potion = id;
+        effects.clear();
+        effects.addAll(customEffects(c));
+        customColor = customColor(c);
+    }
+
+    private static String potionId(NbtCompound c) { return c.tags().get("potion") instanceof String s ? (s.indexOf(':') < 0 ? "minecraft:" + s : s) : null; }
+
+    private static Integer customColor(NbtCompound c) { return c.tags().get("custom_color") instanceof Number n ? n.intValue() : null; }
+
+    private static List<MobEffectInstance> customEffects(NbtCompound c) {
+        List<MobEffectInstance> custom = new ArrayList<>();
+        if (c.tags().get("custom_effects") instanceof NbtList l) {
+            for (Object o : l.items()) if (o instanceof NbtCompound ec && MobEffectInstance.load(ec) instanceof MobEffectInstance mi) custom.add(mi);
+        }
+        return custom;
+    }
+
     /** PotionContents.CODEC 저장 모양: {potion, custom_color, custom_effects}. */
     private NbtCompound savePotionContents() {
         NbtCompound c = new NbtCompound();
@@ -297,14 +326,9 @@ public class AreaEffectCloud extends Entity {
             String id = ps.indexOf(':') < 0 ? "minecraft:" + ps : ps;
             setPotionContents(Potions.exists(id) ? id : null, new ArrayList<>(), null);
         } else if (tag.tags().get("potion_contents") instanceof NbtCompound pc) {
-            String id = pc.tags().get("potion") instanceof String s ? (s.indexOf(':') < 0 ? "minecraft:" + s : s) : null;
+            String id = potionId(pc);
             if (id != null && !Potions.exists(id)) id = null;
-            Integer col = pc.tags().get("custom_color") instanceof Number n ? n.intValue() : null;
-            List<MobEffectInstance> custom = new ArrayList<>();
-            if (pc.tags().get("custom_effects") instanceof NbtList l) {
-                for (Object o : l.items()) if (o instanceof NbtCompound ec && MobEffectInstance.load(ec) instanceof MobEffectInstance mi) custom.add(mi);
-            }
-            setPotionContents(id, custom, col);
+            setPotionContents(id, customEffects(pc), customColor(pc));
         }
         if (tag.tags().get("Owner") instanceof int[] u && u.length == 4) {
             ownerUUID = new UUID((long) u[0] << 32 | u[1] & 0xFFFFFFFFL, (long) u[2] << 32 | u[3] & 0xFFFFFFFFL);

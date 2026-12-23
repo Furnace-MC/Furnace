@@ -51,7 +51,28 @@ public interface Furnace {
     /** 전리품 상자 다시 채우기 설정(Paper lootables.*). 서버가 알려 주지 않으면 Paper 기본값. */
     default org.domi.furnace.api.world.LootableRules lootableRules() { return org.domi.furnace.api.world.LootableRules.PAPER_DEFAULT; }
 
+    /** 데이터 팩 전리품 표를 굴리거나 상자를 채운다({@link org.domi.furnace.api.loot.LootTables}). */
+    default org.domi.furnace.api.loot.LootTables lootTables() { throw new UnsupportedOperationException("lootTables"); }
+
+    /** 아이템 동작 등록({@link org.domi.furnace.api.item.ItemBehaviors}) — 아이템 종류나 사용자 아이템 키에 사용·공격·캐기·틱 처리기를 붙인다. */
+    default org.domi.furnace.api.item.ItemBehaviors itemBehaviors() { throw new UnsupportedOperationException("itemBehaviors"); }
+
+    /** 마법부여에 코드 효과 걸기(맞힐 때·캘 때·틱마다). 마법부여는 부트스트랩의 {@code GameRegistrar#enchantment} 로 만든다. */
+    default org.domi.furnace.api.item.EnchantmentBehaviors enchantmentBehaviors() { throw new UnsupportedOperationException("enchantmentBehaviors"); }
+
+    /** 사용자 아이템 종류({@link org.domi.furnace.api.item.custom.CustomItems}) — 이름·텍스처·최대 개수·동작을 한 번에 등록하고 키로 꺼낸다. */
+    default org.domi.furnace.api.item.custom.CustomItems customItems() { throw new UnsupportedOperationException("customItems"); }
+
     String version();
+
+    /** "여기서 부수기·놓기·공격할 수 있나" 묻기({@link org.domi.furnace.api.protection.Protection}). */
+    default org.domi.furnace.api.protection.Protection protection() { throw new UnsupportedOperationException("protection"); }
+
+    /** 속성 상한 올리기({@link org.domi.furnace.api.entity.attribute.AttributeLimits}). 부르지 않으면 바닐라 범위다. */
+    default org.domi.furnace.api.entity.attribute.AttributeLimits attributeLimits() { throw new UnsupportedOperationException("attributeLimits"); }
+
+    /** 플러그인끼리 값을 함께 읽는 저장소({@link org.domi.furnace.api.service.SharedData}). */
+    default org.domi.furnace.api.service.SharedData sharedData() { throw new UnsupportedOperationException("sharedData"); }
 
     /** "1.21.1". */
     String minecraftVersion();
@@ -171,8 +192,17 @@ public interface Furnace {
     /** 서버가 저장하는 이름 붙은 보스바(/bossbar). 서버가 주지 않으면 UnsupportedOperationException. */
     default org.domi.furnace.api.bossbar.ServerBossBars serverBossBars() { throw new UnsupportedOperationException("serverBossBars"); }
 
+    /** 점수판 팀·플레이어별 점수판({@link org.domi.furnace.api.scoreboard.Scoreboards}). */
+    default org.domi.furnace.api.scoreboard.Scoreboards scoreboards() { throw new UnsupportedOperationException("scoreboards"); }
+
     /** 서버 틱 제어(/tick 과 같은 상태). 서버가 주지 않으면 UnsupportedOperationException. */
     default org.domi.furnace.api.world.TickControl tickControl() { throw new UnsupportedOperationException("tickControl"); }
+
+    /** 틱 구역 — 영역 하나만 얼리기·무작위 틱 속도({@link org.domi.furnace.api.world.TickZones}). 서버가 주지 않으면 UnsupportedOperationException. */
+    default org.domi.furnace.api.world.TickZones tickZones() { throw new UnsupportedOperationException("tickZones"); }
+
+    /** 지도 만들기·칠하기·사람별 그림({@link org.domi.furnace.api.map.Maps}). */
+    default org.domi.furnace.api.map.Maps maps() { throw new UnsupportedOperationException("maps"); }
 
     CommandSender console();
 
@@ -190,6 +220,21 @@ public interface Furnace {
 
     /** 레시피 레지스트리(데이터 팩 + 플러그인). */
     org.domi.furnace.api.recipe.RecipeRegistry recipes();
+
+    /** 플러그인 양조 레시피({@link org.domi.furnace.api.recipe.BrewingRecipes}). */
+    default org.domi.furnace.api.recipe.BrewingRecipes brewing() { throw new UnsupportedOperationException("brewing"); }
+
+    /** 사용자 엔티티 종류({@link org.domi.furnace.api.entity.custom.CustomEntities}) — 바닐라 바탕 종류 위에 플러그인 동작을 얹는다. */
+    default org.domi.furnace.api.entity.custom.CustomEntities customEntities() { throw new UnsupportedOperationException("customEntities"); }
+
+    /** 바닐라 블록 종류의 무작위·예약 틱, 이웃 갱신, 오른쪽 클릭, 디딤에 코드를 끼운다. */
+    default org.domi.furnace.api.world.BlockHooks blockHooks() { throw new UnsupportedOperationException("blockHooks"); }
+
+    /** 사용자 블록 종류({@link org.domi.furnace.api.world.custom.CustomBlocks}) — 바닐라 바탕 상태 위에 플러그인 동작을 얹는다. */
+    default org.domi.furnace.api.world.custom.CustomBlocks customBlocks() { throw new UnsupportedOperationException("customBlocks"); }
+
+    /** 아이템별 발사기 동작({@link org.domi.furnace.api.item.DispenseBehaviors}). */
+    default org.domi.furnace.api.item.DispenseBehaviors dispenseBehaviors() { throw new UnsupportedOperationException("dispenseBehaviors"); }
 
     FurnaceScheduler scheduler();
 
@@ -270,6 +315,12 @@ public interface Furnace {
 
     /** 서버를 정상 종료한다(/stop 과 같다). */
     void shutdown();
+
+    /**
+     * {@link #shutdown()} 처럼 플러그인 끄기·저장을 마친 뒤 그 종료 코드(0~255)로 끝낸다. 0 이 아닌 값으로 "비정상이라 끈다"·"다시 켜 달라"를
+     * 실행 스크립트나 감시 도구에 알린다.
+     */
+    default void shutdown(int exitCode) { throw new UnsupportedOperationException("shutdown(int)"); }
 
     /**
      * 서버가 시작한 뒤 센 서버 틱 번호(바닐라 MinecraftServer.tickCount. 틱 머리에서 하나 오르며 0 부터 센다). 저장되지 않고 /tick freeze 중에도 오른다.
@@ -361,6 +412,9 @@ public interface Furnace {
     /** furnace.properties 의 bungeecord(BungeeCord 레거시 IP 포워딩, Spigot settings.bungeecord)가 켜졌는가. */
     default boolean bungeeCordForwarding() { return false; }
 
+    /** furnace.properties {@code commands.send-namespaced}: 접속자에게 "minecraft:이름" 별칭도 보내는가(Paper spigot.yml 과 같은 뜻). */
+    default boolean sendNamespacedCommands() { return true; }
+
     /** server.properties 의 online-mode(접속할 때 Mojang 세션 인증을 하는가). 프록시 뒤라 false 로 둔 서버면 false. */
     default boolean onlineMode() { throw new UnsupportedOperationException("onlineMode"); }
 
@@ -384,4 +438,12 @@ public interface Furnace {
 
     /** 플러그인 번역 서비스(번역 파일 등록, 받는 사람 언어로 렌더링). */
     default org.domi.furnace.api.text.translation.TranslationService translations() { throw new UnsupportedOperationException("translations"); }
+
+    /**
+     * 서버 전체를 다시 읽는다(/reload confirm, Bukkit Server.reload): 설정 → 데이터 팩 → 플러그인 전체 → ServerLoadEvent(다시 읽기).
+     * 전역 스레드의 다음 차례에 돌고, 끝나면 완료된다.
+     */
+    default java.util.concurrent.CompletableFuture<Void> reload() {
+        return java.util.concurrent.CompletableFuture.failedFuture(new UnsupportedOperationException("reload"));
+    }
 }

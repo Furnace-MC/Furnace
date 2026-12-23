@@ -1,6 +1,7 @@
 // 엔티티(크리퍼, TNT, 화염구, 위더 등)가 일으킨 폭발이 블록을 부수기 직전에 폭발 region 스레드에서 불린다.
 // 엔티티 피해와 밀림은 이미 끝났다(Bukkit 과 같다). blocks() 는 고칠 수 있는 목록이다.
 // 취소하면 블록을 하나도 부수지 않고 폭발 패킷도 보내지 않는다.
+// 엔더 드래곤이 날면서 벽을 부술 때도 불린다(yield 0 — 올리면 그 비율로 전리품이 떨어진다).
 // 블록을 부수지 않는 폭발(mobGriefing 이 거짓인 경우 등)은 부르지 않는다.
 package org.domi.furnace.api.event.entity;
 
@@ -45,8 +46,11 @@ public final class EntityExplodeEvent extends EntityEvent implements Cancellable
         this.result = result;
     }
 
-    /** 블록이 부서질 때 남는 비율(DESTROY_WITH_DECAY 는 1/반지름, 그 밖은 1). 서버는 읽기만 하므로 고쳐도 적용하지 않는다. */
+    /** 블록이 부서질 때 남는 비율(DESTROY_WITH_DECAY 는 1/반지름, 그 밖은 1). 1 아래면 부서진 블록 드롭이 1/yield 반경 폭발처럼 줄어든다(Paper). */
     public float yield() { return yield; }
+
+    /** Paper setYield: 서버가 이 값으로 드롭을 정한다(1 이상이면 줄지 않는다). */
+    public void setYield(float yield) { this.yield = yield; }
 
     /** 폭발의 블록 상호작용(KEEP, DESTROY, DESTROY_WITH_DECAY, TRIGGER_BLOCK). 기본은 DESTROY. */
     public String result() { return result; }

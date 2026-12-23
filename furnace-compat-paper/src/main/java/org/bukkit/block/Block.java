@@ -50,6 +50,13 @@ public interface Block extends org.bukkit.metadata.Metadatable {
 
     BlockData getBlockData();
 
+    /** Paper: 이 도구로 캐면 드롭이 나오는 알맞은 도구인가(BlockData#isPreferredTool 과 같다). */
+    default boolean isPreferredTool(org.bukkit.inventory.ItemStack tool) { return getBlockData().isPreferredTool(tool); }
+
+    /** Paper(옛 API): 옛 데이터 값(CraftLegacy 표 — 방향·색·나이 등). 표에 없는 상태는 0. */
+    @Deprecated
+    default byte getData() { return org.domi.furnace.compat.paper.LegacyBlockData.of(getBlockData().getAsString()); }
+
     /** 이 칸의 지금 상태 스냅숏(블록 엔티티 내용은 담지 않는다). */
     BlockState getState();
 
@@ -67,6 +74,9 @@ public interface Block extends org.bukkit.metadata.Metadatable {
 
     /** 블록빛. 소유 스레드 전용. */
     byte getLightFromBlocks();
+
+    /** 뼛가루 하나를 쓴 것처럼 자라게 한다(Paper). 소유 스레드 전용. */
+    boolean applyBoneMeal(org.bukkit.block.BlockFace face);
 
     /** 도구 없이 부순다(도구 검사 없음, 효과·경험치 없음). 소유 스레드 전용. */
     boolean breakNaturally();
@@ -91,7 +101,7 @@ public interface Block extends org.bukkit.metadata.Metadatable {
     /** 이웃 갱신을 하며 기본 상태로 바꾼다. 블록이 아닌 종류면 IllegalArgumentException, 청크가 로드돼 있지 않으면 IllegalStateException. */
     void setType(Material type);
 
-    /** applyPhysics 가 거짓이면(이웃 갱신 없이 바꾸기) UnsupportedFeature — Furnace 의 setBlock 은 항상 이웃을 갱신한다. */
+    /** applyPhysics 가 거짓이면 Paper 처럼 이웃·모양 갱신과 놓기 반응(onPlace) 없이 바꾸고 클라이언트에만 알린다. */
     void setType(Material type, boolean applyPhysics);
 
     void setBlockData(BlockData data);
@@ -157,6 +167,12 @@ public interface Block extends org.bukkit.metadata.Metadatable {
     boolean canPlace(BlockData data);
 
     float getBreakSpeed(org.bukkit.entity.Player player);
+
+    /** Paper: 도구로 이 블록을 캘 때의 속도(효율 인챈트 없이). */
+    default float getDestroySpeed(org.bukkit.inventory.ItemStack itemStack) { return getBlockData().getDestroySpeed(itemStack); }
+
+    /** Paper: 도구로 이 블록을 캘 때의 속도. considerEnchants 면 효율 인챈트를 더한다. */
+    default float getDestroySpeed(org.bukkit.inventory.ItemStack itemStack, boolean considerEnchants) { return getBlockData().getDestroySpeed(itemStack, considerEnchants); }
 
     boolean isValidTool(org.bukkit.inventory.ItemStack itemStack);
 

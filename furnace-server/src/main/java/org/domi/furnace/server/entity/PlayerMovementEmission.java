@@ -136,19 +136,26 @@ public final class PlayerMovementEmission {
 
     /** 발밑 블록의 stepOn 중 플레이어에게 의미 있는 것(조각 감지기 STEP 진동·비명체 비명·레드스톤 광석 켜기·거북 알 깨기·마그마 피해). */
     private static void stepOn(ChunkLevel level, Pos pos, int state, Player p, double x, double y, double z) {
+        var custom = org.domi.furnace.server.block.CustomBlockHooks.get();   // 사용자 블록이면 그 동작(바탕 블록의 디딤 반응 대신)
+        if (custom != null && custom.carrier(state)) {
+            var entry = level.customBlockAt(pos);
+            if (entry != null && custom.playerStepOn(level, pos, entry, state, p)) return;
+        }
+        var hook = org.domi.furnace.server.block.VanillaBlockHooks.of(state);
+        if (hook != null && hook.playerStepOn(level, pos, state, p)) return;
         int b = B.block(state);
         if (b == SCULK_SENSOR || b == CALIBRATED) {
             org.domi.furnace.server.block.types.SculkSensorBlock.stepOnBy(level, pos, state, p, new Vec3(x, y, z));
         } else if (b == SHRIEKER) {
             org.domi.furnace.server.block.types.SculkShriekerBlock.stepOnBy(level, pos, state, p);
         } else if (B.behavior(state) instanceof org.domi.furnace.server.block.types.MagmaBlock) {
-            // MagmaBlock.stepOn: 웅크리지 않은 생물에게 hot_floor 1. 서리 보행자 장화는 damage_immunity(burn_from_stepping)로 면역
-            if (!p.sneaking() && org.domi.furnace.server.item.ItemTools.enchantmentLevel(p.equipment(EquipmentSlot.FEET), "minecraft:frost_walker") <= 0)
-                p.vitals().hurt(org.domi.furnace.server.entity.damage.DamageType.byKey("hot_floor"), 1.0F);
+            // MagmaBlock.stepOn: 웅크리지 않은 생물에게 hot_floor 1(차가운 걸음 부츠는 isInvulnerableTo 가 막는다)
+            if (!p.sneaking())
+                org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.block(pos), () -> p.vitals().hurt(org.domi.furnace.server.entity.damage.DamageType.byKey("hot_floor"), 1.0F));
         } else if (B.behavior(state) instanceof org.domi.furnace.server.block.types.RedStoneOreBlock) {
             org.domi.furnace.server.block.types.RedStoneOreBlock.stepOnBy(level, pos, state, p.sneaking(), p);
         } else if (B.behavior(state) instanceof org.domi.furnace.server.block.types.TurtleEggBlock egg) {
-            egg.stepOnPlayer(level, pos, state, p.sneaking());
+            egg.stepOnPlayer(level, pos, state, p.sneaking(), p);
         }
     }
 }

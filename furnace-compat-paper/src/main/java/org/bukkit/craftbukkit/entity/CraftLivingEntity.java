@@ -188,6 +188,137 @@ public class CraftLivingEntity extends CraftEntity implements LivingEntity {
     @Override
     public boolean isCollidable() { return EntityStates.read(furnaceHandle(), LivingEntityState.class, LivingEntityState::isCollidable, true, "LivingEntity#isCollidable"); }
 
+    // ---- 시선 엔티티(Paper CraftLivingEntity.rayTraceEntity — 서버 쪽 판정은 World#targetEntityNow)
+
+    /** Paper: 엔티티를 먼저 찾고, 블록을 무시하지 않으면 블록 맞은 점이 엔티티보다 같거나 가까울 때 null(못 맞춘 블록 광선은 끝점까지의 거리). */
+    private org.domi.furnace.api.world.EntityRayHit rayTraceEntity(int maxDistance, boolean ignoreBlocks) {
+        var world = org.domi.furnace.compat.paper.Compat.world(furnaceHandle().location().world());
+        var hit = ((org.bukkit.craftbukkit.CraftWorld) world).furnaceHandle().targetEntityNow(furnaceHandle(), maxDistance);
+        if (hit.isEmpty()) return null;
+        var h = hit.get();
+        if (!ignoreBlocks) {
+            var eye = getEyeLocation();
+            var blocks = rayTraceBlocks(maxDistance, org.bukkit.FluidCollisionMode.NEVER);
+            double blockSq = blocks != null ? eye.toVector().distanceSquared(blocks.getHitPosition()) : (double) maxDistance * maxDistance;
+            double entitySq = eye.toVector().distanceSquared(new org.bukkit.util.Vector(h.x(), h.y(), h.z()));
+            if (blockSq <= entitySq) return null;
+        }
+        return h;
+    }
+
+    @Override
+    public org.bukkit.entity.Entity getTargetEntity(int maxDistance, boolean ignoreBlocks) {
+        var h = rayTraceEntity(maxDistance, ignoreBlocks);
+        return h == null ? null : org.domi.furnace.compat.paper.Compat.entity(h.entity());
+    }
+
+    @Override
+    public com.destroystokyo.paper.entity.TargetEntityInfo getTargetEntityInfo(int maxDistance, boolean ignoreBlocks) {
+        var h = rayTraceEntity(maxDistance, ignoreBlocks);
+        return h == null ? null : new com.destroystokyo.paper.entity.TargetEntityInfo(org.domi.furnace.compat.paper.Compat.entity(h.entity()), new org.bukkit.util.Vector(h.x(), h.y(), h.z()));
+    }
+
+    @Override
+    public org.bukkit.util.RayTraceResult rayTraceEntities(int maxDistance, boolean ignoreBlocks) {
+        var h = rayTraceEntity(maxDistance, ignoreBlocks);
+        return h == null ? null : new org.bukkit.util.RayTraceResult(new org.bukkit.util.Vector(h.x(), h.y(), h.z()), org.domi.furnace.compat.paper.Compat.entity(h.entity()));
+    }
+
+    @Override
+    public <T> T getMemory(org.bukkit.entity.memory.MemoryKey<T> memoryKey) { return org.domi.furnace.compat.paper.CompatMemories.get(furnaceHandle(), memoryKey); }
+
+    @Override
+    public <T> void setMemory(org.bukkit.entity.memory.MemoryKey<T> memoryKey, T memoryValue) { org.domi.furnace.compat.paper.CompatMemories.set(furnaceHandle(), memoryKey, memoryValue); }
+
+    // ---- 소리(Paper: 바닐라 getHurtSound(generic)·getDeathSound·getFallSounds). 플레이어는 상태 손잡이가 없어 바닐라 Player 의 소리 이름을 쓴다.
+
+    private static org.bukkit.Sound soundOf(String name) { return name == null ? null : org.bukkit.Sound.byKey(org.bukkit.NamespacedKey.fromString(name)); }
+
+    @Override
+    public org.bukkit.Sound getHurtSound() {
+        if (furnaceHandle() instanceof org.domi.furnace.api.entity.Player) return soundOf("minecraft:entity.player.hurt");
+        return soundOf(EntityStates.read(furnaceHandle(), LivingEntityState.class, LivingEntityState::hurtSound, null, "LivingEntity#getHurtSound"));
+    }
+
+    @Override
+    public org.bukkit.Sound getDeathSound() {
+        if (furnaceHandle() instanceof org.domi.furnace.api.entity.Player) return soundOf("minecraft:entity.player.death");
+        return soundOf(EntityStates.read(furnaceHandle(), LivingEntityState.class, LivingEntityState::deathSound, null, "LivingEntity#getDeathSound"));
+    }
+
+    private org.bukkit.Sound fall(boolean big) {
+        if (furnaceHandle() instanceof org.domi.furnace.api.entity.Player) return soundOf(big ? "minecraft:entity.player.big_fall" : "minecraft:entity.player.small_fall");
+        return soundOf(EntityStates.read(furnaceHandle(), LivingEntityState.class, s -> s.fallSound(big), null, "LivingEntity#getFallDamageSound"));
+    }
+
+    // Paper LivingEntity#getDrinkingSound0·getEatingSound0: 종류별 재정의(떠돌이 상인·여우·스니퍼·염소·아르마딜로) 뒤 아이템의 소리.
+    @Override
+    public org.bukkit.Sound getDrinkingSound(org.bukkit.inventory.ItemStack itemStack) {
+        com.google.common.base.Preconditions.checkArgument(itemStack != null, "itemStack must not be null");
+        if (getType() == org.bukkit.entity.EntityType.WANDERING_TRADER) {
+            return itemStack.getType() == org.bukkit.Material.MILK_BUCKET ? org.bukkit.Sound.ENTITY_WANDERING_TRADER_DRINK_MILK : org.bukkit.Sound.ENTITY_WANDERING_TRADER_DRINK_POTION;
+        }
+        return itemStack.getType() == org.bukkit.Material.HONEY_BOTTLE ? org.bukkit.Sound.ITEM_HONEY_BOTTLE_DRINK : org.bukkit.Sound.ENTITY_GENERIC_DRINK;
+    }
+
+    @Override
+    public org.bukkit.Sound getEatingSound(org.bukkit.inventory.ItemStack itemStack) {
+        com.google.common.base.Preconditions.checkArgument(itemStack != null, "itemStack must not be null");
+        org.bukkit.entity.EntityType type = getType();
+        if (type == org.bukkit.entity.EntityType.FOX) return org.bukkit.Sound.ENTITY_FOX_EAT;
+        if (type == org.bukkit.entity.EntityType.SNIFFER) return org.bukkit.Sound.ENTITY_SNIFFER_EAT;
+        if (type == org.bukkit.entity.EntityType.ARMADILLO) return org.bukkit.Sound.ENTITY_ARMADILLO_EAT;
+        if (this instanceof org.bukkit.entity.Goat goat) return goat.isScreaming() ? org.bukkit.Sound.ENTITY_GOAT_SCREAMING_EAT : org.bukkit.Sound.ENTITY_GOAT_EAT;
+        return itemStack.getType() == org.bukkit.Material.HONEY_BOTTLE ? org.bukkit.Sound.ITEM_HONEY_BOTTLE_DRINK : org.bukkit.Sound.ENTITY_GENERIC_EAT;
+    }
+
+    // Paper damageItemStack: CraftItemStack 은 그 자리에서 깎고, 일반 ItemStack 은 원본을 두고 깎은 새 것을 돌려준다.
+    @Override
+    public org.bukkit.inventory.ItemStack damageItemStack(org.bukkit.inventory.ItemStack stack, int amount) {
+        var in = org.domi.furnace.compat.paper.CompatItems.toFurnace(stack);
+        if (in.isEmpty()) return stack;
+        var at = getLocation();   // 다른 region 스레드에서 불러도 주인 region 에서 깎고 결과를 기다린다
+        var out = org.domi.furnace.compat.nms.NmsOwner.call(((org.bukkit.craftbukkit.CraftWorld) getWorld()).furnaceHandle(), at.getBlockX(), at.getBlockY(), at.getBlockZ(), "LivingEntity#damageItemStack",
+                () -> lv(v -> v.damageItemStack(in, amount), in, "LivingEntity#damageItemStack"));
+        var result = org.domi.furnace.compat.paper.CompatItems.copyOf(out);
+        if (!(stack instanceof org.bukkit.craftbukkit.inventory.CraftItemStack)) return result;
+        if (!out.isEmpty()) stack.setItemMeta(result.getItemMeta());
+        stack.setAmount(out.isEmpty() ? 0 : out.amount());
+        return stack;
+    }
+
+    @Override
+    public void damageItemStack(org.bukkit.inventory.EquipmentSlot slot, int amount) {
+        String name = switch (slot.name()) { case "HAND" -> "mainhand"; case "OFF_HAND" -> "offhand"; default -> slot.name().toLowerCase(java.util.Locale.ROOT); };
+        lvWrite(s -> s.damageEquipment(name, amount), "LivingEntity#damageItemStack");
+    }
+
+    @Override
+    public org.bukkit.Sound getFallDamageSound(int fallHeight) { return fall(fallHeight > 4); }
+
+    @Override
+    public org.bukkit.Sound getFallDamageSoundSmall() { return fall(false); }
+
+    @Override
+    public org.bukkit.Sound getFallDamageSoundBig() { return fall(true); }
+
+    /** Paper: getHandle().canUseSlot(CraftEquipmentSlot.getNMS(slot)). 플레이어는 상태 손잡이가 없어 바닐라 Player.canUseSlot(body 만 불가)을 그대로 쓴다. */
+    @Override
+    public boolean canUseEquipmentSlot(org.bukkit.inventory.EquipmentSlot slot) {
+        java.util.Objects.requireNonNull(slot, "slot");
+        String name = switch (slot) {
+            case HAND -> "mainhand";
+            case OFF_HAND -> "offhand";
+            case FEET -> "feet";
+            case LEGS -> "legs";
+            case CHEST -> "chest";
+            case HEAD -> "head";
+            case BODY -> "body";
+        };
+        if (furnaceHandle() instanceof org.domi.furnace.api.entity.Player) return slot != org.bukkit.inventory.EquipmentSlot.BODY;
+        return EntityStates.read(furnaceHandle(), LivingEntityState.class, st -> st.canUseSlot(name), false, "LivingEntity#canUseEquipmentSlot");
+    }
+
     // ---- 눈 높이(Paper CraftLivingEntity — 지금 자세의 눈높이)
 
     @Override
@@ -269,6 +400,12 @@ public class CraftLivingEntity extends CraftEntity implements LivingEntity {
 
     @Override
     public void setRemainingAir(int ticks) { lvWrite(s -> s.setAir(ticks), "LivingEntity#setRemainingAir"); }
+
+    @Override
+    public void knockback(double strength, double directionX, double directionZ) {
+        com.google.common.base.Preconditions.checkArgument(strength > 0, "Knockback strength must be > 0");
+        lvWrite(s -> s.knockback(strength, directionX, directionZ), "LivingEntity#knockback");
+    }
 
     @Override
     public int getMaximumAir() { return lv(org.domi.furnace.api.entity.LivingValues::maxAir, 300, "LivingEntity#getMaximumAir"); }
@@ -372,12 +509,15 @@ public class CraftLivingEntity extends CraftEntity implements LivingEntity {
     public int getArrowsStuck() { return getArrowsInBody(); }
 
     @Override
-    public void setArrowsStuck(int arrows) { lvWrite(s -> s.setArrowCount(arrows), "LivingEntity#setArrowsStuck"); }
+    public void setArrowsStuck(int arrows) { lvWrite(s -> s.changeArrowCount(arrows), "LivingEntity#setArrowsStuck"); }
 
     @Override
     public void setArrowsInBody(int count, boolean fireEvent) {
         com.google.common.base.Preconditions.checkArgument(count >= 0, "New arrow amount must be >= 0");
-        lvWrite(s -> s.setArrowCount(count), "LivingEntity#setArrowsInBody");
+        lvWrite(s -> {
+            if (fireEvent) s.changeArrowCount(count);
+            else s.setArrowCount(count);
+        }, "LivingEntity#setArrowsInBody");
     }
 
     @Override
@@ -688,5 +828,50 @@ public class CraftLivingEntity extends CraftEntity implements LivingEntity {
         if (target == null) throw new IllegalArgumentException("target == null");
         java.util.UUID id = target.getUniqueId();
         lvWrite(s -> s.attack(id), "LivingEntity#attack");
+    }
+
+    @Override
+    public float getHurtDirection() { return lv(org.domi.furnace.api.entity.LivingValues::hurtDirection, 0.0F, "LivingEntity#getHurtDirection"); }
+
+    @Override
+    @Deprecated
+    public void setHurtDirection(float hurtDirection) { throw new UnsupportedOperationException("Cannot set the hurt direction on a non player"); }
+
+    @Override
+    public java.util.Set<java.util.UUID> getCollidableExemptions() {
+        return new org.domi.furnace.compat.paper.CollisionExemptionSet(furnaceHandle());
+    }
+
+    /** 바닐라 LivingEntity.entityEventForEquipmentBreak. */
+    private static byte breakEvent(org.bukkit.inventory.EquipmentSlot slot) {
+        return switch (slot.name()) {
+            case "HAND" -> 47;
+            case "OFF_HAND" -> 48;
+            case "HEAD" -> 49;
+            case "CHEST" -> 50;
+            case "LEGS" -> 51;
+            case "FEET" -> 52;
+            default -> 65;   // BODY
+        };
+    }
+
+    @Override
+    public void broadcastSlotBreak(org.bukkit.inventory.EquipmentSlot slot) {
+        byte event = breakEvent(slot);
+        lvWrite(s -> s.playEntityEvent(event), "LivingEntity#broadcastSlotBreak");
+    }
+
+    @Override
+    public void broadcastSlotBreak(org.bukkit.inventory.EquipmentSlot slot, java.util.Collection<org.bukkit.entity.Player> players) {
+        if (players.isEmpty()) return;
+        var packet = new org.domi.furnace.api.packet.clientbound.ClientboundEntityEventPacket(getEntityId(), breakEvent(slot));
+        for (org.bukkit.entity.Player p : players) if (p.isOnline()) ((CraftPlayer) p).furnaceHandle().sendPacket(packet);
+    }
+
+    @Override
+    public void playPickupItemAnimation(org.bukkit.entity.Item item, int quantity) {
+        int taker = getEntityId();
+        org.domi.furnace.compat.paper.EntityStates.write(((CraftEntity) item).furnaceHandle(), org.domi.furnace.api.entity.EntityState.class, s -> s.playTakenBy(taker, quantity),
+                "LivingEntity#playPickupItemAnimation");
     }
 }

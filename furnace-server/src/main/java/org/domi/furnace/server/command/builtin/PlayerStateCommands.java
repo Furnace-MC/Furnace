@@ -6,6 +6,7 @@ import static org.domi.furnace.server.command.Commands.literal;
 
 import java.util.Collection;
 import java.util.List;
+import org.domi.furnace.api.event.player.PlayerGameModeChangeEvent.Cause;
 import org.domi.furnace.server.ServerCore;
 import org.domi.furnace.server.command.CommandSource;
 import org.domi.furnace.server.command.arguments.AngleArgument;
@@ -44,7 +45,9 @@ public final class PlayerStateCommands {
         int changed = 0;
         GameMode forced = server.forcedGameMode();
         if (forced != null) {
-            for (Player p : server.players()) if (p.vitals().setGameMode(forced)) changed++;
+            for (Player p : server.players()) {
+                if (p.vitals().setGameMode(forced, Cause.DEFAULT_GAMEMODE, m -> source.sendSuccess(() -> m, false))) changed++;
+            }
         }
         source.sendSuccess(() -> Text.translatable("commands.defaultgamemode.success", modeName(mode)), true);
         return changed;
@@ -63,7 +66,7 @@ public final class PlayerStateCommands {
     private static int setMode(CommandContext<CommandSource> c, Collection<Player> targets, GameMode mode) {
         int changed = 0;
         for (Player p : targets) {
-            if (p.vitals().setGameMode(mode)) {
+            if (p.vitals().setGameMode(mode, Cause.COMMAND, m -> c.getSource().sendSuccess(() -> m, true))) {
                 logGameModeChange(c.getSource(), p, mode);
                 changed++;
             }
@@ -76,7 +79,7 @@ public final class PlayerStateCommands {
         if (source.getPlayer() == p) {
             source.sendSuccess(() -> Text.translatable("commands.gamemode.success.self", name), true);
         } else {
-            if (source.getServer().gameRule("sendCommandFeedback")) p.sendSystemMessage(Text.translatable("gameMode.changed", name), false);
+            if (source.getServer().rulesOf(source.level()).getBoolean("sendCommandFeedback")) p.sendSystemMessage(Text.translatable("gameMode.changed", name), false);
             source.sendSuccess(() -> Text.translatable("commands.gamemode.success.other", p.displayName(), name), true);
         }
     }
@@ -261,12 +264,13 @@ public final class PlayerStateCommands {
     }
 
     private static int setWorldSpawn(CommandSource source, int[] pos, float angle) {
-        // SetWorldSpawnCommand: 오버월드에서만 — 다른 차원은 commands.setworldspawn.failure.not_overworld
-        if (!"minecraft:overworld".equals(source.level().dimension())) {
+        // 바닐라 SetWorldSpawnCommand 는 오버월드에서만 된다(네더·엔드는 실패 문구 그대로). 추가 월드는 Paper 처럼 자기 스폰을 바꾼다.
+        var level = source.level();
+        if (level != source.getServer().world() && !level.isExtraWorld()) {
             source.sendFailure(Text.translatable("commands.setworldspawn.failure.not_overworld"));
             return 0;
         }
-        source.getServer().setWorldSpawn(pos[0], pos[1], pos[2], angle);
+        source.getServer().setWorldSpawn(level, pos[0], pos[1], pos[2], angle);
         source.sendSuccess(() -> Text.translatable("commands.setworldspawn.success", pos[0], pos[1], pos[2], angle), true);
         return 1;
     }

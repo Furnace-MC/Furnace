@@ -29,8 +29,17 @@ public interface World {
     /** 아직 올라와 있는가(추가 월드를 내리면 false). 최근 값. */
     default boolean isLoaded() { return true; }
 
-    /** 게임룰 값(문자열 true/false/숫자). 모르는 이름이면 null. 최근 값이며 아무 스레드. */
+    /** 이 월드의 게임룰 값(문자열 true/false/숫자). 모르는 이름이면 null. 최근 값이며 아무 스레드. */
     String gameRule(String name);
+
+    /** 이 월드의 게임 규칙 값(바닐라·플러그인 규칙). 없는 규칙이면 IllegalArgumentException. 아무 스레드. */
+    default <T> T gameRule(GameRule<T> rule) { throw new UnsupportedOperationException("gameRule"); }
+
+    /**
+     * 이 월드의 게임 규칙만 바꾼다(다른 월드는 그대로, 효과·알림은 /gamerule 과 같다). 모든 월드를 바꾸려면 {@link GameRuleRegistry#set}.
+     * 없는 규칙이면 IllegalArgumentException. 아무 스레드.
+     */
+    default <T> void setGameRule(GameRule<T> rule, T value) { throw new UnsupportedOperationException("setGameRule"); }
 
     /** 지금 로드된 청크 수(근사, 진단용). */
     int loadedChunkCount();
@@ -134,6 +143,29 @@ public interface World {
     /** 이 월드의 주기 저장을 켜거나 끈다. */
     default void setAutoSave(boolean value) { throw new UnsupportedOperationException("setAutoSave"); }
 
+    /** 그 청크를 디스크에 저장하는가(기본 true). 아무 스레드. */
+    default boolean isChunkSaving(int chunkX, int chunkZ) { throw new UnsupportedOperationException("isChunkSaving"); }
+
+    /**
+     * false 면 그 청크의 블록·블록 엔티티·엔티티·POI 를 디스크에 쓰지 않는다(주기 저장·내리기·종료 모두). 내려갔다 다시 올라오면
+     * 마지막으로 저장된 모습으로 돌아간다(저장된 적이 없으면 새로 생성). 서버가 켜져 있는 동안만 기억하고, 플러그인이 꺼져도 풀리지 않는다
+     * (종료 저장보다 플러그인 끄기가 먼저라). true 로 되돌리면 지금 모습이 다음 저장에 실린다. 아무 스레드.
+     * 저장 안 하는 청크에서 저장하는 청크로 옮긴 엔티티는 그쪽에 저장되고, 반대로 옮긴 엔티티는 다시 올릴 때 사라질 수 있다.
+     */
+    default void setChunkSaving(int chunkX, int chunkZ, boolean save) { throw new UnsupportedOperationException("setChunkSaving"); }
+
+    /** 이 월드가 도는 틱 속도(따로 정하지 않았으면 /tick rate 값, 기본 20). 아무 스레드. */
+    default float tickRate() { throw new UnsupportedOperationException("tickRate"); }
+
+    /**
+     * 이 월드만 1~10000 의 틱 속도로 돌린다. 그 월드의 region 틱(몹·블록·예약 틱·플레이어 처리)과 접속자 화면의 속도가 바뀐다.
+     * 시간·날씨와 전역 스케줄러는 서버 속도 그대로다. 정지(/tick freeze)는 서버 전체에 걸린다. 부르지 않으면 바닐라와 같다. 아무 스레드.
+     */
+    default void setTickRate(float rate) { throw new UnsupportedOperationException("setTickRate"); }
+
+    /** 서버 속도로 되돌린다. 아무 스레드. */
+    default void resetTickRate() { throw new UnsupportedOperationException("resetTickRate"); }
+
     /** 이 월드의 난이도(월드마다 따로 — level.dat). 아무 스레드. */
     default Difficulty difficulty() { throw new UnsupportedOperationException("difficulty"); }
 
@@ -205,8 +237,75 @@ public interface World {
      */
     default Entity spawnEntityNow(String type, Location at) { throw new UnsupportedOperationException("spawnEntityNow"); }
 
+    /**
+     * 스폰 까닭(Bukkit CreatureSpawnEvent.SpawnReason 이름)과 randomizeData(거짓이면 몹의 finalizeSpawn 을 건너뜀)를 정하는 spawnEntityNow.
+     */
+    default Entity spawnEntityNow(String type, Location at, String reason, boolean randomizeData) { throw new UnsupportedOperationException("spawnEntityNow"); }
+
+    /**
+     * Paper CraftWorld#spawn: /summon 이 아니라 종류별 생성자로 만들고, randomizeData 면 몹의 finalizeSpawn, 그다음 beforeAdd(아직 월드에 없는 엔티티), 그다음 reason 으로 넣는다.
+     * 스폰 이벤트가 취소돼도 만든 엔티티를 돌려준다(Paper 와 같다). at 칸을 가진 region 스레드에서만 된다.
+     */
+    default Entity spawnWithSetupNow(String type, Location at, String reason, boolean randomizeData, java.util.function.Consumer<Entity> beforeAdd) {
+        throw new UnsupportedOperationException("spawnWithSetupNow");
+    }
+
+    /**
+     * spawnWithSetupNow 의 만들기만: 종류별 생성자로 만든 엔티티의 NBT(id·UUID 포함)를 돌려주고 월드에는 넣지 않는다. 몹의 finalizeSpawn 은 하지 않는다.
+     * at 칸을 가진 region 스레드에서만 되고, 청크가 로드돼 있지 않으면 IllegalStateException 이다.
+     */
+    default org.domi.furnace.api.nbt.NbtCompound createEntityDataNow(String type, Location at, boolean randomizeData) { throw new UnsupportedOperationException("createEntityDataNow"); }
+
+    /**
+     * Paper BlockProjectileSource#launchProjectile: at 의 발사기에서 item(투사체 아이템)의 투사체를 발사기 방향으로 쏜다. 발사기 내용물은 줄지 않는다.
+     * velocity(x,y,z)가 있으면 속도를 덮고, beforeAdd 는 월드에 넣기 전에 부른다. 발사기가 아니면 IllegalArgumentException.
+     */
+    default Entity shootFromDispenserNow(BlockPos at, String item, double[] velocity, java.util.function.Consumer<Entity> beforeAdd) {
+        throw new UnsupportedOperationException("shootFromDispenserNow");
+    }
+
+    /**
+     * Paper CraftWorld#strikeLightning: 번개를 만들어 LightningStrikeEvent(CUSTOM)를 거쳐 월드에 넣는다. effect 가 참이면 피해·불이 없는 보이기용.
+     * 이벤트가 취소돼도 만든 번개를 돌려준다(Paper 와 같다). center 칸을 가진 region 스레드에서만 된다.
+     */
+    default Entity strikeLightningNow(Location at, boolean effect) { throw new UnsupportedOperationException("strikeLightningNow"); }
+
+    /**
+     * Paper CraftWorld#spawnArrow: type(minecraft:arrow·spectral_arrow·trident)을 at 에 (yaw·pitch 포함) 만들어 shoot(dx, dy, dz, speed, spread) 한 뒤 DEFAULT 로 월드에 넣는다.
+     * 스폰 이벤트가 취소돼도 만든 엔티티를 돌려준다(Paper 와 같다). at 칸을 가진 region 스레드에서만 된다.
+     */
+    default Entity spawnArrowNow(String type, Location at, double dx, double dy, double dz, float speed, float spread) { throw new UnsupportedOperationException("spawnArrowNow"); }
+
+    /**
+     * Paper CraftWorld#findLightningRod / #findLightningTarget: at 의 열(MOTION_BLOCKING 높이)에서 벼락이 칠 피뢰침 위 칸(없으면 null).
+     * target 이 참이면 피뢰침이 없을 때 하늘이 보이는 생물의 칸까지 찾는다(그래도 없으면 null). 칸 좌표 그대로(중심 보정 없음). at 칸을 가진 region 스레드에서만 된다.
+     */
+    default Location findLightningNow(Location at, boolean target) { throw new UnsupportedOperationException("findLightningNow"); }
+
+    /**
+     * Paper CraftWorld#spawnFallingBlock: 떨어지는 블록을 (x, y, z) 그대로(칸 중심으로 옮기지 않고, 칸을 바꾸지 않고) time=1 로 만들어 CUSTOM 으로 월드에 넣는다.
+     * 스폰 이벤트가 취소돼도 만든 엔티티를 돌려준다(Paper 와 같다). center 칸을 가진 region 스레드에서만 된다.
+     */
+    default Entity spawnFallingBlockNow(Location at, BlockData data) { throw new UnsupportedOperationException("spawnFallingBlockNow"); }
+
+    /** /forceload 로 붙잡은 청크인가(Paper World#isChunkForceLoaded). 어느 스레드에서나 된다. */
+    default boolean isChunkForced(int chunkX, int chunkZ) { throw new UnsupportedOperationException("isChunkForced"); }
+
+    /** 청크를 붙잡거나 놓는다(바닐라 ServerLevel.setChunkForced, Paper World#setChunkForceLoaded). 바뀌었으면 true. 붙잡으면 주인 region 이 불러온다. */
+    default boolean setChunkForced(int chunkX, int chunkZ, boolean forced) { throw new UnsupportedOperationException("setChunkForced"); }
+
+    /** 붙잡은 청크의 ChunkPos.asLong 키(x 가 아래 32비트, z 가 위 32비트), 바닐라 파일 순서. */
+    default long[] forcedChunkKeys() { throw new UnsupportedOperationException("forcedChunkKeys"); }
+
     /** nearbyEntities 의 동기 버전. center 칸을 가진 region 스레드에서만 되고(아니면 ThreadOwnershipException), 곧바로 목록을 돌려준다. 청크가 로드돼 있지 않으면 빈 목록. */
     default List<Entity> nearbyEntitiesNow(Location center, double radius) { throw new UnsupportedOperationException("nearbyEntitiesNow"); }
+
+    /**
+     * viewer 의 눈에서 시선 방향으로 maxDistance(1~120) 칸 안에서 처음 맞는 엔티티(Paper LivingEntity#getTargetEntity 의 서버 쪽).
+     * 관전자가 아니고 맞출 수 있는(isPickable) 엔티티·플레이어만 보고, 투사체는 맞춤 반경 1 칸을 더해 본다. 상자 안에서 시작하면 그 엔티티는 맞지 않는다.
+     * viewer 를 가진 region 스레드에서만 된다(아니면 ThreadOwnershipException). 범위 밖 maxDistance 는 IllegalArgumentException.
+     */
+    default Optional<EntityRayHit> targetEntityNow(Entity viewer, int maxDistance) { throw new UnsupportedOperationException("targetEntityNow"); }
 
     /**
      * box 와 충돌 상자가 겹치는(경계만 닿는 것은 제외) 엔티티와 플레이어(바닐라 Level.getEntities(null, box)).
@@ -297,6 +396,12 @@ public interface World {
      * 그 region 스레드에서 부르면 곧바로 끝난 Future 를 준다(Bukkit 블록 인벤토리처럼 동기로 쓸 수 있다).
      */
     default Optional<Inventory> inventoryAtNow(BlockPos pos) { throw new UnsupportedOperationException("inventoryAtNow"); }
+
+    /** 그 청크의 로드 단계(티켓 단계). 그 청크를 가진 region 스레드에서만(아니면 ThreadOwnershipException). */
+    default ChunkLoadLevel chunkLoadLevelNow(int chunkX, int chunkZ) { throw new UnsupportedOperationException("chunkLoadLevelNow"); }
+
+    /** 그 칸의 바닐라 노이즈 라우터 값(읽기만, 시드와 좌표만의 함수라 아무 스레드). 노이즈 생성기 월드가 아니면(평지·플러그인 생성기) empty. */
+    default Optional<NoiseSample> noiseSample(int x, int y, int z) { throw new UnsupportedOperationException("noiseSample"); }
 
     // ------------------------------------------------------------------ 바이옴
 
@@ -408,6 +513,22 @@ public interface World {
         return CompletableFuture.failedFuture(new UnsupportedOperationException("entityCounts"));
     }
 
+    /**
+     * {틱 받는 청크 수, 그 청크들의 블록 엔티티 수, 블록 엔티티 틱 목록 크기}(Paper getChunkCount·getTileEntityCount·getTickableTileEntityCount).
+     * region 마다 자기 몫을 세어 합친다(틱 순간이 섞일 수 있다).
+     */
+    default CompletableFuture<int[]> blockEntityCounts() {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("blockEntityCounts"));
+    }
+
+    /**
+     * 게임 이벤트(진동 등)를 그 칸 가운데에서 보낸다(Paper CraftWorld#sendGameEvent = ServerLevel.gameEvent(entity, event, pos)).
+     * eventKey 는 "minecraft:..." 키, source 는 원인 엔티티의 uuid(없으면 null). 그 칸의 청크가 로드돼 있지 않으면 아무 일도 없다. 아무 스레드.
+     */
+    default CompletableFuture<Void> sendGameEvent(String eventKey, BlockPos pos, java.util.UUID source) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("sendGameEvent"));
+    }
+
     // ------------------------------------------------------------------ 마을·POI·습격
 
     /**
@@ -464,6 +585,26 @@ public interface World {
     default boolean editStructurePersistentDataNow(int startChunkX, int startChunkZ, String structure,
                                                    java.util.function.Consumer<org.domi.furnace.api.persistence.PersistentDataContainer> edit) {
         throw new UnsupportedOperationException("editStructurePersistentDataNow");
+    }
+
+    /** Paper Chunk#getTileEntities 의 칸 목록: 그 청크(로드됨)의 블록 엔티티 칸. 로드되지 않았으면 비어 있다. 소유 스레드가 아니면 ThreadOwnershipException. */
+    default java.util.Optional<java.util.List<BlockPos>> blockEntityPositionsNow(int chunkX, int chunkZ) {
+        throw new UnsupportedOperationException("blockEntityPositionsNow");
+    }
+
+    /** Paper CraftWorld#unloadChunk: 로드된 청크를 지금 내린다(항상 저장 — Paper 와 같다). 구독자·티켓·플레이어 시야가 붙잡고 있으면 false, 이미 없으면 true. 청크 소유 스레드에서. */
+    default boolean unloadChunkNow(int chunkX, int chunkZ) {
+        throw new UnsupportedOperationException("unloadChunkNow");
+    }
+
+    /** Paper World#getPersistentDataContainer 의 살아 있는 쪽: 월드 PDC 를 어느 스레드에서든 고친다(오버월드·추가 월드는 level.dat BukkitValues 로 저장). */
+    default void editWorldPersistentData(java.util.function.Consumer<org.domi.furnace.api.persistence.PersistentDataContainer> edit) {
+        throw new UnsupportedOperationException("editWorldPersistentData");
+    }
+
+    /** Paper Chunk#getPersistentDataContainer 의 살아 있는 쪽: 그 청크(로드됨)의 ChunkBukkitValues 를 지금 스레드에서 고친다. 소유 스레드가 아니면 ThreadOwnershipException, 로드되지 않았으면 false. */
+    default boolean editChunkPersistentDataNow(int chunkX, int chunkZ, java.util.function.Consumer<org.domi.furnace.api.persistence.PersistentDataContainer> edit) {
+        throw new UnsupportedOperationException("editChunkPersistentDataNow");
     }
 
     /** {@link #editStructurePersistentDataNow} 를 그 청크 소유 스레드에서 돌린다(로드된 청크만). */
@@ -573,6 +714,48 @@ public interface World {
      */
     default NbtCompound spawnerSnapshotNow(BlockPos pos, NbtCompound snapshot, NbtCompound nextEntity) { throw new UnsupportedOperationException("spawnerSnapshotNow"); }
 
+    /** 종의 지금 값 {흔들림 0/1, 흔들림 틱, 공명 0/1}(Paper CraftBell 스냅숏 읽기). 종이 아니면 비어 있다. 소유 region 스레드에서. */
+    default Optional<int[]> bellStateNow(BlockPos pos) { throw new UnsupportedOperationException("bellStateNow"); }
+
+    /** Paper CraftBell#ring: BellBlock.attemptToRing. face 는 north/south/east/west/up/down, null 이면 종이 보는 쪽. sourceEntityId 가 음수면 원인 엔티티 없음. 종이 없으면 false. */
+    default boolean ringBellNow(BlockPos pos, int sourceEntityId, String face) { throw new UnsupportedOperationException("ringBellNow"); }
+
+    /** Paper CraftJukebox#isPlaying: 음반 재생 중인가. 주크박스가 없으면 비어 있다. 소유 region 스레드에서. */
+    default Optional<Boolean> jukeboxPlayingNow(BlockPos pos) { throw new UnsupportedOperationException("jukeboxPlayingNow"); }
+
+    /** Paper CraftJukebox#startPlaying: 음반이 있고 재생 중이 아니면 노래를 틀고 true(노래가 아닌 음반이어도 true). 아니면 false. */
+    default boolean jukeboxStartNow(BlockPos pos) { throw new UnsupportedOperationException("jukeboxStartNow"); }
+
+    /** Paper CraftJukebox#stopPlaying: 재생을 멈춘다(음반은 그대로). 주크박스가 없으면 아무 일도 없다. */
+    default void jukeboxStopNow(BlockPos pos) { throw new UnsupportedOperationException("jukeboxStopNow"); }
+
+    /** Paper CraftJukebox#update 뒤 setTheItem(getTheItem()): 지금 음반으로 재생 상태를 다시 맞춘다(노래면 처음부터 틀고 아니면 멈춘다). */
+    default void jukeboxRefreshNow(BlockPos pos) { throw new UnsupportedOperationException("jukeboxRefreshNow"); }
+
+    /** Paper CraftJukebox#eject: 음반이 있으면 칸 위로 내보내고 true. */
+    default boolean jukeboxEjectNow(BlockPos pos) { throw new UnsupportedOperationException("jukeboxEjectNow"); }
+
+    /** 상자·통·엔더 상자·셜커 상자의 플러그인 열림 표시(Paper Lidded#isOpen). 그런 블록 엔티티가 아니면 비어 있다. 소유 region 스레드에서. */
+    default Optional<Boolean> lidOpenNow(BlockPos pos) { throw new UnsupportedOperationException("lidOpenNow"); }
+
+    /** Paper Lidded#open/close: 소리·열림 상태를 내고 표시를 바꾼다. 그런 블록 엔티티가 없으면 false. 소유 region 스레드에서. */
+    default boolean setLidOpenNow(BlockPos pos, boolean open) { throw new UnsupportedOperationException("setLidOpenNow"); }
+
+    /** 벌집·벌통의 벌을 모두 내보낸다(Paper CraftBeehive#releaseEntities: releaseBees(state, BEE_RELEASED, force=true) — 밤·비여도). 나온 벌의 UUID. 그 칸이 벌집이 아니면 비어 있다. 소유 region 스레드에서. */
+    default Optional<java.util.List<java.util.UUID>> beehiveReleaseNow(BlockPos pos) { throw new UnsupportedOperationException("beehiveReleaseNow"); }
+
+    /** 벌집·벌통이 연기(켜진 모닥불이 아래 5칸 안)로 진정 상태인가(Paper Beehive#isSedated). 그 칸이 벌집이 아니면 비어 있다. 소유 region 스레드에서. */
+    default Optional<Boolean> beehiveSedatedNow(BlockPos pos) { throw new UnsupportedOperationException("beehiveSedatedNow"); }
+
+    /** 청크 한 개의 읽기 전용 사본(Paper Chunk#getChunkSnapshot). 로드되지 않았으면 비어 있다. 소유 region 스레드에서. */
+    default Optional<ChunkCapture> chunkCaptureNow(int chunkX, int chunkZ, boolean includeLight) { throw new UnsupportedOperationException("chunkCaptureNow"); }
+
+    /**
+     * 빈 청크 사본(Paper World#getEmptyChunkSnapshot): 블록은 모두 공기, 하늘빛은 하늘이 있는 차원이면 15·아니면 0, 블록빛 0, 높이는 minY - 1.
+     * includeBiome 이면 생성기가 그 칸에 정하는 바이옴(아니면 plains 하나). 청크를 불러오지 않으며 아무 스레드.
+     */
+    default ChunkCapture emptyChunkCapture(int chunkX, int chunkZ, boolean includeBiome) { throw new UnsupportedOperationException("emptyChunkCapture"); }
+
     /**
      * 소유 스레드에서 블록 엔티티 NBT 를 통째로 싣는다(/data 쓰기와 같은 길로 loadWithComponents, setChanged, 클라이언트 갱신 순서이며, 위치 키는 그 칸으로 맞춘다).
      * 블록 엔티티가 없거나 로드되지 않았으면 false. 그 칸을 가진 region 스레드에서만(아니면 ThreadOwnershipException).
@@ -607,20 +790,20 @@ public interface World {
         return editBlockEntityNbt(pos, n -> n.merge(p));
     }
 
-    // ---- 시간·날씨·스폰·폴더(T-141). 모든 차원(추가 월드 포함)이 오버월드의 시계를 함께 쓴다(바닐라 DerivedLevelData).
-    // 그래서 오버월드가 아닌 월드에서 바꾸기는 아무 일도 하지 않고 false 다(바닐라 DerivedLevelData 의 set 이 무시되는 것과 같다).
+    // ---- 시간·날씨·스폰·폴더(T-141). 바꾸기는 그 월드에만 듣는다(Paper 와 같다). 추가 월드는 자기 level.dat 에 저장한다.
+    // 네더·엔드는 바닐라처럼 오버월드와 값을 함께 쓰다가, 플러그인이 한 월드만 바꾸면 그때부터 따로 흐른다(주 level.dat 에 저장).
     // 읽기·쓰기 모두 아무 스레드.
 
     /** 하루 시각(바닐라 Level.getDayTime, 24000 을 넘어 계속 는다). */
     default long dayTime() { throw new UnsupportedOperationException("dayTime"); }
 
-    /** 하루 시각을 바꾸고 이 월드의 접속자에게 곧바로 알린다(Paper CraftWorld#setFullTime). 이 월드가 시계 주인이 아니면 false. */
+    /** 하루 시각을 바꾸고 이 월드의 접속자에게 곧바로 알린다(Paper CraftWorld#setFullTime). 바꿀 수 없는 월드면 false. */
     default boolean setDayTime(long time) { throw new UnsupportedOperationException("setDayTime"); }
 
     /** 월드가 흐른 틱(바닐라 Level.getGameTime). */
     default long gameTime() { throw new UnsupportedOperationException("gameTime"); }
 
-    /** 이 월드가 시간·날씨의 주인인가(오버월드만 true). */
+    /** 이 월드가 자기 시계를 가졌는가. 오버월드와 시간·날씨를 함께 쓰는 네더·엔드만 false(그 월드의 시간·날씨를 바꾸면 true 가 된다). */
     default boolean ownsClock() { return true; }
 
     /** level.dat 의 생성기가 평지(또는 빈 월드)인가(바닐라 isFlatWorld). 클라이언트의 지평선·안개가 달라진다. 불변. */
@@ -655,6 +838,18 @@ public interface World {
      */
     default boolean createExplosionNow(org.domi.furnace.api.entity.Entity source, double x, double y, double z, float power, boolean fire,
                                        ExplosionInteraction interaction, boolean excludeSource) { throw new UnsupportedOperationException("createExplosionNow"); }
+
+    /**
+     * {@link #createExplosionNow} 과 같되 규칙 덮어쓰기({@link ExplosionRules})를 받고 터진 칸·밀린 플레이어를 돌려준다. 폭발 패킷도 보낸다.
+     * 중심 칸을 가진 region 스레드에서만(아니면 ThreadOwnershipException).
+     */
+    default ExplosionOutcome explodeNow(ExplosionSpec spec) { throw new UnsupportedOperationException("explodeNow"); }
+
+    /** 비 세기 0..1(틱 사이 보간 전, 하늘빛 없는 차원은 0). 아무 스레드. */
+    default float rainStrength() { throw new UnsupportedOperationException("rainStrength"); }
+
+    /** 천둥 세기 0..1(보간 전, 비 세기를 곱하지 않은 값, 하늘빛 없는 차원은 0). 아무 스레드. */
+    default float thunderStrength() { throw new UnsupportedOperationException("thunderStrength"); }
 
     /** 이 월드의 pvp 를 켜거나 끈다(저장되지 않는다. 플러그인이 켤 때마다 건다). 아무 스레드. */
     default void setPvp(boolean on) { throw new UnsupportedOperationException("setPvp"); }
@@ -701,7 +896,7 @@ public interface World {
     /** 날씨 상태(level.dat 의 raining·thundering·rainTime·thunderTime·clearWeatherTime). */
     default WeatherState weather() { throw new UnsupportedOperationException("weather"); }
 
-    /** 비 깃발·남은 틱들을 바꾼다(null 인 칸은 그대로). 다음 전역 틱의 날씨 순환이 이어받는다. 시계 주인이 아니면 false. */
+    /** 비 깃발·남은 틱들을 바꾼다(null 인 칸은 그대로). 다음 전역 틱의 날씨 순환이 이어받는다. 바꿀 수 없는 월드면 false. */
     default boolean setWeather(Boolean raining, Boolean thundering, Integer rainTime, Integer thunderTime, Integer clearWeatherTime) {
         throw new UnsupportedOperationException("setWeather");
     }
@@ -710,17 +905,17 @@ public interface World {
     default Location spawnLocation() { throw new UnsupportedOperationException("spawnLocation"); }
 
     /**
-     * 월드 스폰을 바꾼다(바닐라 ServerLevel.setDefaultSpawnPos: 스폰 청크 티켓을 옮기고 모든 접속자에게 알린다). 네더·엔드는 오버월드 스폰을
-     * 함께 쓰므로 false. 추가 월드는 자기 level.dat 의 스폰을 바꾼다.
+     * 월드 스폰을 바꾼다(바닐라 ServerLevel.setDefaultSpawnPos: 스폰 청크 티켓을 옮기고 모든 접속자에게 알린다). 이 월드만 바뀐다 — 오버월드를
+     * 바꾸면 자기 스폰을 받은 적 없는 네더·엔드는 따라간다(바닐라 DerivedLevelData).
      */
     default boolean setSpawnLocation(int x, int y, int z, float angle) { throw new UnsupportedOperationException("setSpawnLocation"); }
 
-    /** 이 차원의 저장 폴더(오버월드는 월드 폴더, 네더는 DIM-1, 엔드는 DIM1, 추가 월드는 그 월드 폴더). */
+    /** 이 차원의 저장 폴더(오버월드 환경은 월드 폴더, 네더 환경은 그 아래 DIM-1, 엔드 환경은 DIM1). */
     default java.nio.file.Path folder() { throw new UnsupportedOperationException("folder"); }
 
     /**
-     * 이 월드의 레벨 폴더(level.dat 이 있는 곳 — CraftBukkit 의 월드 저장 손잡이 levelDirectory). 기본 세 차원은 주 월드 폴더를 같이 쓰고
-     * (네더 청크는 그 아래 DIM-1), 추가 월드는 그 월드 폴더다. 아무 스레드.
+     * 이 월드의 레벨 폴더(level.dat 이 있는 곳 — CraftBukkit 의 월드 저장 손잡이 levelDirectory). 월드마다 따로이며 이름은
+     * world, world_nether, world_the_end, 추가 월드는 그 이름이다(네더 청크는 그 아래 DIM-1). 아무 스레드.
      */
     default java.nio.file.Path levelFolder() { throw new UnsupportedOperationException("levelFolder"); }
 
@@ -801,6 +996,10 @@ public interface World {
      * dropExperience 면 경험치를 낸다. 그 뒤 칸을 그 자리 유체(없으면 공기)로 바꾼다. 얼음은 물이 되고 거북알은 하나 줄어든다.
      * 칸을 바꿨고 드롭 조건도 맞았을 때만 true. 소유 스레드 전용, 청크가 없으면 IllegalStateException.
      */
+    default boolean applyBoneMealNow(BlockPos pos, String face) {
+        throw new UnsupportedOperationException("applyBoneMealNow");
+    }
+
     default boolean breakNaturallyNow(BlockPos pos, org.domi.furnace.api.item.ItemStack tool, boolean triggerEffect, boolean dropExperience) {
         throw new UnsupportedOperationException("breakNaturallyNow");
     }
@@ -829,4 +1028,7 @@ public interface World {
     default Entity dropItemNow(Location at, org.domi.furnace.api.item.ItemStack stack, boolean naturally, java.util.function.Consumer<Entity> beforeSpawn) {
         throw new UnsupportedOperationException("dropItemNow");
     }
+
+    /** 이 월드의 스폰 둘레(게임 규칙 spawnChunkRadius)를 올려 두기 시작한다. 주 월드는 늘 켜져 있고, 추가 월드는 부르기 전에는 꺼져 있다. */
+    default void enableSpawnChunks() {}
 }

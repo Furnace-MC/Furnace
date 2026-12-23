@@ -67,6 +67,9 @@ public final class PlayerAdvancements {
         /** 달성 직전(플러그인 PlayerAdvancementDoneEvent): 알릴 문구를 돌려준다(null = 알리지 않음). 기본은 그대로. */
         default Text advancementDone(String advancement, Text message) { return message; }
 
+        /** 조건 하나를 채운 순간(플러그인 PlayerAdvancementCriterionGrantEvent). false 면 되돌린다. */
+        default boolean criterionGranted(String advancement, String criterion) { return true; }
+
         /** 바닐라 AdvancementRewards.function: 플레이어를 실행 주체로, 권한 2, 출력 없이 함수 실행. 함수가 없으면 아무것도 안 한다. */
         default void runFunction(String function) {}
     }
@@ -87,6 +90,8 @@ public final class PlayerAdvancements {
 
     public PlayerAdvancements(Path worldDir, java.util.UUID uuid, AdvancementManager manager, Host host) {
         this.file = worldDir.resolve("advancements").resolve(uuid + ".json");
+        this.backend = org.domi.furnace.server.entity.PlayerStorages.of(worldDir);
+        this.uuid = uuid;
         this.host = host;
         this.manager = manager;
         load();
@@ -94,31 +99,88 @@ public final class PlayerAdvancements {
 
     // ------------------------------------------------------------------ 읽기·쓰기
 
+    /** 플러그인 저장 백엔드(점검 묶음 마 2부). null 이면 바닐라 파일. */
+    private final org.domi.furnace.server.entity.PlayerStorages.Bound backend;
+    private final java.util.UUID uuid;
+    /** 백엔드에서 읽지 못했다 — 이번 접속 동안 저장하지 않는다(빈 진행으로 백엔드의 것을 덮지 않게). */
+    private volatile boolean loadFailed;
+
+    /** 읽을 것(없으면 null). 백엔드면 그 바이트, 아니면 파일. */
+    private Reader openReader() throws IOException {
+        if (backend == null) return Files.isRegularFile(file) ? Files.newBufferedReader(file, StandardCharsets.UTF_8) : null;
+        byte[] bytes;
+        try {
+            bytes = backend.read(org.domi.furnace.api.storage.PlayerStorage.Kind.ADVANCEMENTS, uuid);
+        } catch (org.domi.furnace.server.world.anvil.StorageBackendException e) {
+            loadFailed = true;
+            log.error(org.domi.furnace.server.i18n.Lang.t("storage.player-stats-not-loaded", "advancements", uuid), e);
+            return null;
+        }
+        return bytes == null ? null : new java.io.StringReader(new String(bytes, StandardCharsets.UTF_8));
+    }
+
     private synchronized void load() {
-        if (Files.isRegularFile(file)) {
-            try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-                JsonObject root = JsonParser.parseReader(r).getAsJsonObject();
-                List<Map.Entry<ResourceId, AdvancementProgress>> loaded = new ArrayList<>();
-                for (var e : root.entrySet()) {
-                    if (e.getKey().equals("DataVersion")) continue;
-                    loaded.add(Map.entry(ResourceId.parse(e.getKey()), readProgress(e.getValue().getAsJsonObject())));
-                }
-                loaded.sort(Map.Entry.comparingByValue());   // 바닐라 Data.forEachEntry: 처음 달성 시각 순(안정 정렬)
-                for (var e : loaded) {
-                    Advancement a = manager.get(e.getKey());
-                    if (a == null) {
-                        log.warn("Ignored advancement '{}' in progress file {} - it doesn't exist anymore?", e.getKey(), file);
-                        continue;
-                    }
-                    startProgress(a, e.getValue());
-                    progressChanged.add(a.id());
-                    markForVisibilityUpdate(a);
-                }
+        Reader opened;
+        try {
+            opened = openReader();
+        } catch (IOException e) {
+            log.error("Couldn't parse player advancements in {}", file, e);
+            opened = null;
+        }
+        if (opened != null) {
+            try (Reader r = opened) {
+                applyEntries(JsonParser.parseReader(r).getAsJsonObject());
             } catch (IOException | RuntimeException e) {
                 log.error("Couldn't parse player advancements in {}", file, e);
             }
         }
         for (Advancement a : manager.all()) registerListeners(a);
+    }
+
+    /** 바닐라 applyFrom: 과제마다 진행을 바꿔 넣는다(보상·알림·이벤트 없음). 리스너는 건드리지 않고 바꾼 과제들을 돌려준다. */
+    private List<Advancement> applyEntries(JsonObject root) {
+        List<Map.Entry<ResourceId, AdvancementProgress>> loaded = new ArrayList<>();
+        for (var e : root.entrySet()) {
+            if (e.getKey().equals("DataVersion")) continue;
+            loaded.add(Map.entry(ResourceId.parse(e.getKey()), readProgress(e.getValue().getAsJsonObject())));
+        }
+        loaded.sort(Map.Entry.comparingByValue());   // 바닐라 Data.forEachEntry: 처음 달성 시각 순(안정 정렬)
+        List<Advancement> applied = new ArrayList<>();
+        for (var e : loaded) {
+            Advancement a = manager.get(e.getKey());
+            if (a == null) {
+                log.warn("Ignored advancement '{}' in progress file {} - it doesn't exist anymore?", e.getKey(), file);
+                continue;
+            }
+            startProgress(a, e.getValue());
+            progressChanged.add(a.id());
+            markForVisibilityUpdate(a);
+            applied.add(a);
+        }
+        return applied;
+    }
+
+    /** 호환 계층: {@link #progressJson} 모양의 진행을 덮어 넣고 그 과제들의 리스너를 다시 맞춘다. */
+    public synchronized void applyJson(String json) {
+        for (Advancement a : applyEntries(JsonParser.parseString(json).getAsJsonObject())) {
+            unregisterListeners(a);
+            registerListeners(a);
+        }
+    }
+
+    /** 호환 계층(바닐라 asData): 하나라도 이룬 진행의 파일 모양(DataVersion 없음). */
+    public synchronized String progressJson() { return GSON.toJson(toJson()); }
+
+    public synchronized void markVisibility(ResourceId id) {
+        Advancement a = manager.get(id);
+        if (a != null) markForVisibilityUpdate(a);
+    }
+
+    /** 지금 클라이언트에 보이는 과제 id 의 사본. */
+    public synchronized java.util.Set<String> visibleIds() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (ResourceId id : visible) out.add(id.toString());
+        return out;
     }
 
     private static AdvancementProgress readProgress(JsonObject o) {
@@ -132,8 +194,7 @@ public final class PlayerAdvancements {
         return new AdvancementProgress(new HashMap<>(tmp));   // 바닐라: Collectors.toMap 다음 복사 생성자
     }
 
-    /** 바닐라 save — 하나라도 달성한 것만, progress 순서로, 마지막에 DataVersion. */
-    public synchronized void save() {
+    private JsonObject toJson() {
         JsonObject root = new JsonObject();
         for (var e : progress.entrySet()) {
             AdvancementProgress p = e.getValue();
@@ -147,7 +208,24 @@ public final class PlayerAdvancements {
             o.addProperty("done", p.isDone());
             root.add(e.getKey().toString(), o);
         }
+        return root;
+    }
+
+    /** 바닐라 save — 하나라도 달성한 것만, progress 순서로, 마지막에 DataVersion. */
+    public synchronized void save() {
+        JsonObject root = toJson();
         root.addProperty("DataVersion", DATA_VERSION);
+        if (backend != null) {
+            if (loadFailed) return;   // 읽지 못한 진행을 빈 것으로 덮지 않는다
+            try {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                GSON.toJson(root, GSON.newJsonWriter(sw));
+                backend.write(org.domi.furnace.api.storage.PlayerStorage.Kind.ADVANCEMENTS, uuid, sw.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                log.error("Couldn't save player advancements to {}", file, e);
+            }
+            return;
+        }
         try {
             Files.createDirectories(file.getParent());
             try (Writer w = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
@@ -170,6 +248,9 @@ public final class PlayerAdvancements {
         manager = newManager;
         load();
     }
+
+    /** 바닐라 stopListening: 이 플레이어의 트리거 리스너를 모두 뗀다(다시 붙이는 것은 reload). */
+    public synchronized void stopListening() { listeners.clear(); }
 
     // ------------------------------------------------------------------ 진행
 
@@ -210,6 +291,10 @@ public final class PlayerAdvancements {
         AdvancementProgress p = getOrStartProgress(a);
         boolean wasDone = p.isDone();
         if (p.grant(criterion)) {
+            if (!host.criterionGranted(a.id().toString(), criterion)) {
+                p.revoke(criterion);
+                return false;
+            }
             unregisterListeners(a);
             progressChanged.add(a.id());
             changed = true;

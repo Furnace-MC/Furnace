@@ -21,20 +21,83 @@ class ServerChunkCache {
     /** 바닐라 주 스레드 실행기 — Furnace 는 전역 스레드에서 돈다(N2b-6). */
     public final MainThreadExecutor mainThreadProcessor = new MainThreadExecutor();
     private final ThreadedLevelLightEngine lightEngine;
+    /** 바닐라: 청크 지도의 거리(티켓) 관리자. */
+    private final DistanceManager distanceManager;
 
     /** 호환 모듈 전용(ServerLevel 이 만든다). */
     ServerChunkCache(ServerLevel level) {
         this.level = level;
         this.lightEngine = new ThreadedLevelLightEngine(level);
         this.chunkMap = new ChunkMap(level, lightEngine);
+        this.distanceManager = chunkMap.getDistanceManager();
+    }
+
+    /** Paper: 청크와 그 자리의 짝({@code LevelChunk#moonrise$getChunkAndHolder}). */
+    public record ChunkAndHolder(LevelChunk chunk, ChunkHolder holder) {}
+
+    private volatile org.domi.furnace.compat.nms.NmsSpawning.Counted furnaceSpawns;
+    private final java.util.concurrent.locks.ReentrantLock furnaceCounting = new java.util.concurrent.locks.ReentrantLock();
+
+    /**
+     * 바닐라: 마지막 틱의 자연 스폰 셈(종류마다의 몹 수, 스폰할 수 있는 청크 수). 서버는 region 마다 따로 세므로 틱마다 처음 물을 때 이 월드 전체를 센다.
+     * 다른 스레드가 세는 중이면 앞서 센 것을 준다(처음이면 null — 바닐라도 첫 틱 전에는 null).
+     */
+    public net.minecraft.world.level.NaturalSpawner.SpawnState getLastSpawnState() {
+        int tick = net.minecraft.server.MinecraftServer.currentTick;
+        var last = furnaceSpawns;
+        if ((last == null || last.tick() != tick) && !furnaceCounting.isHeldByCurrentThread()) {
+            org.domi.furnace.compat.nms.NmsLevels.bridge().claimWorld(level.getWorld().furnaceHandle());   // 잠그기 전에 — 잠근 채 region 을 기다리지 않는다
+            if (furnaceCounting.tryLock()) {
+                try {
+                    furnaceSpawns = last = org.domi.furnace.compat.nms.NmsSpawning.count(level, tick);
+                } finally {
+                    furnaceCounting.unlock();
+                }
+            }
+        }
+        return last == null ? null : last.state();
     }
 
     /** 바닐라 ServerChunkCache.MainThreadExecutor 자리: 맡긴 일을 Furnace 전역 스레드에서 돌린다. */
     public static final class MainThreadExecutor implements java.util.concurrent.Executor {
+        private final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger();
+
         private MainThreadExecutor() {}
 
         @Override
-        public void execute(Runnable task) { org.domi.furnace.api.Furnace.server().scheduler().global().execute(task); }
+        public void execute(Runnable task) {
+            waiting.incrementAndGet();
+            try {
+                org.domi.furnace.api.Furnace.server().scheduler().global().execute(() -> {
+                    waiting.decrementAndGet();
+                    task.run();
+                });
+            } catch (RuntimeException e) {
+                waiting.decrementAndGet();
+                throw e;
+            }
+        }
+    }
+
+    /** 바닐라: 주 스레드 실행기에 맡기고 아직 안 돈 일의 수. */
+    public int getPendingTasksCount() { return mainThreadProcessor.waiting.get(); }
+
+    /** 바닐라의 "마지막에 물은 청크 네 개". Furnace 는 청크를 물을 때 이 표를 읽지 않으므로 {@code storeInCache}·{@code clearCache} 만 쓰는 이 객체의 표다. */
+    private final long[] lastChunkPos = new long[4];
+    private final ChunkStatus[] lastChunkStatus = new ChunkStatus[4];
+    private final ChunkAccess[] lastChunk = new ChunkAccess[4];
+
+    /** Paper: 그 청크를 불러와 기다린다. 다른 region 의 청크면 기다리지 않고 예외({@link #getChunk}). */
+    private ChunkAccess syncLoad(int chunkX, int chunkZ, ChunkStatus toStatus) {
+        ChunkAccess c = getChunk(chunkX, chunkZ, toStatus, true);
+        if (c == null) throw new IllegalStateException("Chunk not loaded when requested");
+        return c;
+    }
+
+    /** 바닐라: 그 구역의 빛이 바뀌었음을 청크 자리에 알린다(보는 사람에게 다시 보낸다). 아무 스레드. */
+    public void onLightUpdate(net.minecraft.world.level.LightLayer type, net.minecraft.core.SectionPos pos) {
+        ChunkHolder holder = chunkMap.getVisibleChunkIfPresent(pos.chunk().toLong());
+        if (holder != null) holder.sectionLightChanged(type, pos.y());
     }
 
     /**
@@ -44,6 +107,10 @@ class ServerChunkCache {
     private java.util.concurrent.CompletableFuture<ChunkResult<ChunkAccess>> getChunkFutureMainThread(int x, int z, ChunkStatus status, boolean create) {
         ChunkAccess now = getChunk(x, z, status, false);
         if (now != null) return java.util.concurrent.CompletableFuture.completedFuture(ChunkResult.of(now));
+        if (create && status != ChunkStatus.FULL) {   // 바닐라: 그 단계까지만 — EMPTY 는 디스크에서 읽기만 하고 만들지 않는다
+            return org.domi.furnace.compat.nms.NmsChunkLoads.load(level, x, z, status, true)
+                    .thenApply(c -> c != null ? ChunkResult.of(c) : ChunkResult.<ChunkAccess>error("Unloaded level chunk"));
+        }
         return level.getWorld().furnaceHandle().loadChunkAsync(x, z, create).thenApply(ok -> {
             ChunkAccess c = ok ? getChunkNow(x, z) : null;
             return c != null ? ChunkResult.of(c) : ChunkResult.<ChunkAccess>error("Unloaded level chunk");
@@ -60,6 +127,12 @@ class ServerChunkCache {
 
     /** 바닐라: 그 청크가 다 불러져(FULL) 있는가. */
     public boolean isChunkLoaded(int x, int z) { return hasChunk(x, z); }
+
+    /** 바닐라: {@link ChunkMap#move} — 플레이어 위치는 서버가 틱마다 스스로 반영한다. */
+    public void move(ServerPlayer player) { chunkMap.move(player); }
+
+    /** 바닐라: 몬스터·동물 자연 스폰을 켜고 끈다(Bukkit {@code World#setSpawnFlags} 와 같은 값). */
+    public void setSpawnSettings(boolean spawnMonsters, boolean spawnAnimals) { level.getWorld().setSpawnFlags(spawnMonsters, spawnAnimals); }
 
     /** 서버 빛 엔진({@link ThreadedLevelLightEngine} — 빛 다시 계산(T-197), 층 듣기·checkBlock(T-205)). */
     @Override
@@ -85,13 +158,15 @@ class ServerChunkCache {
 
     /**
      * 바닐라는 주 스레드가 아니면 주 스레드에 맡기고 기다린다 — 여기서는 로드된 청크에 공개본이 아직 없을 때만 주인 region 을 기다린다(region 이 아닌
-     * 스레드, 상한 30초). 다른 region 의 스레드와 전역 스레드는 기다리지 않는다(교착) — create=true 면 IllegalStateException, false 면 null.
+     * 스레드, 상한 30초). 옛 주 스레드 코드(전역 빌림 구간)는 주인 region 을 빌려 읽고, create=true 면 안 올라온 청크를 Paper 처럼 그 자리에서 올린다.
+     * 다른 region 의 스레드와 구간 밖 전역 스레드는 기다리지 않는다(교착) — create=true 면 IllegalStateException, false 면 null.
      */
     @Override
     public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean create) {
         LevelChunk c;
         try {
             c = NmsChunks.awaitLoadedChunk(level, x, z);   // 이번 로드 동안 같은 객체
+            if (c == null && create && NmsChunks.bridge().loadChunkForPrimary(level.getWorld().furnaceHandle(), x, z)) c = NmsChunks.awaitLoadedChunk(level, x, z);
         } catch (IllegalStateException e) {
             if (create) throw e;
             return null;
@@ -104,6 +179,9 @@ class ServerChunkCache {
     /** 기다리지 않는다(아무 스레드) — 주인이 아닌 스레드에서 공개본이 아직 없으면 null(주인에게 부탁해 두어 다음 틱부터 보인다). */
     @Override
     public LevelChunk getChunkNow(int x, int z) { return NmsChunks.loadedChunk(level, x, z); }
+
+    /** Paper(Moonrise): 다 만들어 올라온 청크, 없으면 null. */
+    public final LevelChunk moonrise$getFullChunkIfLoaded(int x, int z) { return getChunkNow(x, z); }
 
     /** Paper: 로드된 다 만든 청크면 그 청크, 아니면 null. 아무 스레드. */
     public LevelChunk getChunkAtIfLoadedImmediately(int x, int z) { return getChunkNow(x, z); }

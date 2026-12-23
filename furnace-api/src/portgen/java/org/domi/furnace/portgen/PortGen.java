@@ -143,6 +143,7 @@ public final class PortGen {
             case PLAYER -> List.of(new Arg(PLAYER, "self"));
             case LEVEL -> List.of(new Arg(WORLD, "self"));
             case BLOCKENTITY -> List.of(new Arg("Object", "self"), new Arg(WORLD, "selfW"), new Arg("int", "selfX"), new Arg("int", "selfY"), new Arg("int", "selfZ"));
+            case CHUNK -> List.of(new Arg(WORLD, "selfW"), new Arg("int", "selfX"), new Arg("int", "selfZ"));   // 월드 + 청크 첫 칸의 블록 x·z
             case VALUE -> List.of(new Arg("Object", "self"));   // 짝 열쇠(서버 객체 또는 그것을 가진 api 월드)
             case RECORD -> List.of(new Arg(c.value().neutral(), "self"));   // 값 레코드 복사본
             case MENU -> List.of(new Arg(PLAYER, "selfP"), new Arg("int", "selfId"));   // 창의 주인 플레이어 핸들 + 창 번호
@@ -325,6 +326,13 @@ public final class PortGen {
                 String call = run + "(e, " + names(args.subList(1, args.size())) + ")";
                 if (args.size() == 1) call = run + "(e)";
                 String guard = recv == Recv.PLAYER ? "PortGuards.onPlayer" : "PortGuards.onEntity";
+                if (m.flags().contains("players")) {
+                    // 플레이어 받는 쪽: 서버 플레이어는 Entity 하위가 아니라 port.PlayerLines 의 같은 이름 메서드가 바닐라 동작을 한다
+                    String playerCall = run + "$player(e" + (args.size() > 1 ? ", " + names(args.subList(1, args.size())) : "") + ")";
+                    b.append("        if (self instanceof org.domi.furnace.server.plugin.PlayerHandle ph) {\n            ").append(isVoid ? "" : "return ")
+                            .append("PortGuards.onPlayer(ph, ").append(w).append(", e -> ").append(isVoid ? "{ " + playerCall + "; return null; }" : playerCall)
+                            .append(");\n").append(isVoid ? "            return;\n" : "").append("        }\n");
+                }
                 b.append("        ").append(isVoid ? "" : "return ").append(guard).append("(self, ").append(w).append(", e -> ")
                         .append(isVoid ? "{ " + call + "; return null; }" : call).append(");\n");
             }
@@ -341,6 +349,11 @@ public final class PortGen {
                     level = "selfW";
                     x = "selfX";
                     y = "selfY";
+                    z = "selfZ";
+                } else if (recv == Recv.CHUNK) {
+                    level = "selfW";
+                    x = "selfX";
+                    y = "0";
                     z = "selfZ";
                 } else {
                     int ps = indexOf(m, Kind.POS);
@@ -403,6 +416,7 @@ public final class PortGen {
             case LEVEL -> pos ? "PortKinds.level(lv, " + srv + ", " + w + ")"
                     : c.server().equals("block.LevelServices") ? "PortKinds.serverWorld(self, " + w + ").levelServices()" : "PortKinds.serverWorld(self, " + w + ")";
             case BLOCKENTITY -> "PortKinds.blockEntity(lv, self, selfX, selfY, selfZ, " + srv + ", " + w + ")";
+            case CHUNK -> "PortKinds.chunk(lv, selfX, selfZ, " + srv + ", " + w + ")";
             case VALUE -> "PortKinds.value(self, " + srv + ", " + w + ")";   // 스스로 잠그는 값 객체(any)
             case MENU -> "PortKinds.menu(mn, " + srv + ", " + w + ")";   // 메뉴 잠금 안에서 찾은 서버 창이 그 줄의 서버 클래스인가
             case ITEM -> throw new IllegalStateException(m.where());
@@ -441,6 +455,15 @@ public final class PortGen {
             });
         }
         call.append(')').append(retOpen.isEmpty() ? "" : m.rk() == Kind.ENTITY_ARG ? ", " + w + ")" : ")");
+        String playerMethod = "";
+        if (m.flags().contains("players")) {
+            // 같은 인자·반환 바꾸기, 받는 쪽만 port.PlayerLines 의 정적 메서드(첫 인자 = 서버 플레이어)
+            String tail = retOpen.isEmpty() ? ")" : m.rk() == Kind.ENTITY_ARG ? "), " + w + ")" : "))";
+            int from = call.indexOf("." + m.serverName() + "(") + m.serverName().length() + 2;
+            String passed = call.substring(from, call.length() - tail.length());
+            playerMethod = "\n    private static " + ret + " " + run + "$player(" + SERVER_PLAYER + " e" + (runArgs.isEmpty() ? "" : ", ") + params(runArgs) + ") {\n        "
+                    + (isVoid ? "" : "return ") + retOpen + "org.domi.furnace.server.port.PlayerLines." + m.serverName() + "(e" + (passed.isEmpty() ? "" : ", " + passed) + tail + ";\n    }\n";
+        }
         b.setLength(b.length() - 8);   // 머리 뒤 들여쓰기("        ")를 되돌리고 줄마다 쓴다
         StringBuilder body = new StringBuilder();
         if (inout.isEmpty()) {
@@ -466,6 +489,7 @@ public final class PortGen {
         if (argScope) b.append(ind, 0, ind.length() - 4).append("}\n");
         if (menuLock) b.append("        }\n");
         b.append("    }\n");
+        b.append(playerMethod);
     }
 
     /** inout=<번호> 단 인자 번호들(NBT 인자만 — PortSpec 이 확인). */
@@ -564,6 +588,12 @@ public final class PortGen {
             default -> retType(m);
         };
         b.append("\n    @LinkTarget(check = \"port\")\n    public static ").append(ret).append(' ').append(stub).append('(').append(String.join(", ", ps)).append(") {\n");
+        if (recv == Recv.ENTITY && ret.equals("void") && m.name().startsWith("set") && inout.isEmpty() && !m.flags().contains("write")) {
+            // 월드 밖 엔티티(T-212)의 설정자: 바닐라는 그 객체 값을 바꾼다 — 기록했다가 넣을 때(스폰 이벤트 전, 주인 스레드) 같은 호출로 재생한다
+            List<String> args = new ArrayList<>(List.of("self"));
+            for (int i = 0; i < m.params().size(); i++) args.add("a" + i);
+            b.append("        if (Peers.deferDetached(self, ").append(w).append(", () -> ").append(stub).append('(').append(String.join(", ", args)).append("))) return;\n");
+        }
         b.append("        try {\n");
         List<String> call = new ArrayList<>();
         if (recv != null) switch (recv) {
@@ -579,6 +609,13 @@ public final class PortGen {
                 call.add("self$.world()");
                 call.add("self$.x()");
                 call.add("self$.y()");
+                call.add("self$.z()");
+            }
+            case CHUNK -> {
+                // 월드 + 청크 첫 칸의 블록 좌표(그 순간 값) — 서버가 그 청크의 주인 region 에서 청크 칼럼을 받는다
+                b.append("            Peers.ChunkRef self$ = Peers.chunk(self, ").append(w).append(");\n");
+                call.add("self$.world()");
+                call.add("self$.x()");
                 call.add("self$.z()");
             }
             case VALUE -> call.add("Peers.value(self, " + w + ")");

@@ -65,7 +65,13 @@ public final class LiveFeatures {
         String key = "c:" + id;
         Handle h = cache(data).get(key);
         if (h != null) return h;
-        ConfiguredFeature f = data.configuredFeatureById(id);
+        ConfiguredFeature f;
+        try {
+            // "{" 로 시작하면 이름 없는 configured feature 의 JSON 글(NMS 호환)
+            f = id.startsWith("{") ? data.configuredFeatureFromJson(id) : data.configuredFeatureById(id);
+        } catch (RuntimeException e) {
+            return null;   // 데이터 없음
+        }
         if (f == null) return null;
         h = new Handle(f, null, !FeatureSupport.containsNoop(f));
         cache(data).put(key, h);
@@ -79,7 +85,8 @@ public final class LiveFeatures {
         if (h != null) return h;
         PlacedFeature f;
         try {
-            f = data.placedFeatureById(id);
+            // "{" 로 시작하면 이름 없는 placed feature 의 JSON 글(설정 안에 바로 적은 하위 지형지물 — NMS 호환)
+            f = id.startsWith("{") ? data.placedFeatureFromJson(id) : data.placedFeatureById(id);
         } catch (RuntimeException e) {
             return null;   // 데이터 없음
         }
@@ -125,6 +132,35 @@ public final class LiveFeatures {
                     }
                 });
         return r.placed();
+    }
+
+    private static final ThreadLocal<java.util.function.UnaryOperator<List<long[]>>> GATE = new ThreadLocal<>();
+
+    /**
+     * place 에 적용 전 확인을 붙인다(Paper captureTreeGeneration + StructureGrowEvent): 쓴 칸이 하나라도 있으면 gate 가 목록을 보고
+     * 고친 목록을 돌려주고(빠진 칸은 원래대로, 바뀐 칸은 그 상태로), null 이면 월드를 안 바꾸고 false.
+     */
+    public static boolean placeGated(ChunkLevel level, Handle h, Pos pos, RandomSource random, long worldSeed,
+                                     java.util.function.UnaryOperator<List<long[]>> gate) {
+        GATE.set(gate);
+        try {
+            return place(level, h, pos, random, worldSeed);
+        } finally {
+            GATE.remove();
+        }
+    }
+
+    /** gate 가 돌려준 목록대로 사본 격자를 고친다(빠진 칸은 월드 값으로, 바뀐 칸은 새 상태로). */
+    private static void applyGate(int cx, int cz, int size, int radius, ChunkColumn[] live, ChunkColumn[] copy, List<long[]> captured, List<long[]> out) {
+        Map<Long, Integer> want = new java.util.HashMap<>();
+        for (long[] w : out) want.put(new Pos((int) w[0], (int) w[1], (int) w[2]).asLong(), (int) w[3]);
+        for (long[] w : captured) {
+            int x = (int) w[0], y = (int) w[1], z = (int) w[2];
+            int i = index(cx, cz, size, radius, x >> 4, z >> 4);
+            Integer s = want.get(new Pos(x, y, z).asLong());
+            int target = s == null ? live[i].getBlock(x & 15, y, z & 15) : s;
+            if (target != copy[i].getBlock(x & 15, y, z & 15)) copy[i].setBlock(x & 15, y, z & 15, target);
+        }
     }
 
     /**
@@ -281,6 +317,17 @@ public final class LiveFeatures {
         }
         boolean placed = body.test(view);
         if (view.missingAccess() > 0) return Placement.NONE;
+        var gate = apply ? GATE.get() : null;
+        if (gate != null) {
+            List<long[]> cap = captured(cx, cz, size, RADIUS, live, copy, writes);
+            if (!cap.isEmpty()) {
+                GATE.remove();
+                List<long[]> out = gate.apply(cap);
+                if (out == null) return new Placement(false, List.of());
+                if (out == org.domi.furnace.server.block.BlockCapture.TAKEN) return new Placement(placed, List.of());   // 뼛가루 기록 상자가 가져감: 월드에는 안 쓴다
+                applyGate(cx, cz, size, RADIUS, live, copy, cap, out);
+            }
+        }
         if (apply) {
             commit(level, cx, cz, size, RADIUS, live, copy, writes);
             updateShapeAtEdge(level, edges, 3);
@@ -322,7 +369,7 @@ public final class LiveFeatures {
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
-    private static boolean isDestroyable(int state) { return !Indestructible.BLOCKS.contains(org.domi.furnace.server.block.B.block(state)); }
+    public static boolean isDestroyable(int state) { return !Indestructible.BLOCKS.contains(org.domi.furnace.server.block.B.block(state)); }
 
     /** 쓴 칸을 쓴 순서대로(칸마다 처음 쓴 차례) 실제 월드에 놓는다(flag 3 = Feature.setBlock 기본). 생성 NBT·엔티티도 옮긴다. */
     private static void commit(ChunkLevel level, int cx, int cz, int size, int radius, ChunkColumn[] live, ChunkColumn[] copy, List<long[]> writes) {

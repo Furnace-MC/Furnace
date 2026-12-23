@@ -57,7 +57,7 @@ class NmsBlockFieldsTest {
     @Test
     void flowerPotsHoldTheirPlant() {
         assertSame(Blocks.DANDELION, NmsBlockFields.potted((FlowerPotBlock) Blocks.POTTED_DANDELION));
-        assertSame(Blocks.AZALEA, NmsBlockFields.potted((FlowerPotBlock) Blocks.POTTED_AZALEA_BUSH), "potted_azalea_bush 의 식물은 azalea");
+        assertSame(Blocks.AZALEA, NmsBlockFields.potted((FlowerPotBlock) Blocks.POTTED_AZALEA), "potted_azalea_bush 의 식물은 azalea");
         assertSame(Blocks.AIR, NmsBlockFields.potted((FlowerPotBlock) Blocks.FLOWER_POT));
     }
 
@@ -75,6 +75,26 @@ class NmsBlockFieldsTest {
         assertEquals(Direction.DOWN, NmsBlockFields.growthDirection((GrowingPlantBlock) Blocks.CAVE_VINES_PLANT));
         // 바닐라 KelpBlock.SHAPE = Block.box(0, 0, 0, 16, 9, 16)
         assertArrayEquals(new double[] {0, 0, 0, 1, 0.5625, 1}, NmsBlockFields.growingShape((GrowingPlantBlock) Blocks.KELP).furnaceBoxes());
+    }
+
+    @Test
+    void blockEntityTypeConstantsAreTheRegistryValues() throws Exception {
+        int n = 0;
+        for (var f : net.minecraft.world.level.block.entity.BlockEntityType.class.getFields()) {
+            if (f.getType() != net.minecraft.world.level.block.entity.BlockEntityType.class) continue;
+            var id = net.minecraft.resources.ResourceLocation.withDefaultNamespace(f.getName().toLowerCase(java.util.Locale.ROOT));
+            assertSame(net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.get(id), f.get(null), f.getName());
+            n++;
+        }
+        assertEquals(net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.size(), n, "상수는 레지스트리의 모든 종류");
+    }
+
+    @Test
+    void bannerAndCandleCakeByColorAndCandle() {
+        assertSame(b("red_banner"), net.minecraft.world.level.block.BannerBlock.byColor(net.minecraft.world.item.DyeColor.RED));
+        assertSame(b("candle_cake"), net.minecraft.world.level.block.CandleCakeBlock.byCandle((net.minecraft.world.level.block.CandleBlock) Blocks.CANDLE).getBlock());
+        assertSame(b("blue_candle_cake"),
+                net.minecraft.world.level.block.CandleCakeBlock.byCandle((net.minecraft.world.level.block.CandleBlock) b("blue_candle")).getBlock());
     }
 
     private static net.minecraft.world.level.block.Block b(String id) { return NmsBlocks.get("minecraft:" + id); }
@@ -138,5 +158,45 @@ class NmsBlockFieldsTest {
         assertSame(net.minecraft.world.level.material.Fluids.EMPTY, NmsItemFields.bucketContent(item("bucket")));
         assertSame(net.minecraft.world.level.material.Fluids.WATER, NmsItemFields.bucketContent(item("axolotl_bucket")));
         assertSame(net.minecraft.world.level.material.Fluids.LAVA, NmsItemFields.bucketContent(item("lava_bucket")));
+    }
+
+    @org.junit.jupiter.api.Test
+    void itemDisplayFields() {
+        assertEquals("minecraft:textures/entity/horse/armor/horse_armor_gold.png", NmsItemFields.armorTexture(item("golden_horse_armor")).toString());
+        assertEquals("minecraft:textures/entity/wolf/wolf_armor_overlay.png", NmsItemFields.armorOverlayTexture(item("wolf_armor")).toString());
+        org.junit.jupiter.api.Assertions.assertNull(NmsItemFields.armorOverlayTexture(item("leather_horse_armor")));
+        org.junit.jupiter.api.Assertions.assertTrue(NmsItemFields.boatHasChest(item("bamboo_chest_raft")));
+        org.junit.jupiter.api.Assertions.assertFalse(NmsItemFields.boatHasChest(item("oak_boat")));
+        assertEquals(net.minecraft.core.Direction.UP, NmsItemFields.attachmentDirection(item("oak_hanging_sign")));
+        assertEquals(net.minecraft.core.Direction.DOWN, NmsItemFields.attachmentDirection(item("oak_sign")));
+        assertSame(net.minecraft.sounds.SoundEvents.BUCKET_EMPTY_FISH, NmsItemFields.mobBucketSound(item("cod_bucket")));
+        assertEquals(9, NmsSmithingTemplates.baseSlotIcons(item("netherite_upgrade_smithing_template")).size());
+        assertEquals(7, NmsSmithingTemplates.additionalSlotIcons(item("coast_armor_trim_smithing_template")).size());
+        assertEquals("trim_pattern.minecraft.coast",
+            ((net.minecraft.network.chat.contents.TranslatableContents) NmsSmithingTemplates.upgradeDescription(item("coast_armor_trim_smithing_template")).getContents()).getKey());
+    }
+
+    @org.junit.jupiter.api.Test
+    void definitionParameterFields() {
+        assertEquals(7f, NmsBlockFields.amethystHeight(b("amethyst_cluster")));
+        assertEquals(3f, NmsBlockFields.amethystAabbOffset(b("amethyst_cluster")));
+        assertEquals(new net.minecraft.util.ColorRGBA(0x00DBD3A0), NmsBlockFields.dustColor(b("sand")));
+        assertSame(b("candle"), NmsBlockFields.candleBlock(b("candle_cake")));
+    }
+
+    @org.junit.jupiter.api.Test
+    void beaconBeamColors() {
+        assertEquals(net.minecraft.world.item.DyeColor.WHITE, NmsBeaconBeams.beamColor("beacon"));
+        assertEquals(net.minecraft.world.item.DyeColor.LIGHT_BLUE, NmsBeaconBeams.beamColor("light_blue_stained_glass_pane"));
+        org.junit.jupiter.api.Assertions.assertNull(NmsBeaconBeams.beamColor("glass"));
+        assertEquals(0xFF7F3F00, NmsBeaconBeams.average(0xFFFF0000, 0xFF007F00));
+    }
+
+    @org.junit.jupiter.api.Test
+    void menuValueNames() {
+        org.junit.jupiter.api.Assertions.assertNull(NmsMenuValues.effect(""));
+        var speed = NmsMenuValues.effect("minecraft:speed");
+        assertEquals("minecraft:speed", NmsMenuValues.effectName(java.util.Optional.of(speed)));
+        assertEquals("", NmsMenuValues.effectName(java.util.Optional.empty()));
     }
 }

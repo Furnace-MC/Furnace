@@ -70,6 +70,14 @@ public class Panda extends Animal {
     boolean gotBamboo, didBite;
     public int rollCounter;
     private double rollX, rollZ;
+
+    /** 바닐라 rollDelta: 구르기를 시작할 때 정한 수평 속도. */
+    public double[] rollDelta() { return new double[] {rollX, 0.0, rollZ}; }
+
+    public void rollDelta(double x, double z) {
+        rollX = x;
+        rollZ = z;
+    }
     private float sitAmount, sitAmountO, onBackAmount, onBackAmountO, rollAmount, rollAmountO;
     PandaLookAtPlayerGoal lookAtPlayerGoal;
     private int sitCooldown, lieOnBackCooldown, breedUnhappyCooldown;
@@ -272,6 +280,8 @@ public class Panda extends Animal {
 
     // ------------------------------------------------------------------ 틱
 
+    @Override protected void playAttackSound() { playSound("entity.panda.bite", 1.0F, 1.0F); }
+
     @Override
     public boolean doHurtTarget(Targetable t) {
         if (!isAggressive()) didBite = true;
@@ -382,7 +392,10 @@ public class Panda extends Animal {
     private void afterSneeze() {
         playSound("entity.panda.sneeze", 1.0F, 1.0F);
         for (Panda p : level.getEntitiesOfClass(Panda.class, boundingBox().inflate(10.0), x -> true)) {
-            if (!p.isBaby() && p.onGround() && !p.isInWater() && p.canPerformAction()) p.jumpFromGround();
+            if (!p.isBaby() && p.onGround() && !p.isInWater() && p.canPerformAction()) {
+                if (level.gameEvents().entityJump(this)) p.jumpFromGround();   // Paper: 재채기한 쪽을 실어 부른다
+                else setJumping(false);
+            }
         }
         if (level.gameRule("doMobLoot")) {
             for (ItemStack s : level.entityDrops("minecraft:gameplay/panda_sneeze", lootEntity(), x(), y(), z(), "generic", null, null, 0L)) spawnAtLocation(s);
@@ -396,10 +409,11 @@ public class Panda extends Animal {
 
     @Override
     protected void pickUpItem(ItemEntity ie) {
-        ItemStack stack = ie.getItem();
-        if (getItemBySlot(EquipmentSlot.MAINHAND).isEmpty() && isPandaItem(ie)) {
+        if (level.gameEvents().mobPickup(this, ie, 0, !(getItemBySlot(EquipmentSlot.MAINHAND).isEmpty() && isPandaItem(ie)))) {
             onItemPickup(ie);
-            setItemSlotAndDropWhenKilled(EquipmentSlot.MAINHAND, stack);
+            ItemStack stack = ie.getItem();
+            setItemSlot(EquipmentSlot.MAINHAND, stack);
+            setDropChance(EquipmentSlot.MAINHAND, 2.0F);
             ie.broadcastTake(this, stack.count());
             ie.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
         }
@@ -412,9 +426,9 @@ public class Panda extends Animal {
     }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         sit(false);
-        return super.hurtBy(source, amount, attacker);
+        return super.hurtByBody(source, amount, attacker);
     }
 
     void tryToSit() {

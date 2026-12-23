@@ -30,6 +30,10 @@ class Mob {
      * 같은 종류인 동안 같은 객체. 월드 밖 몹은 UnsupportedNmsCall(길찾기는 월드에서만 돈다).
      */
     public net.minecraft.world.entity.ai.navigation.PathNavigation furnaceNavigationField() {
+        if (this instanceof net.minecraft.world.entity.monster.Drowned) {
+            var held = org.domi.furnace.compat.nms.NmsLinkedNavigation.held(this);
+            if (held != null) return held;
+        }
         var n = furnaceNavigation;
         if (n != null && org.domi.furnace.compat.nms.NmsLinkedNavigation.matches(this, n)) return n;
         synchronized (this) {
@@ -110,10 +114,15 @@ class Mob {
 
     public void setNoAi(boolean noAi) {
         org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Mob#setNoAi");
-        org.domi.furnace.compat.nms.NmsGoals.on(this, "Mob#setNoAi", g -> {
+        // 넣기 전 몹이면 샌드박스에 하고 넣을 때 같은 차례로 재생한다(Paper 와 같이 생성자에서 불러도 된다)
+        org.domi.furnace.compat.nms.NmsGoals.onMob(this, "Mob#setNoAi", g -> {
             g.setNoAi(noAi);
             return null;
-        });
+        }, box -> box.locked("Mob#setNoAi", g -> {
+            g.setNoAi(noAi);
+            box.record(new org.domi.furnace.api.internal.ChunkInternals.EntityOp.GoalSetNoAi(noAi));
+            return null;
+        }));
     }
 
     /**
@@ -142,6 +151,21 @@ class Mob {
             synchronized (this) {
                 s = furnaceSensing;
                 if (s == null) furnaceSensing = s = new org.domi.furnace.compat.nms.NmsLinkedSensing(this);
+            }
+        }
+        return s;
+    }
+
+    /** 막대 가속 보기(돼지·스트라이더 — 한 번 만든다, 바닐라 {@code steering} 필드처럼 같은 객체). */
+    private volatile net.minecraft.world.entity.ItemBasedSteering furnaceSteering;
+
+    /** 호환 모듈 전용(필드 리다이렉트 {@code Pig.steering}·{@code Strider.steering}): 서버 돼지·스트라이더의 막대 가속 상태에 묶인 보기. */
+    public net.minecraft.world.entity.ItemBasedSteering furnaceSteeringField() {
+        var s = furnaceSteering;
+        if (s == null) {
+            synchronized (this) {
+                s = furnaceSteering;
+                if (s == null) furnaceSteering = s = new org.domi.furnace.compat.nms.NmsLinkedSteering(this);
             }
         }
         return s;
@@ -178,5 +202,39 @@ class Mob {
             }
         }
         return c;
+    }
+
+    /** 거래 목록 보기(상인 — 한 번 만든다, 바닐라처럼 같은 객체). */
+    private volatile org.domi.furnace.compat.nms.NmsLinkedOffers furnaceOffers;
+
+    /** 호환 모듈 전용(필드 리다이렉트 {@code AbstractVillager.offers}): 서버 상인의 거래 목록에 묶인 보기. */
+    public org.domi.furnace.compat.nms.NmsLinkedOffers furnaceOffersField() {
+        var o = furnaceOffers;
+        if (o == null) {
+            synchronized (this) {
+                o = furnaceOffers;
+                if (o == null) furnaceOffers = o = new org.domi.furnace.compat.nms.NmsLinkedOffers(this);
+            }
+        }
+        return o;
+    }
+
+    /** 호환 모듈 전용(필드 리다이렉트 {@code bodyArmorItem}): 월드에 있으면 서버 몹의 body 칸, 밖이면 월드 밖 상태의 칸. */
+    public net.minecraft.world.item.ItemStack furnaceBodyArmorRead() { return furnaceEquipmentField(2).get(0); }
+
+    /** 호환 모듈 전용: {@code bodyArmorItem} 쓰기 — 소리·이벤트 없이 칸만 바꾼다(필드 쓰기와 같다). */
+    public void furnaceBodyArmorWrite(net.minecraft.world.item.ItemStack value) { furnaceEquipmentField(2).set(0, value); }
+
+    /** 바닐라 {@code Mob#dropLeash(broadcast, dropItem)}: 매인 끈을 푼다(서버 몹의 같은 메서드 — 이동 제한도 지운다). */
+    public void dropLeash(boolean broadcastPacket, boolean dropLeash) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Mob#dropLeash");
+        org.domi.furnace.compat.nms.NmsLeashes.forget(this);
+        furnaceMobCall("Mob#dropLeash", "dropLeash", 0, broadcastPacket, dropLeash);
+    }
+
+    /** 바닐라 {@code customServerAiStep()}: 서버 몹의 같은 가상 메서드 한 번(종류별 AI). 월드 밖은 UnsupportedNmsCall. */
+    protected void customServerAiStep() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "Mob#customServerAiStep");
+        furnaceVirtualCall("customServerAiStep");
     }
 }

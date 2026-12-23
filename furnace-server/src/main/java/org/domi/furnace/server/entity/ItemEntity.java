@@ -36,7 +36,7 @@ public final class ItemEntity extends Entity {
     public int frictionState;
     private UUID thrower;
     private UUID target;
-    public final float bobOffs;
+    public float bobOffs;
 
     public ItemEntity(ChunkLevel level, int id) {
         super(EntityType.ITEM, level, id);
@@ -59,6 +59,12 @@ public final class ItemEntity extends Entity {
     @Override
     protected void defineSynchedData() {
         entityData.define(DATA_ITEM, SetEntityData.SERIALIZER_ITEM, ItemStack.EMPTY);
+    }
+
+    /** 바닐라 ItemEntity.getName: 커스텀 이름, 없으면 든 아이템의 번역 이름. */
+    @Override public org.domi.furnace.api.text.Text getName() {
+        var n = getCustomName();
+        return n != null ? n : org.domi.furnace.api.text.Text.translatable(org.domi.furnace.server.item.ItemNames.descriptionId(getItem()));
     }
 
     public ItemStack getItem() { return (ItemStack) entityData.get(DATA_ITEM); }
@@ -152,7 +158,7 @@ public final class ItemEntity extends Entity {
         hasImpulse |= updateInWaterStateAndDoFluidPushing();
         double ddx = vx() - pvx, ddy = vy() - pvy, ddz = vz() - pvz;
         if (ddx * ddx + ddy * ddy + ddz * ddz > 0.01) hasImpulse = true;
-        if (age >= despawnRate) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
+        if (age >= despawnRate) despawnOrReset();
     }
 
     /** Spigot·Paper ItemEntity.inactiveTick: 줍기 지연·나이만 세고 다 되면 사라진다. */
@@ -160,7 +166,16 @@ public final class ItemEntity extends Entity {
     public void inactiveTick() {
         if (pickupDelay > 0 && pickupDelay != INFINITE_PICKUP_DELAY) pickupDelay--;
         if (age != INFINITE_LIFETIME) age++;
-        if (age >= despawnRate) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
+        if (age >= despawnRate) despawnOrReset();
+    }
+
+    /** Paper: 나이가 차면 ItemDespawnEvent 를 부르고, 취소면 나이를 0 으로 되돌려 사라지지 않는다. */
+    private void despawnOrReset() {
+        if (!level.gameEvents().itemDespawn(this)) {
+            age = 0;
+            return;
+        }
+        discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DESPAWN);
     }
 
     private void setUnderwaterMovement() {
@@ -175,7 +190,7 @@ public final class ItemEntity extends Entity {
      * mergeWithNeighbours: 상자는 Spigot 식 inflate(r, r - 0.5, r)(merge-radius.item, T-122). 기본 0.5 는 바닐라 inflate(0.5, 0.0, 0.5) 와 같다.
      * 합치는 방향(Spigot 의 "늘 이쪽으로")은 tryToMerge 가 item-merge.always-into-ticking 으로 고른다.
      */
-    private void mergeWithNeighbours() {
+    void mergeWithNeighbours() {
         if (!isMergable()) return;
         double r = org.domi.furnace.server.config.EntityHandleSettings.current().itemMerge();
         for (ItemEntity other : level.getEntitiesOfClass(ItemEntity.class, sortedInflate(boundingBox(), r, r - 0.5, r), e -> e != this && e.isMergable())) {
@@ -185,6 +200,9 @@ public final class ItemEntity extends Entity {
             }
         }
     }
+
+    /** 바닐라 ItemEntity.changeDimension: 건너간 아이템이 닿자마자 둘레 아이템과 합친다. */
+    @Override protected void afterDimensionArrival() { mergeWithNeighbours(); }
 
     /** 바닐라 AABB 생성자는 min/max 를 정렬한다 — merge-radius.item < 0.375 면 y 가 뒤집히므로 Paper 처럼 정렬된 상자로(T-122 검토 R1). */
     private static AABB sortedInflate(AABB b, double dx, double dy, double dz) {
@@ -211,6 +229,7 @@ public final class ItemEntity extends Entity {
     }
 
     private static void merge(ItemEntity dest, ItemStack destStack, ItemEntity src, ItemStack srcStack) {
+        if (!dest.level.gameEvents().itemMerge(src, dest)) return;   // Paper ItemMergeEvent(없어질 쪽, 늘어나는 쪽) 취소
         int n = Math.min(Math.min(ItemStackCodecs.maxStackSize(destStack), 64) - destStack.count(), srcStack.count());
         dest.setItem(destStack.withCount(destStack.count() + n));
         ItemStack left = srcStack.withCount(srcStack.count() - n);
@@ -220,15 +239,15 @@ public final class ItemEntity extends Entity {
         if (left.isEmpty()) src.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.MERGE);
     }
 
-    @Override
-    public boolean hurt(Damage source, float amount) { return hurtBy(source, amount, null); }
+    @Override protected boolean hurtBody(Damage source, float amount) { return hurtBy(source, amount, null); }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isInvulnerableTo(source)) return false;
         ItemStack s = getItem();
         if (!s.isEmpty() && "minecraft:nether_star".equals(ItemTools.itemName(s)) && source.explosion()) return false;
         if (source.fire() && ItemTools.component(s, "minecraft:fire_resistant") != null) return false;   // canBeHurtBy
+        if (nonLivingDamageCancelled(source, amount, attacker, true, false)) return false;   // Paper: 취소나 0 피해면 그대로(체력은 받은 값으로 깎는다)
         markHurt();
         health = (int) ((float) health - amount);
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, attacker);   // cjh: source.getEntity()
@@ -246,7 +265,7 @@ public final class ItemEntity extends Entity {
         if (!(contents instanceof java.util.List<?> list)) return;
         for (Object o : list) {
             ItemStack inner = o instanceof ItemStack is ? is : o instanceof java.util.Map<?, ?> m && m.get("item") instanceof ItemStack is ? is : null;
-            if (inner != null && !inner.isEmpty()) level.addFreshEntity(new ItemEntity(level, level.nextEntityId(), x(), y(), z(), inner));
+            if (inner != null && !inner.isEmpty()) dropItemEntity(new ItemEntity(level, level.nextEntityId(), x(), y(), z(), inner));
         }
     }
 
@@ -256,15 +275,41 @@ public final class ItemEntity extends Entity {
     public void playerTouch(Player player) {
         ItemStack s = getItem();
         int count = s.count();
+        // Paper(CraftBukkit) ItemEntity.playerTouch: 시도 이벤트 → 옛 PlayerPickupItemEvent → EntityPickupItemEvent 순, 취소 때 줍기 연출(flyAtPlayer)만 따로
+        int canHold = player.inventory().canHold(s, ItemStackCodecs.maxStackSize(s));
+        int remaining = count - canHold;
+        var events = level.gameEvents();
+        boolean fly = false;
+        if (pickupDelay <= 0) {
+            var attempt = events.playerAttemptPickup(player, this, remaining);
+            fly = attempt.flyAtPlayer();
+            if (attempt.cancelled()) {
+                if (fly) player.take(this, count);
+                return;
+            }
+        }
+        if (pickupDelay <= 0 && canHold > 0) {
+            boolean cannotLoot = !player.vitals().pickUpLoot();
+            var legacy = events.playerPickup(player, this, s.withCount(canHold), remaining, cannotLoot);
+            fly = legacy.flyAtPlayer();
+            if (legacy.cancelled()) {
+                if (fly) player.take(this, count);
+                return;
+            }
+            if (!events.entityPickup(player, this, remaining, cannotLoot)) return;
+            s = getItem();   // 플러그인이 아이템을 바꿨을 수 있다
+            pickupDelay = 0;
+        } else if (pickupDelay == 0) {
+            pickupDelay = -1;   // Paper: 인벤토리에 한 개도 못 넣으면 이번 접촉은 줍기를 건너뛴다(다음 접촉에 시도 이벤트는 다시 불린다)
+        }
         if (pickupDelay != 0 || target != null && !target.equals(player.uuid())) return;
-        if (!level.gameEvents().playerPickup(player, s)) return;   // 플러그인 PlayerPickupItemEvent 취소
         ItemStack left = player.inventory().add(s, player.hasInfiniteMaterials(), ItemStackCodecs.maxStackSize(s), ItemTools.damage(s) > 0);
         // Inventory.add 는 마지막 시도에서 다 넣었을 때만 참이다 — 일부만 들어가면 스택만 줄고 줍기 처리는 하지 않는다
         if (!left.isEmpty()) {
             if (left.count() != count) shrinkInPlace(left);
             return;
         }
-        player.take(this, count);
+        if (fly) player.take(this, count);
         discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.PICKUP);
         player.awardStat("minecraft:picked_up:" + ItemTools.itemName(s), count);
         AdvTriggers.pickedUpByPlayer(this, s.withCount(count), player);   // 바닐라: ServerPlayer.onItemPickup(count 되돌린 스택)
@@ -375,4 +420,6 @@ public final class ItemEntity extends Entity {
     private static UUID ints(int[] u) {
         return new UUID((long) u[0] << 32 | u[1] & 0xFFFFFFFFL, (long) u[2] << 32 | u[3] & 0xFFFFFFFFL);
     }
+
+    @Override public String soundSource() { return "ambient"; }
 }

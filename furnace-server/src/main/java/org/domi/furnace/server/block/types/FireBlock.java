@@ -28,7 +28,7 @@ public class FireBlock extends BaseFireBlock {
 
     static {
         for (int d = Dir.UP; d <= Dir.EAST; d++) SIDE[d] = B.prop(Dir.NAME[d]);
-        try (var in = FireBlock.class.getClassLoader().getResourceAsStream("blocks/fire_" + GameVersion.RESOURCE_TAG + ".txt");
+        try (var in = org.domi.furnace.server.data.BuiltinResources.stream("blocks/fire_" + GameVersion.RESOURCE_TAG + ".txt");
              var r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = r.readLine()) != null) {
@@ -163,6 +163,7 @@ public class FireBlock extends BaseFireBlock {
         if (random.nextInt(chance) < odds) {
             int s = level.getBlockState(pos);
             if (!level.gameEvents().blockBurn(level.dimension(), pos, s, fire)) return;   // 플러그인 BlockBurnEvent 취소(CraftBukkit 처럼 난수 뒤)
+            if (B.behavior(s) instanceof TntBlock && !TntBlock.allow(level, pos, "FIRE", null, fire)) return;
             if (random.nextInt(age + 10) < 5 && !level.isRainingAt(pos)) {
                 int a = Math.min(age + random.nextInt(5) / 4, 15);
                 level.setBlock(pos, stateWithAge(level, pos, a), 3);

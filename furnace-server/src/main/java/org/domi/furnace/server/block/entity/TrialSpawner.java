@@ -89,6 +89,12 @@ public final class TrialSpawner {
 
     public TrialSpawnerConfig getOminousConfig() { return ominousConfig; }
 
+    /** 바닐라 공개 필드 normalConfig 대입(호환 NMS 보기, 부수 효과 없음). */
+    public void setNormalConfig(TrialSpawnerConfig c) { normalConfig = java.util.Objects.requireNonNull(c); }
+
+    /** 바닐라 공개 필드 ominousConfig 대입(호환 NMS 보기, 부수 효과 없음). */
+    public void setOminousConfig(TrialSpawnerConfig c) { ominousConfig = java.util.Objects.requireNonNull(c); }
+
     public boolean isOminous() { return isOminous; }
 
     public int getRequiredPlayerRange() { return requiredPlayerRange; }
@@ -385,7 +391,10 @@ public final class TrialSpawner {
             mob.setPersistenceRequired();
             if (sd.equipment() instanceof NbtCompound eq) mob.equip(level, eq);
         }
-        if (!level.addFreshEntityWithPassengers(e.spawnReason("TRIAL_SPAWNER"))) return Optional.empty();
+        e.spawnedViaMobSpawner = true;
+        e.spawnReason("TRIAL_SPAWNER");
+        if (!level.gameEvents().trialSpawnerSpawn(e, level.dimension(), pos)) return Optional.empty();
+        if (!level.addFreshEntityWithPassengers(e)) return Optional.empty();
         int flame = isOminous ? 1 : 0;
         level.levelEvent(null, 3011, pos, flame);
         level.levelEvent(null, 3012, at, flame);
@@ -407,6 +416,8 @@ public final class TrialSpawner {
     void ejectReward(ChunkLevel level, Pos pos, String lootTable) {
         List<ItemStack> items = level.lootItems(lootTable, null, null, 0.0F, 0L, null);
         if (items.isEmpty()) return;
+        items = level.gameEvents().blockDispenseLoot(level.dimension(), pos, null, items);   // Paper BlockDispenseLootEvent
+        if (items == null) return;
         for (ItemStack item : items) {
             org.domi.furnace.server.block.types.CrafterBlock.spawnItem(level, item, 2, Dir.UP, pos.x() + 0.5, pos.y() + 1.2, pos.z() + 0.5);
         }

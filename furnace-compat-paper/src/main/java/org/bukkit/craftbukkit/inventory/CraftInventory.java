@@ -32,6 +32,28 @@ public class CraftInventory implements Inventory {
     private final java.util.Map<Integer, InventoryParts.Pending> pending = new java.util.HashMap<>();
     private long seq;
 
+    private net.minecraft.world.Container nmsView;
+
+    /** Paper {@code CraftInventory(Container)}: NMS 컨테이너를 감싼 Bukkit 인벤토리(플러그인이 상속해 쓰기도 한다). */
+    public CraftInventory(net.minecraft.world.Container container) {
+        this(new org.domi.furnace.compat.nms.NmsContainerInventory(container), typeOf(container), container::getOwner);
+    }
+
+    private static InventoryType typeOf(net.minecraft.world.Container c) {
+        if (c instanceof net.minecraft.world.entity.player.Inventory) return InventoryType.PLAYER;
+        if (c instanceof net.minecraft.world.inventory.PlayerEnderChestContainer) return InventoryType.ENDER_CHEST;
+        if (!(c instanceof net.minecraft.world.inventory.CraftingContainer)) return InventoryType.CHEST;
+        return c.getContainerSize() >= 9 ? InventoryType.WORKBENCH : InventoryType.CRAFTING;
+    }
+
+    /** Paper {@code getInventory()}: 감싼 NMS 컨테이너(컨테이너를 감싼 것은 같은 객체, 서버 인벤토리는 살아 있는 보기). */
+    public net.minecraft.world.Container getInventory() {
+        if (handle instanceof org.domi.furnace.compat.nms.NmsContainerInventory c) return c.container();
+        net.minecraft.world.Container view = nmsView;
+        if (view == null) nmsView = view = new org.domi.furnace.compat.nms.NmsHandleContainer(this);
+        return view;
+    }
+
     public CraftInventory(org.domi.furnace.api.inventory.Inventory handle, InventoryType type, java.util.function.Supplier<InventoryHolder> holder) {
         this.handle = handle;
         this.type = type;
@@ -154,7 +176,7 @@ public class CraftInventory implements Inventory {
     @Override
     public ItemStack getItem(int index) {
         check(index);
-        return readSlot(index).isEmpty() ? null : new ItemStack(mirror(index));
+        return readSlot(index).isEmpty() ? null : CraftItemStack.furnaceMirror(mirror(index));
     }
 
     @Override
@@ -174,7 +196,7 @@ public class CraftInventory implements Inventory {
     private ItemStack[] slice(int from, int to) {
         List<org.domi.furnace.api.item.ItemStack> all = readAll();
         ItemStack[] out = new ItemStack[to - from];
-        for (int i = from; i < to; i++) out[i - from] = all.get(i).isEmpty() ? null : new ItemStack(mirror(i));
+        for (int i = from; i < to; i++) out[i - from] = all.get(i).isEmpty() ? null : CraftItemStack.furnaceMirror(mirror(i));
         return out;
     }
 
@@ -247,8 +269,15 @@ public class CraftInventory implements Inventory {
         return leftover;
     }
 
+    /** Paper: 보관 칸(방어구·손 제외)에서만 뺀다. */
     @Override
-    public HashMap<Integer, ItemStack> removeItem(ItemStack... items) {
+    public HashMap<Integer, ItemStack> removeItem(ItemStack... items) { return removeItem(false, items); }
+
+    /** Paper: 방어구·손 같은 칸까지 모든 칸에서 뺀다. */
+    @Override
+    public HashMap<Integer, ItemStack> removeItemAnySlot(ItemStack... items) { return removeItem(true, items); }
+
+    private HashMap<Integer, ItemStack> removeItem(boolean anySlot, ItemStack... items) {
         Objects.requireNonNull(items, "Items cannot be null");
         HashMap<Integer, ItemStack> leftover = new HashMap<>();
         for (int i = 0; i < items.length; i++) {
@@ -256,7 +285,7 @@ public class CraftInventory implements Inventory {
             Objects.requireNonNull(item, "Item " + i + " cannot be null");
             int toDelete = item.getAmount();
             while (true) {
-                int first = firstSimilar(item);
+                int first = firstSimilar(item, anySlot);
                 if (first == -1) {
                     item.setAmount(toDelete);
                     leftover.put(i, item);
@@ -277,10 +306,10 @@ public class CraftInventory implements Inventory {
         return leftover;
     }
 
-    /** 모든 칸에서 isSimilar 인 첫 칸(개수 무시), 없으면 -1. */
-    private int firstSimilar(ItemStack item) {
+    /** isSimilar 인 첫 칸(개수 무시; anySlot 이 아니면 보관 칸만), 없으면 -1. */
+    private int firstSimilar(ItemStack item, boolean anySlot) {
         if (item == null) return -1;
-        ItemStack[] inv = getContents();
+        ItemStack[] inv = anySlot ? getContents() : getStorageContents();
         for (int i = 0; i < inv.length; i++) if (inv[i] != null && item.isSimilar(inv[i])) return i;
         return -1;
     }

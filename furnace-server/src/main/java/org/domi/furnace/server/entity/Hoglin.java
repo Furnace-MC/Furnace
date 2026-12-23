@@ -67,8 +67,8 @@ public class Hoglin extends Animal implements Enemy, HoglinBase {
     }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
-        boolean hurt = super.hurtBy(source, amount, attacker);
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
+        boolean hurt = super.hurtByBody(source, amount, attacker);
         if (hurt && attacker != null) HoglinAi.onHurtBy(this, attacker);
         return hurt;
     }
@@ -187,6 +187,7 @@ public class Hoglin extends Animal implements Enemy, HoglinBase {
         Zoglin zoglin = new Zoglin(level, level.nextEntityId());
         zoglin = convertTo(zoglin, true, "PIGLIN_ZOMBIFIED");
         if (zoglin != null) zoglin.addEffect(new MobEffectInstance(MobEffect.NAUSEA, 200, 0));
+        else timeInOverworld = 0;   // Paper: 변환이 취소되면 처음부터 다시 센다
     }
 
     @Override

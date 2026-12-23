@@ -148,6 +148,24 @@ class JavaPluginWiringTest {
         }
     }
 
+    /** 플러그인은 Paper JavaPlugin 의 private 필드를 이름으로 읽고 바꾼다(EssentialsX 는 logger 를 갈아 끼운다). */
+    @Test
+    void paperNamedFieldsAreVisibleToReflectionAndWritesShowInGetters() throws Exception {
+        try (FurnaceTestServer server = start()) {
+            JavaPlugin p = plugin();
+            for (String name : new String[] {"file", "description", "dataFolder", "classLoader", "server", "logger", "pluginMeta", "naggable"}) {
+                var field = JavaPlugin.class.getDeclaredField(name);
+                field.setAccessible(true);
+                assertNotNull(field.get(p), name);
+            }
+            var logger = JavaPlugin.class.getDeclaredField("logger");
+            logger.setAccessible(true);
+            var mine = java.util.logging.Logger.getLogger("swapped");
+            logger.set(p, mine);
+            assertSame(mine, p.getLogger());
+        }
+    }
+
     // ------------------------------------------------------------------ 명령
 
     @Test
@@ -182,7 +200,7 @@ class JavaPluginWiringTest {
             assertEquals(List.of("cmd:wire|wire|a,b|CONSOLE|primary=true", "cmd:wire|wi|x|CONSOLE|primary=true", "cmd:wire|wiring:wire|y|CONSOLE|primary=true"), WiringProbe.LOG);
             assertEquals(List.of("Usage: /wire <x>"), lines(server, "wire"), "false → usage (<command> 는 친 이름)");
             assertEquals(List.of("Usage: /wr <x>"), lines(server, "wr"));
-            assertEquals(List.of("An internal error occurred while attempting to perform this command"), lines(server, "plain"));
+            assertEquals(List.of(), lines(server, "plain"), "Paper: 콘솔에서 친 Bukkit 명령의 예외는 경고 로그만 남긴다");
         }
     }
 
@@ -402,42 +420,44 @@ class JavaPluginWiringTest {
     @Test
     void servicesOrderByPriorityFireEventsAndGoAwayWithThePlugin() throws Exception {
         try (FurnaceTestServer server = start()) {
-            ServicesManager sm = Bukkit.getServicesManager();
-            Plugin p = plugin();
-            List<String> events = new ArrayList<>();
-            Bukkit.getPluginManager().registerEvents(new Listener() {
-                @EventHandler
-                public void reg(ServiceRegisterEvent e) { events.add("+" + ((Bank) e.getProvider().getProvider()).name()); }
+            try (var main = org.domi.furnace.compat.thread.PrimaryThread.enter()) {   // 기동 뒤, Paper 주 스레드에서 도는 플러그인 코드처럼(동기 이벤트를 부른다)
+                ServicesManager sm = Bukkit.getServicesManager();
+                Plugin p = plugin();
+                List<String> events = new ArrayList<>();
+                Bukkit.getPluginManager().registerEvents(new Listener() {
+                    @EventHandler
+                    public void reg(ServiceRegisterEvent e) { events.add("+" + ((Bank) e.getProvider().getProvider()).name()); }
 
-                @EventHandler
-                public void unreg(ServiceUnregisterEvent e) { events.add("-" + ((Bank) e.getProvider().getProvider()).name()); }
-            }, p);
-            Bank low = () -> "low";
-            Bank high = () -> "high";
-            Bank high2 = () -> "high2";
-            sm.register(Bank.class, low, p, ServicePriority.Low);
-            assertSame(low, sm.load(Bank.class));
-            sm.register(Bank.class, high, p, ServicePriority.High);
-            assertSame(high, sm.load(Bank.class), "높은 우선순위가 앞");
-            sm.register(Bank.class, high2, p, ServicePriority.High);
-            assertSame(high2, sm.load(Bank.class), "같은 우선순위는 Bukkit 의 이진 탐색 자리(나중 것이 앞)");
-            RegisteredServiceProvider<Bank> reg = sm.getRegistration(Bank.class);
-            assertSame(p, reg.getPlugin());
-            assertEquals(ServicePriority.High, reg.getPriority());
-            assertEquals(3, sm.getRegistrations(Bank.class).size());
-            assertEquals(3, sm.getRegistrations(p).size());
-            assertTrue(sm.isProvidedFor(Bank.class));
-            assertEquals(List.of(Bank.class), new ArrayList<>(sm.getKnownServices()));
-            assertEquals(List.of("+low", "+high", "+high2"), events);
+                    @EventHandler
+                    public void unreg(ServiceUnregisterEvent e) { events.add("-" + ((Bank) e.getProvider().getProvider()).name()); }
+                }, p);
+                Bank low = () -> "low";
+                Bank high = () -> "high";
+                Bank high2 = () -> "high2";
+                sm.register(Bank.class, low, p, ServicePriority.Low);
+                assertSame(low, sm.load(Bank.class));
+                sm.register(Bank.class, high, p, ServicePriority.High);
+                assertSame(high, sm.load(Bank.class), "높은 우선순위가 앞");
+                sm.register(Bank.class, high2, p, ServicePriority.High);
+                assertSame(high2, sm.load(Bank.class), "같은 우선순위는 Bukkit 의 이진 탐색 자리(나중 것이 앞)");
+                RegisteredServiceProvider<Bank> reg = sm.getRegistration(Bank.class);
+                assertSame(p, reg.getPlugin());
+                assertEquals(ServicePriority.High, reg.getPriority());
+                assertEquals(3, sm.getRegistrations(Bank.class).size());
+                assertEquals(3, sm.getRegistrations(p).size());
+                assertTrue(sm.isProvidedFor(Bank.class));
+                assertEquals(List.of(Bank.class), new ArrayList<>(sm.getKnownServices()));
+                assertEquals(List.of("+low", "+high", "+high2"), events);
 
-            sm.unregister(Bank.class, high2);
-            assertSame(high, sm.load(Bank.class));
-            assertEquals("-high2", events.get(events.size() - 1));
+                sm.unregister(Bank.class, high2);
+                assertSame(high, sm.load(Bank.class));
+                assertEquals("-high2", events.get(events.size() - 1));
 
-            Bukkit.getPluginManager().disablePlugin(p);
-            assertNull(sm.load(Bank.class), "플러그인이 꺼지면 등록이 풀린다");
-            assertFalse(sm.isProvidedFor(Bank.class));
-            assertTrue(sm.getKnownServices().isEmpty());
+                Bukkit.getPluginManager().disablePlugin(p);
+                assertNull(sm.load(Bank.class), "플러그인이 꺼지면 등록이 풀린다");
+                assertFalse(sm.isProvidedFor(Bank.class));
+                assertTrue(sm.getKnownServices().isEmpty());
+            }
         }
     }
 
@@ -500,6 +520,20 @@ class JavaPluginWiringTest {
             WiringProbe.LOG.clear();
             server.execute("wiring:plain z");
             assertEquals(List.of("taker:wiring:plain|z"), WiringProbe.LOG);
+
+            // PlugMan 류: 이름으로 올린 뒤 별칭마다 같은 명령을 또 올린다 — 앞 이름이 남는다(Paper 와 같게)
+            Command pm = new Taker("pmtest");
+            pm.setAliases(List.of("pmt"));
+            assertTrue(map.register("pmtest", "wiring", pm));
+            assertTrue(map.register("pmt", "wiring", pm));
+            assertSame(pm, map.getCommand("pmtest"), "첫 이름이 그대로 남는다");
+            assertSame(pm, map.getCommand("pmt"));
+            assertSame(pm, map.getCommand("wiring:pmtest"));
+            assertEquals("pmtest", pm.getLabel(), "Paper 처럼 이미 올라간 명령의 라벨은 안 바뀐다(setLabel 은 다음 등록 때)");
+            WiringProbe.LOG.clear();
+            server.execute("pmtest a");
+            server.execute("pmt b");
+            assertEquals(List.of("taker:pmtest|a", "taker:pmt|b"), WiringProbe.LOG);
         }
     }
 

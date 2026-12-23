@@ -11,6 +11,7 @@ public final class CompatPackages {
     /** 이름 접두(점 표기). */
     static final List<String> PREFIXES = List.of(
             "org.bukkit.", "io.papermc.", "com.destroystokyo.",
+            "com.velocitypowered.natives.",
             "org.domi.furnace.compat.",
             "org.objectweb.asm.",
             "net.minecraft.");   // 호환 jar 의 getHandle NMS shim(H6). 서버 본체 클래스는 다른 이름이다
@@ -20,6 +21,9 @@ public final class CompatPackages {
      * 호환 패키지 이름이라 이 "이름 목록" 클래스에 둔다 — 상수로 두면 부르는 쪽 상수 풀에 그대로 들어가므로 메서드로 준다.
      */
     public static String paperBrigadierPackage() { return "io/papermc/paper/command/brigadier/"; }
+
+    /** {@code SharedLibraryLoader} 가 이름으로 부르는 Brigadier 고침({@code UnaryOperator<byte[]>}). */
+    public static String brigadierPatchClass() { return "org.domi.furnace.compat.command.BrigadierPatch"; }
 
     static boolean isCompat(String className) {
         for (String p : PREFIXES) if (className.startsWith(p)) return true;

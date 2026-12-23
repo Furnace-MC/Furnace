@@ -39,6 +39,26 @@ public class Warden extends Monster implements VibrationSystem {
     private final DynamicGameEventListener<VibrationSystem.Listener> dynamicListener =
             new DynamicGameEventListener<>(new VibrationSystem.Listener(this));
 
+    /** 바닐라 onSyncedDataUpdated(DATA_POSE): 나오기·파고들기·포효·냄새 맡기 자세가 마지막으로 시작된 {@code tickCount}(없으면 -1) — 서버에서는 플러그인만 읽는다. */
+    private final int[] poseStarts = {-1, -1, -1, -1};
+
+    public int[] poseStarts() { return poseStarts.clone(); }
+
+    @Override
+    public void setPose(int pose) {
+        int before = getPose();
+        super.setPose(pose);
+        if (getPose() == before) return;
+        int i = switch (getPose()) {
+            case POSE_EMERGING -> 0;
+            case POSE_DIGGING -> 1;
+            case POSE_ROARING -> 2;
+            case POSE_SNIFFING -> 3;
+            default -> -1;
+        };
+        if (i >= 0) poseStarts[i] = tickCount;
+    }
+
     public Warden(ChunkLevel level, int id) {
         super(EntityType.WARDEN, level, id);
         xpReward = 5;
@@ -164,8 +184,8 @@ public class Warden extends Monster implements VibrationSystem {
     }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
-        boolean hurt = super.hurtBy(source, amount, attacker);
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
+        boolean hurt = super.hurtByBody(source, amount, attacker);
         if (!isNoAi() && !isDiggingOrEmerging() && attacker != null) {
             increaseAngerAt(attacker, AngerManagement.AngerLevel.ANGRY.minimumAnger + ON_HURT_ANGER_BOOST, false);
             Entity direct = directCause();
@@ -228,6 +248,12 @@ public class Warden extends Monster implements VibrationSystem {
 
     public void increaseAngerAt(Targetable t, int amount, boolean playListeningSound) {
         if (!isNoAi() && canTargetEntity(t)) {
+            if (t instanceof Rider r) {   // Paper WardenAngerChangeEvent
+                int old = angerManagement.getActiveAnger(t), next = Math.min(150, old + amount);
+                Integer now = level.gameEvents().wardenAngerChange(this, r, old, next);
+                if (now == null) return;
+                if (now != next) amount = now - old;
+            }
             WardenAi.setDigCooldown(this);
             boolean notPlayerTarget = !(getTarget() instanceof Player);
             int a = angerManagement.increaseAnger(t, amount);
@@ -288,6 +314,9 @@ public class Warden extends Monster implements VibrationSystem {
             if (!level.withinBorder(p)) continue;
             Pos found = moveToPossibleSpawnPosition(level, 6, p);
             if (found == null) continue;
+            var pre = level.gameEvents().preCreatureSpawn(level.dimension(), found.x(), found.y(), found.z(), "minecraft:warden", "NATURAL");
+            if (pre == org.domi.furnace.server.plugin.GameEvents.PreSpawn.ABORT) return false;
+            if (pre == org.domi.furnace.server.plugin.GameEvents.PreSpawn.SKIP) continue;
             Warden w = new Warden(level, level.nextEntityId());
             w.moveTo(found.x() + 0.5, found.y(), found.z() + 0.5, org.domi.furnace.server.entity.ai.control.Mth.wrapDegrees(r.nextFloat() * 360.0F), 0.0F);
             w.setYHeadRot(w.yRot());

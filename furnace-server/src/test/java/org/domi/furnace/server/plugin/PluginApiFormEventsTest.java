@@ -12,7 +12,10 @@ import java.util.concurrent.TimeUnit;
 import org.domi.furnace.api.event.block.BlockFadeEvent;
 import org.domi.furnace.api.event.block.BlockFormEvent;
 import org.domi.furnace.api.event.block.BlockSpreadEvent;
+import org.domi.furnace.api.event.block.TrialSpawnerStateChangeEvent;
 import org.domi.furnace.api.event.entity.CreatureSpawnEvent;
+import org.domi.furnace.api.event.entity.DismountReason;
+import org.domi.furnace.api.event.entity.SnifferStateChangeEvent;
 import org.domi.furnace.api.event.entity.EntityDismountEvent;
 import org.domi.furnace.api.event.entity.EntityMountEvent;
 import org.domi.furnace.api.event.entity.EntitySpawnEvent;
@@ -122,6 +125,61 @@ class PluginApiFormEventsTest {
             return desc(l, p);
         });
         assertEquals("minecraft:dead_tube_coral_block", dead);
+    }
+
+    @Test
+    void cauldronLevelChangeCancelKeepsLevel() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        boolean[] cancel = {true};
+        on(org.domi.furnace.api.event.block.BlockCauldronLevelChangeEvent.class, e -> {
+            log.add(e.reason() + ":" + e.oldData().type() + "->" + e.newData().type());
+            e.setCancelled(cancel[0]);
+        });
+        Pos f = new Pos(3, -50, 3);
+        String kept = at(r -> {
+            var l = r.level();
+            l.setBlock(f, B.prop("level").with(B.defaultState("minecraft:water_cauldron"), "3"), 3);
+            org.domi.furnace.server.block.types.LayeredCauldronBlock.lowerFillLevel(l.getBlockState(f), l, f, null, "BOTTLE_FILL");
+            return desc(l, f);
+        });
+        assertTrue(kept.contains("level=3"), "취소하면 그대로: " + kept);
+        assertEquals(1, log.size(), log.toString());
+        assertTrue(log.get(0).startsWith("BOTTLE_FILL:"), log.toString());
+        cancel[0] = false;
+        String lowered = at(r -> {
+            var l = r.level();
+            org.domi.furnace.server.block.types.LayeredCauldronBlock.lowerFillLevel(l.getBlockState(f), l, f, null, "BOTTLE_FILL");
+            return desc(l, f);
+        });
+        assertTrue(lowered.contains("level=2"), lowered);
+    }
+
+    @Test
+    void farmlandMoistureChangeCancelKeepsMoisture() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        boolean[] cancel = {true};
+        on(org.domi.furnace.api.event.block.BlockMoistureChangeEvent.class, e -> {
+            log.add(e.oldData().type() + "->" + e.newData().type() + "@" + e.pos());
+            e.setCancelled(cancel[0]);
+        });
+        Pos f = new Pos(3, -50, 3);
+        String kept = at(r -> {
+            var l = r.level();
+            l.setBlock(f, B.prop("moisture").with(B.defaultState("minecraft:farmland"), "3"), 3);
+            var fs = l.getBlockState(f);
+            B.behavior(fs).randomTick(fs, l, f, l.random());
+            return desc(l, f);
+        });
+        assertTrue(kept.contains("moisture=3"), "취소하면 습도 그대로: " + kept);
+        assertEquals(1, log.size(), log.toString());
+        cancel[0] = false;
+        String dried = at(r -> {
+            var l = r.level();
+            var fs = l.getBlockState(f);
+            B.behavior(fs).randomTick(fs, l, f, l.random());
+            return desc(l, f);
+        });
+        assertTrue(dried.contains("moisture=2"), dried);
     }
 
     @Test
@@ -365,6 +423,32 @@ class PluginApiFormEventsTest {
         assertEquals(2, res[3]);
     }
 
+    /** BrewingStartEvent: 연료를 줄인 직후 불리고, 처리기가 바꾼 남은 시간이 그대로 쓰인다. */
+    @Test
+    void brewingStartEventSetsBrewTime() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(org.domi.furnace.api.event.inventory.BrewingStartEvent.class, e -> {
+            log.add(e.source().type() + ":" + e.brewingTime());
+            e.setBrewingTime(100);
+            e.setRecipeBrewTime(200);
+        });
+        Pos p = new Pos(8, -50, 8);
+        int[] res = at(r -> {
+            var l = r.level();
+            l.setBlock(p, B.defaultState("minecraft:brewing_stand"), 3);
+            var be = (BrewingStandBlockEntity) l.getBlockEntity(p);
+            be.items[0] = org.domi.furnace.server.item.ItemTools.with(B.stack("minecraft:potion", 1), "minecraft:potion_contents", java.util.Map.of("potion", "minecraft:water"));
+            be.items[3] = B.stack("minecraft:nether_wart", 2);
+            be.items[4] = B.stack("minecraft:blaze_powder", 3);
+            be.tick(l);
+            return new int[] {be.brewTime, be.recipeBrewTime, be.fuel};
+        });
+        assertEquals(100, res[0]);
+        assertEquals(200, res[1]);
+        assertEquals(19, res[2], "연료는 20 으로 찬 뒤 시작하며 하나 줄었다");
+        assertEquals(List.of("minecraft:nether_wart:400"), log);
+    }
+
     // ------------------------------------------------------------------ 양조
 
     @Test
@@ -430,5 +514,79 @@ class PluginApiFormEventsTest {
         assertEquals("true", res[1], "목록에서 뺀 칸은 빈다(Paper 와 같다)");
         assertEquals("true", res[2]);
         assertEquals("1", res[3], "재료는 하나 줄었다");
+    }
+
+    @Test
+    void teleportRefusedForPassengersIsReportedAndCanBeAllowed() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        boolean[] allow = {false};
+        on(org.domi.furnace.api.event.entity.EntityTeleportEvent.class, e -> log.add("teleport"));
+        on(org.domi.furnace.api.event.entity.EntityTeleportBlockedEvent.class, e -> { log.add("blocked"); e.setRetainPassengers(allow[0]); });
+        var handle = at(r -> {
+            var level = r.level();
+            Boat boat = new Boat(level, level.nextEntityId());
+            boat.moveTo(8, -60, 8, 0, 0);
+            Cow cow = new Cow(level, level.nextEntityId());
+            cow.moveTo(8, -60, 8, 0, 0);
+            level.addFreshEntity(boat);
+            level.addFreshEntity(cow);
+            cow.startRiding(boat);
+            return org.domi.furnace.server.plugin.EntityHandle.of(host, boat);
+        });
+        var to = new org.domi.furnace.api.world.Location("minecraft:overworld", 9, -60, 9, 0, 0);
+        boolean refused = at(r -> handle.teleport(to)).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(false, refused);
+        assertEquals(List.of("blocked"), log);
+        allow[0] = true;
+        boolean moved = at(r -> handle.teleport(to)).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(true, moved);
+        assertEquals(List.of("blocked", "blocked", "teleport"), log);
+    }
+
+    @Test
+    void dismountCarriesReason() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(VehicleExitEvent.class, e -> log.add("exit:" + e.reason()));
+        on(EntityDismountEvent.class, e -> log.add("dismount:" + e.reason()));
+        at(r -> {
+            var level = r.level();
+            Boat boat = new Boat(level, level.nextEntityId());
+            boat.moveTo(8, -60, 8, 0, 0);
+            Cow cow = new Cow(level, level.nextEntityId());
+            cow.moveTo(8, -60, 8, 0, 0);
+            level.addFreshEntity(boat);
+            level.addFreshEntity(cow);
+            cow.startRiding(boat);
+            Entity.dismount(cow, DismountReason.PLUGIN);
+            cow.setBoardingCooldown(0);
+            cow.startRiding(boat);
+            boat.ejectPassengers();
+            cow.setBoardingCooldown(0);
+            cow.startRiding(boat);
+            boat.discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DISCARD);
+            return null;
+        });
+        assertEquals(List.of("exit:PLUGIN", "dismount:PLUGIN", "exit:EJECT", "dismount:EJECT", "exit:VEHICLE_REMOVED", "dismount:VEHICLE_REMOVED"), log);
+    }
+
+    @Test
+    void snifferAndTrialSpawnerStateChangesAreReported() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        on(SnifferStateChangeEvent.class, e -> log.add(e.oldState() + ">" + e.newState()));
+        on(TrialSpawnerStateChangeEvent.class, e -> log.add(e.oldState() + ">" + e.newState() + ":" + e.ominous()));
+        Pos p = new Pos(8, -50, 8);
+        at(r -> {
+            var l = r.level();
+            var sniffer = new org.domi.furnace.server.entity.Sniffer(l, l.nextEntityId());
+            sniffer.moveTo(8, -60, 8, 0, 0);
+            l.addFreshEntity(sniffer);
+            sniffer.transitionTo(org.domi.furnace.server.entity.Sniffer.State.SEARCHING);
+            sniffer.transitionTo(org.domi.furnace.server.entity.Sniffer.State.SEARCHING);
+            l.setBlock(p, B.defaultState("minecraft:trial_spawner"), 3);
+            var be = (org.domi.furnace.server.block.entity.TrialSpawnerBlockEntity) l.getBlockEntity(p);
+            be.setState(l, org.domi.furnace.server.block.entity.TrialSpawnerState.ACTIVE);
+            return null;
+        });
+        assertEquals(List.of("IDLING>SEARCHING", "INACTIVE>ACTIVE:false"), log);
     }
 }

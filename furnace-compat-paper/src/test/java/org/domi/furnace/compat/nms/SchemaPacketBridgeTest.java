@@ -48,14 +48,14 @@ class SchemaPacketBridgeTest {
                 if (t == null || (t.typed() && !t.fieldBacked()) || d.custom() || !packets.isReadable(t)) continue;
                 (SchemaPacketBridge.supports(d) ? bridged : missing).add(d.wireName());
             }
-            // 다리 없는 종류는 값 shim 이 아직 빈 껍데기다(BlockEntityType·MessageSignature.Packed·ChatType.Bound·GlobalPos·MenuType·ServerLinks.UntrustedEntry)
+            // 다리 없는 종류는 값 shim 이 아직 빈 껍데기다(BlockEntityType·MessageSignature.Packed·ChatType.Bound·GlobalPos·ServerLinks.UntrustedEntry)
             // merchant_offers·update_tags 는 E5 에서 서버 범용 코덱이 읽게 됐으나(손 코덱) 아직 다리가 없다
-            assertEquals(Set.of("block_entity_data", "delete_chat", "disguised_chat", "login", "merchant_offers", "open_screen", "respawn", "server_links",
+            assertEquals(Set.of("block_entity_data", "login", "merchant_offers", "respawn", "server_links",
                     "update_tags"), missing,
                     "다리 " + bridged.size() + "종: " + bridged);
-            // game·common 66(set_score 는 E4c-2 숫자 형식 shim 으로) + cookie_request·pong_response(play 연결로도 나가는 cookie·ping 단계)
-            assertEquals(68, bridged.size(), bridged.toString());
-            assertTrue(bridged.containsAll(Set.of("cookie_request", "pong_response", "set_score")), bridged.toString());
+            // game·common 67(set_score 는 E4c-2 숫자 형식 shim 으로, open_screen 은 MenuType 등록 이름으로) + cookie_request·pong_response(play 연결로도 나가는 cookie·ping 단계)
+            assertEquals(71, bridged.size(), bridged.toString());
+            assertTrue(bridged.containsAll(Set.of("cookie_request", "pong_response", "set_score", "open_screen")), bridged.toString());
         }
     }
 
@@ -72,9 +72,9 @@ class SchemaPacketBridgeTest {
             }
             // E5 복잡한 종류(입자·폭발·명령 트리·서명 채팅·레시피 둘·발전 과제·번들 구분자)는 서버가 읽게 됐으나 아직 다리가 없다.
             // 청크·빛은 범용 다리가 아니라 손으로 쓴 shim(ChunkPacketBridge, T-182)이 다룬다 — 시험 ChunkPacketShimTest
-            assertEquals(Set.of("award_stats", "boss_event", "bundle_delimiter", "commands", "explode", "level_chunk_with_light", "level_particles", "light_update",
-                    "player_chat", "recipe", "update_advancements", "update_recipes"), missing, "다리 " + bridged.size() + "종: " + bridged);
-            assertEquals(Set.of("damage_event", "map_item_data", "move_entity_pos", "move_entity_pos_rot", "move_entity_rot", "player_abilities", "player_look_at",
+            assertEquals(Set.of("boss_event", "bundle_delimiter", "commands", "explode", "level_chunk_with_light", "level_particles", "light_update",
+                    "recipe", "update_advancements", "update_recipes"), missing, "다리 " + bridged.size() + "종: " + bridged);
+            assertEquals(Set.of("award_stats", "damage_event", "map_item_data", "move_entity_pos", "move_entity_pos_rot", "move_entity_rot", "player_abilities", "player_chat", "player_look_at",
                     "player_position", "section_blocks_update", "set_equipment", "set_experience", "set_objective", "set_player_team", "stop_sound",
                     "update_attributes"), bridged);
         }
@@ -186,10 +186,11 @@ class SchemaPacketBridgeTest {
         assertTrue(SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "add_entity").orElseThrow()).contains("typed record"));
         assertEquals(null, SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "set_experience").orElseThrow()));
         assertTrue(SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "boss_event").orElseThrow()).contains("boss bar"));
-        assertTrue(SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "award_stats").orElseThrow()).contains("stats map"));
+        assertEquals(null, SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "award_stats").orElseThrow()));
         assertTrue(SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "player_info_update").orElseThrow()).contains("hand codec")
                 || SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "player_info_update").orElseThrow()).contains("typed record"));
-        assertTrue(SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "open_screen").orElseThrow()).contains("empty shell"));
+        assertTrue(SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "block_entity_data").orElseThrow()).contains("empty shell"));
+        assertEquals(null, SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "open_screen").orElseThrow()));
         assertEquals(null, SchemaPacketBridge.refusal(schema.packet("game", PacketDirection.CLIENTBOUND, "set_health").orElseThrow()));
     }
 
@@ -505,17 +506,17 @@ class SchemaPacketBridgeTest {
             assertEquals(List.of("minecraft:generic.scale", 2.0), List.of(snap.get("attribute"), snap.get("base")));
             var mod = ((List<org.domi.furnace.api.packet.PacketStruct>) snap.get("modifiers")).get(0);
             assertEquals(List.of("plug:grow", 0.5, "ADD_MULTIPLIED_BASE"), List.of(mod.get("id"), mod.get("amount"), mod.get("operation")));
-            var map = tp.awaitPacket(PacketTypes.Clientbound.MAP_ITEM_DATA, g -> Integer.valueOf(77).equals(g.get("map_id")));
-            assertEquals(List.of((byte) 2, true), List.of(map.get("scale"), map.get("locked")));
-            var decos = (List<org.domi.furnace.api.packet.PacketStruct>) ((java.util.Optional<?>) map.get("decorations")).orElseThrow();
-            assertEquals(List.of("minecraft:red_x", "minecraft:trial_chambers"), decos.stream().map(x -> x.get("type")).toList());
-            assertEquals(List.of((byte) 10, (byte) -10, (byte) 4), List.of(decos.get(0).get("x"), decos.get(0).get("y"), decos.get(0).get("rot")));
-            assertEquals("X", ((org.domi.furnace.api.text.Text) ((java.util.Optional<?>) decos.get(0).get("name")).orElseThrow()).plainText());
-            var patch = (org.domi.furnace.api.packet.PacketStruct) ((java.util.Optional<?>) map.get("color_patch")).orElseThrow();
-            assertEquals(List.of(3, 2, 5, 6), List.of(patch.get("width"), patch.get("height"), patch.get("start_x"), patch.get("start_y")));
-            assertTrue(java.util.Arrays.equals(new byte[] {1, 2, 3, 4, 5, 6}, (byte[]) patch.get("map_colors")));
-            var bare = tp.awaitPacket(PacketTypes.Clientbound.MAP_ITEM_DATA, g -> Integer.valueOf(78).equals(g.get("map_id")));
-            assertEquals(List.of(java.util.Optional.empty(), java.util.Optional.empty()), List.of(bare.get("decorations"), bare.get("color_patch")));
+            var map = tp.awaitPacket(PacketTypes.Clientbound.MAP_ITEM_DATA, g -> g.mapId() == 77);
+            assertEquals(List.of((byte) 2, true), List.of(map.scale(), map.locked()));
+            var decos = map.decorations().orElseThrow();
+            assertEquals(List.of("minecraft:red_x", "minecraft:trial_chambers"), decos.stream().map(x -> x.type()).toList());
+            assertEquals(List.of((byte) 10, (byte) -10, (byte) 4), List.of(decos.get(0).x(), decos.get(0).y(), decos.get(0).rot()));
+            assertEquals("X", decos.get(0).name().orElseThrow().plainText());
+            var patch = map.colorPatch().orElseThrow();
+            assertEquals(List.of(3, 2, 5, 6), List.of(patch.width(), patch.height(), patch.startX(), patch.startY()));
+            assertTrue(java.util.Arrays.equals(new byte[] {1, 2, 3, 4, 5, 6}, patch.mapColors()));
+            var bare = tp.awaitPacket(PacketTypes.Clientbound.MAP_ITEM_DATA, g -> g.mapId() == 78);
+            assertEquals(List.of(java.util.Optional.empty(), java.util.Optional.empty()), List.of(bare.decorations(), bare.colorPatch()));
             assertEquals(failuresBefore, tp.decodeFailures(), () -> "보낸 것은 모두 바닐라 와이어로 읽혔다 — 최근 실패 " + tp.recentDecodeFailures());
 
             // 바닐라도 쓰다 실패하는 값은 아무것도 보내지 않고 IllegalArgumentException

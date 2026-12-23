@@ -78,13 +78,25 @@ public final class CompatCommands {
         });
         core.setCompleter((sender, c, alias, args) -> {
             try {
-                return command.tabComplete(Compat.sender(sender), alias, args);
+                var who = Compat.sender(sender);
+                return tabCompleteEvent(who, alias, args, command.tabComplete(who, alias, args));
             } catch (CommandException e) {
                 throw new LegacyCommandException(e.getMessage(), e.getCause());
             }
         });
         Collection<String> names = Compat.commands().register(owner, core);
         return new Attached(owner, core, names);
+    }
+
+    /**
+     * Paper BukkitCommandNode 의 완성: Bukkit 명령의 후보를 구한 뒤 TabCompleteEvent 로 플러그인이 고치거나 비운다(듣는 처리기가 있을 때만).
+     * buffer 는 플레이어가 친 한 줄("/" 포함)이다.
+     */
+    private static List<String> tabCompleteEvent(org.bukkit.command.CommandSender who, String alias, String[] args, List<String> found) {
+        if (org.bukkit.event.server.TabCompleteEvent.getHandlerList().getRegisteredListeners().length == 0) return found;
+        var ev = new org.bukkit.event.server.TabCompleteEvent(who, "/" + alias + " " + String.join(" ", args), found == null ? new ArrayList<>() : found, true,
+                who instanceof org.bukkit.entity.Entity e ? e.getLocation() : null);
+        return ev.callEvent() ? ev.getCompletions() : List.of();
     }
 
     /** 그 명령 주인 플러그인의 로거. */
@@ -101,7 +113,7 @@ public final class CompatCommands {
 
     /**
      * 서버가 직접 올리는 명령(commands.yml 별칭 — Paper 는 knownCommands 에 바로 넣는다)의 주인. Furnace 명령 트리에는 주인이 있어야 하므로
-     * 플러그인 목록에 오르지 않는 "minecraft" 이름의 껍데기 하나를 쓴다. 바닐라 이름과 겹치면 바닐라가 이긴다(Paper 는 별칭이 이긴다 — 알려진 차이).
+     * 플러그인 목록에 오르지 않는 "minecraft" 이름의 껍데기 하나를 쓴다. 바닐라 이름과 겹치면 별칭이 이긴다(Paper — 바닐라는 {@code minecraft:이름}).
      */
     private static BukkitPluginAdapter serverOwner() {
         return Compat.serverCommandOwner(CompatCommands::newServerOwner);

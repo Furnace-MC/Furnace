@@ -183,6 +183,7 @@ public final class Compat {
                 if (s == null || s.furnace != f) {
                     if (s != null) s.close();   // 다른 서버로 바뀌었다(시험처럼 서버를 다시 띄움) — 옛 박동을 닫는다
                     state = s = new State(f);
+                    CraftServer.INSTANCE.getCommandMap();   // Paper 의 CraftServer.commandMap 필드를 새 서버의 지도로(리플렉션으로 읽는 플러그인용)
                 }
             }
         }
@@ -506,6 +507,16 @@ public final class Compat {
         return c;
     }
 
+    /** 호환 모듈 전용: NMS 로 만든 {@code Player}(접속한 플레이어가 아닌 사람 모양 객체)의 서버 플레이어를 감싼다. 표에 올리지 않는다(이벤트에 나오지 않는다). */
+    public static org.bukkit.craftbukkit.entity.CraftHumanEntity detachedHuman(org.domi.furnace.api.entity.Player p) {
+        return new org.bukkit.craftbukkit.entity.CraftHumanEntity(p);
+    }
+
+    /** 호환 모듈 전용: 플러그인이 만든 CraftPlayer 하위 객체를 그 월드 밖 플레이어의 CraftPlayer 로 삼는다(앞서 {@link #detachedPlayer} 가 만든 것 대신). */
+    public static void adoptDetachedPlayer(CraftPlayer c) {
+        state().detached.put(c.furnaceHandle(), new java.lang.ref.WeakReference<>(c));
+    }
+
     /**
      * 호환 모듈 전용(T-212): 그 UUID·그 차원 키의, NMS 로 만든 월드에 없는 플레이어의 CraftPlayer(없으면 null). 투사체의 쏜 쪽 찾기 —
      * Paper {@code Projectile#getOwner} 는 쏜 객체를 들고 있어 가짜 플레이어도 돌려준다. FAWE 는 월드마다 같은 UUID 의 가짜를 하나씩 만든다.
@@ -823,4 +834,20 @@ public final class Compat {
 
     /** 플레이어에게 보이는 문자열 메시지(sendMessage) → Text: {@link #text} 와 같고 글 속 주소가 클릭 링크(OPEN_URL)가 된다(null 이면 null). */
     public static Text message(String legacy) { return legacy == null ? null : LEGACY_LINKS.deserialize(legacy); }
+
+    /**
+     * 플레이어에게 보내는 문자열 메시지의 줄 나누기. Paper(CraftChatMessage.fromString)는 줄바꿈마다 따로 보내고,
+     * 서식은 다음 줄로 이어지며 빈 줄은 버린다(첫 줄은 남는다).
+     */
+    public static java.util.List<Text> messageLines(String legacy) {
+        if (legacy.indexOf('\n') < 0) return java.util.List.of(message(legacy));
+        java.util.List<Text> out = new java.util.ArrayList<>();
+        String[] lines = legacy.split("\n", -1);
+        String carried = "";
+        for (int i = 0; i < lines.length; i++) {
+            if (i == 0 || !lines[i].isEmpty()) out.add(message(carried + lines[i]));
+            carried = org.bukkit.ChatColor.getLastColors(carried + lines[i]);
+        }
+        return out;
+    }
 }

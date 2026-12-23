@@ -28,6 +28,7 @@ import org.domi.furnace.api.profiler.Timing;
 import org.domi.furnace.api.text.Text;
 import org.domi.furnace.server.ServerCore;
 import org.domi.furnace.server.command.CommandSource;
+import org.domi.furnace.server.command.Commands;
 import org.domi.furnace.server.command.brigadier.Arguments;
 import org.domi.furnace.server.command.brigadier.CommandContext;
 import org.domi.furnace.server.command.brigadier.CommandDispatcher;
@@ -48,6 +49,9 @@ final class CommandRegistryImpl implements CommandRegistry {
     /** 플러그인 → 그 플러그인이 등록한 루트 노드 이름들. */
     private final Map<FurnacePlugin, Set<String>> owned = new ConcurrentHashMap<>();
 
+    /** 플러그인 명령이 덮은 바닐라 노드 — 그 이름이 비면 되돌린다. */
+    private final Map<String, CommandNode<CommandSource>> shadowed = new java.util.HashMap<>();
+
     CommandRegistryImpl(PluginHost host) { this.host = host; }
 
     private ServerCore core() { return host.core(); }
@@ -65,6 +69,7 @@ final class CommandRegistryImpl implements CommandRegistry {
 
     @Override
     public synchronized Collection<String> register(FurnacePlugin plugin, CommandBuilder root, String description, List<String> aliases) {
+        if (root.serverNode() != null) throw new IllegalArgumentException("a reference to an existing server node cannot be registered as a command");
         if (!root.isLiteral()) throw new IllegalArgumentException("the root of a command tree must be a literal");
         String name = normalize(root.name());
         return registerNames(plugin, name, aliases, (n, ns) -> treeNode(plugin, ns, n, root));
@@ -82,6 +87,7 @@ final class CommandRegistryImpl implements CommandRegistry {
         String namespace = plugin.name().toLowerCase(Locale.ROOT).replace(' ', '_');
         Set<String> registered = new LinkedHashSet<>();
         for (String n : names) {
+            if (plugin instanceof org.domi.furnace.api.internal.OverridesVanillaCommands) shadowVanilla(n);
             String ns = namespace + ":" + n;
             boolean nsFree = dispatcher().getRoot().getChild(ns) == null;
             if (nsFree) {
@@ -101,6 +107,24 @@ final class CommandRegistryImpl implements CommandRegistry {
         owned.computeIfAbsent(plugin, k -> ConcurrentHashMap.newKeySet()).addAll(registered);
         resendTrees();
         return List.copyOf(registered);
+    }
+
+    /** 루트의 name 이 바닐라 명령이면("minecraft:name" 이 같은 곳을 가리킨다) 비켜 둔다. 서버 자체 명령·플러그인 명령은 그대로. */
+    private void shadowVanilla(String name) {
+        var root = dispatcher().getRoot();
+        CommandNode<CommandSource> at = root.getChild(name);
+        CommandNode<CommandSource> alias = root.getChild(Commands.VANILLA_NAMESPACE_PREFIX + name);
+        if (at == null || alias == null || rootKind(name) != RootKind.VANILLA) return;
+        if (alias.getRedirect() != at && (at.getRedirect() == null || alias.getRedirect() != at.getRedirect())) return;
+        root.removeChild(name);
+        shadowed.put(name, at);
+    }
+
+    private void restoreVanilla(String name) {
+        CommandNode<CommandSource> node = shadowed.get(name);
+        if (node == null || dispatcher().getRoot().getChild(name) != null) return;
+        dispatcher().getRoot().addChild(node);
+        shadowed.remove(name);
     }
 
     // ---- API 트리 → 서버 Brigadier 노드
@@ -138,6 +162,7 @@ final class CommandRegistryImpl implements CommandRegistry {
 
     @Override
     public synchronized void addRoot(FurnacePlugin plugin, CommandBuilder node) {
+        if (node.serverNode() != null) throw new IllegalArgumentException("a reference to an existing server node cannot be added to the root");
         if (!node.isLiteral()) throw new IllegalArgumentException("the root of a command tree must be a literal");
         String name = node.name();
         if (name.isEmpty() || name.indexOf(' ') >= 0) throw new IllegalArgumentException("invalid command name: '" + name + "'");
@@ -176,9 +201,9 @@ final class CommandRegistryImpl implements CommandRegistry {
 
     /**
      * 꺼진 플러그인의 명령은 돌리지 않는다(A14-08) — Bukkit PluginCommand.execute 의 CommandException 과 같은 문구를 로그에 남기고,
-     * 보낸 쪽에는 명령 예외 때와 같은 실패 문구를 보낸다. 보통은 꺼질 때 명령이 내려가므로 내리기 전 틈에서만 걸린다.
+     * 보낸 쪽에는 명령 예외 때와 같은 실패 문구(마우스 올림은 그 문구)를 보낸다. 보통은 꺼질 때 명령이 내려가므로 내리기 전 틈에서만 걸린다.
      */
-    static boolean refuseDisabled(FurnacePlugin plugin, CommandContext<CommandSource> ctx, CommandSender sender) {
+    static boolean refuseDisabled(FurnacePlugin plugin, CommandContext<CommandSource> ctx) {
         if (plugin.isEnabled()) return false;
         String label = ctx.getInput().split(" ", 2)[0];
         String who;
@@ -187,9 +212,28 @@ final class CommandRegistryImpl implements CommandRegistry {
         } catch (RuntimeException e) {
             who = plugin.getClass().getName();
         }
-        log.error("Cannot execute command '{}' in plugin {} - plugin is disabled.", label, who);
-        sender.sendMessage(Text.translatable("command.failed").color(org.domi.furnace.api.text.NamedTextColor.RED));
+        String message = "Cannot execute command '" + label + "' in plugin " + who + " - plugin is disabled.";
+        log.error(message);
+        sendFailed(ctx.getSource(), message);
         return true;
+    }
+
+    /**
+     * 플러그인 명령이 던진 예외 — Paper(바닐라 performCommand 의 catch)처럼 로그에 남기고 command.failed 에 예외 문구를 마우스 올림으로 붙여 보낸다.
+     * Bukkit 플러그인 명령의 CommandException 을 서버 콘솔·RCON 에서 친 줄이면 Paper 처럼 경고만 남기고 아무것도 보내지 않는다.
+     */
+    static void reportFailure(CommandContext<CommandSource> ctx, Throwable t) {
+        CommandSource source = ctx.getSource();
+        if (source.isServerConsole() && t instanceof org.domi.furnace.api.internal.ConsoleQuietCommandError) {
+            log.warn("Unexpected exception while parsing console command \"{}\"", ctx.getInput(), t);
+            return;
+        }
+        log.error("Command exception: /{}", ctx.getInput(), t);
+        sendFailed(source, t.getMessage() == null ? t.getClass().getName() : t.getMessage());
+    }
+
+    private static void sendFailed(CommandSource source, String detail) {
+        source.sendFailure(Text.translatable("command.failed").hoverText(Text.text(detail)));
     }
 
     @Override
@@ -197,6 +241,7 @@ final class CommandRegistryImpl implements CommandRegistry {
         Set<String> names = owned.get(plugin);
         if (names == null || !names.remove(name)) return false;
         dispatcher().getRoot().removeChild(name);
+        restoreVanilla(name);
         resendTrees();
         return true;
     }
@@ -240,13 +285,12 @@ final class CommandRegistryImpl implements CommandRegistry {
     /** label 은 트리에 붙은 이름(사용자가 친 이름 — 별칭이나 "플러그인:이름" 일 수 있다). */
     private int run(FurnacePlugin plugin, BasicCommand cmd, String label, Timing timing, CommandContext<CommandSource> ctx, String[] args) {
         CommandSender sender = host.sender(ctx.getSource());
-        if (refuseDisabled(plugin, ctx, sender)) return 0;
+        if (refuseDisabled(plugin, ctx)) return 0;
         long t0 = timing.start();
         try {
             cmd.execute(sender, label, args);
         } catch (Throwable t) {
-            log.error("Command exception: /{}", ctx.getInput(), t);
-            sender.sendMessage(Text.translatable("command.failed").color(org.domi.furnace.api.text.NamedTextColor.RED));
+            reportFailure(ctx, t);
             return 0;
         } finally {
             timing.stop(t0);
@@ -291,7 +335,10 @@ final class CommandRegistryImpl implements CommandRegistry {
         specs.remove(plugin);
         Set<String> names = owned.remove(plugin);
         if (names == null || names.isEmpty()) return;
-        for (String n : names) dispatcher().getRoot().removeChild(n);
+        for (String n : names) {
+            dispatcher().getRoot().removeChild(n);
+            restoreVanilla(n);
+        }
         resendTrees();
     }
 

@@ -46,15 +46,18 @@ public final class RangedWeapons {
     static Ammo projectile(Player p, BlockActor actor, ItemStack weapon) {
         if (!isRangedWeapon(weapon)) return Ammo.NONE;
         ItemStack off = actor.itemInHand(BlockActor.OFF_HAND), main = actor.itemInHand(BlockActor.MAIN_HAND);
-        if (heldProjectile(weapon, off)) return new Ammo(45, off);
-        if (heldProjectile(weapon, main)) return new Ammo(p.inventory().heldWindowSlot(), main);
+        if (heldProjectile(weapon, off) && ready(p, weapon, off)) return new Ammo(45, off);
+        if (heldProjectile(weapon, main) && ready(p, weapon, main)) return new Ammo(p.inventory().heldWindowSlot(), main);
         for (int i = 0; i <= 40; i++) {
             int ws = PlayerInventory.windowSlot(i);
             ItemStack s = slot(p, actor, ws);
-            if (isArrow(s)) return new Ammo(ws, s);
+            if (isArrow(s) && ready(p, weapon, s)) return new Ammo(ws, s);
         }
         return p.hasInfiniteMaterials() ? new Ammo(-1, stack("arrow")) : Ammo.NONE;
     }
+
+    /** Paper Player.tryReadyArrow: PlayerReadyArrowEvent. */
+    private static boolean ready(Player p, ItemStack weapon, ItemStack arrow) { return p.vitals().env().gameEvents().playerReadyArrow(p, weapon, arrow); }
 
     private static ItemStack slot(Player p, BlockActor actor, int ws) {
         if (ws == 45) return actor.itemInHand(BlockActor.OFF_HAND);
@@ -95,13 +98,16 @@ public final class RangedWeapons {
     // ------------------------------------------------------------------ ProjectileWeaponItem.draw / useAmmo
 
     /** draw(weapon, ammo, shooter): 개수만큼 — 첫 발은 진짜 탄약에서, 나머지는 사본(줍기 불가 표시). 진짜 탄약은 그 칸에서 줄인다. */
-    static List<ItemStack> draw(Player p, BlockActor actor, ItemStack weapon, Ammo ammo) {
+    static List<ItemStack> draw(Player p, BlockActor actor, ItemStack weapon, Ammo ammo) { return draw(p, actor, weapon, ammo, true); }
+
+    /** consume 이 거짓이면(플러그인) 탄약을 줄이지 않고 줍지 못하는 사본으로. */
+    private static List<ItemStack> draw(Player p, BlockActor actor, ItemStack weapon, Ammo ammo, boolean consume) {
         if (ammo.stack().isEmpty()) return List.of();
         int n = projectileCount(weapon);
         List<ItemStack> list = new ArrayList<>(n);
         ItemStack copy = ammo.stack();
         for (int i = 0; i < n; i++) {
-            ItemStack s = useAmmo(p, actor, weapon, i == 0 ? ammo : new Ammo(-1, copy), i > 0);
+            ItemStack s = useAmmo(p, actor, weapon, i == 0 ? ammo : new Ammo(-1, copy), i > 0 || !consume);
             if (!s.isEmpty()) list.add(s);
         }
         return list;
@@ -134,7 +140,7 @@ public final class RangedWeapons {
         if (Tridents.isTrident(weapon)) return Tridents.use(level, actor, p, hand) ? "CONSUME" : "FAIL";
         if (isBow(weapon)) {   // BowItem#use: 탄약이 있거나 무한 재료면 시작, 아니면 fail
             boolean has = !projectile(p, actor, weapon).stack().isEmpty();
-            if (!p.hasInfiniteMaterials() && !has) return "FAIL";
+            if (!p.hasInfiniteMaterials() && !has && !p.vitals().env().gameEvents().bowWithoutArrow(p, hand)) return "FAIL";
             start(p, hand, BOW_USE_TICKS);
             return "CONSUME";
         }
@@ -271,16 +277,22 @@ public final class RangedWeapons {
         ItemStack weapon = actor.itemInHand(hand);
         int ticks = crossbowUseDuration(weapon) - remaining;
         float power = Math.min(1.0F, (float) ticks / chargeDuration(weapon));
-        if (power >= 1.0F && !isCharged(weapon) && tryLoad(actor, p, hand)) {
+        if (power >= 1.0F && !isCharged(weapon)) {
+            int load = level.gameEvents().loadCrossbow(p, weapon, hand);   // Paper EntityLoadCrossbowEvent
+            boolean loaded = load >= 0 && tryLoad(actor, p, hand, load == 1);
+            if (!loaded || load == 0) {   // Paper: 화살을 쓰지 않으면 소리도 없다. 클라이언트가 먼저 장전한 것을 되돌린다
+                org.domi.furnace.server.plugin.ClientResync.inventory(p);
+                return;
+            }
             String end = chargingSounds(weapon)[2];
             level.playSound(null, p.x(), p.y(), p.z(), end, "players", 1.0F, 1.0F / (level.random().nextFloat() * 0.5F + 1.0F) + 0.2F);
         }
     }
 
     /** CrossbowItem.tryLoadProjectiles: draw 한 것을 charged_projectiles 로. */
-    private static boolean tryLoad(BlockActor actor, Player p, int hand) {
+    private static boolean tryLoad(BlockActor actor, Player p, int hand, boolean consume) {
         ItemStack weapon = actor.itemInHand(hand);
-        List<ItemStack> list = draw(p, actor, weapon, projectile(p, actor, weapon));
+        List<ItemStack> list = draw(p, actor, weapon, projectile(p, actor, weapon), consume);
         if (list.isEmpty()) return false;
         List<Object> raw = new ArrayList<>(list.size());
         for (ItemStack s : list) raw.add(ItemStackCodecs.toCanonical(s));
@@ -313,6 +325,9 @@ public final class RangedWeapons {
      * shoot: 퍼짐 각을 개수로 나눠 가운데·왼쪽·오른쪽 순으로(0, −d, +d, …) 발사체를 만들고 쏜 뒤 월드에 넣고, 발마다 무기 내구도
      * (폭죽 3, 화살 1). 무기가 부서지면 멈춘다.
      */
+    /** shoot 이 EntityShootBowEvent 취소로 멈췄다(발사체는 버려지고 탄약은 소비된 채 — 돌려놓지 않는다). */
+    static final int SHOT_CANCELLED = -1;
+
     static int shoot(ChunkLevel level, BlockActor actor, Player p, int hand, ItemStack weapon, List<ItemStack> list, float speed,
             float inaccuracy, boolean crit) {
         int launched = 0;
@@ -329,9 +344,11 @@ public final class RangedWeapons {
             Projectile proj = createProjectile(level, p, weapon, ammo, crit, crossbow);
             if (crossbow) crossbowShootProjectile(level, p, proj, i, speed, inaccuracy, angle);
             else proj.shootFromRotation(p.pitch(), p.yaw() + angle, 0.0F, speed, inaccuracy, p.knownMovement(), p.onGround());
+            // Paper ProjectileWeaponItem.shoot: 발사체를 쏜 뒤 EntityShootBowEvent(활·쇠뇌), 취소면 발사체를 버리고 끝낸다(탄약은 이미 소비된 채)
+            if (!level.gameEvents().entityShootBow(p, weapon, ammo, proj, hand, speed)) return SHOT_CANCELLED;
             if (!level.addFreshEntity(proj)) continue;   // 플러그인이 발사를 취소: 이 발은 내구도도 쓰지 않는다
             launched++;
-            BlockBreaking.hurtAndBreak(level, actor, hand, actor.itemInHand(hand), crossbow && isFirework(ammo) ? 3 : 1);
+            BlockBreaking.hurtAndBreak(level, actor, hand, actor.itemInHand(hand), crossbow && isFirework(ammo) ? 3 : 1, org.domi.furnace.api.event.entity.ItemDamageCause.RANGED_WEAPON, null);
             if (actor.itemInHand(hand).isEmpty()) break;
         }
         return launched;
@@ -342,6 +359,7 @@ public final class RangedWeapons {
         if (crossbow && isFirework(ammo)) {
             var rocket = new FireworkRocketEntity(level, level.nextEntityId(), p.x(), p.eyeY() - 0.15F, p.z(), ammo);
             rocket.setOwner(p);
+            rocket.spawnedBy(p.uuid());
             rocket.setShotAtAngle(true);
             return rocket;
         }

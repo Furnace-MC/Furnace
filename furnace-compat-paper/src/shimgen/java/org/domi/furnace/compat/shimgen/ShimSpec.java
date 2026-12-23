@@ -63,6 +63,12 @@ final class ShimSpec {
         /** 필드 초기값(자바 식). */
         VALUE,
         /**
+         * 서버 엔티티 shim 의 자기 필드(2026-12-22, 설계 docs/compat/entity-kind-fields-2026-12-22.md): {@code 이름 => client [= 처음 값]}.
+         * Paper 서버에서도 플러그인이 직접 쓰기 전까지 처음 값 그대로인 필드(클라이언트에서만 바뀌는 보간·애니메이션 칸)만 적는다. shim 객체가 값을 들고,
+         * 이 필드를 쓰는 Paper 몸통은 그대로 복사된다({@code @NmsClientField}).
+         */
+        CLIENT,
+        /**
          * 인스턴스 필드 리다이렉트(설계 shell-refs-and-field-redirect-2026-11-27 4장): {@code 이름 => 대상클래스.메서드 읽기검사 [write]}.
          * 생성 접근자(FieldRedirects)가 소유 검사 뒤 대상 정적 메서드 한 쌍({@code m(Decl)T}·{@code m(Decl,T)V})을 부른다. 연결기가 플러그인 바이트코드의
          * GETFIELD·PUTFIELD 를 그 접근자 호출로, 리플렉션 걸개가 {@code Field.get*·set*}·핸들을 접근자로 바꾼다. shim 에는 같은 모양의 거울 필드(값 없음, 신원뿐)를 둔다.
@@ -83,9 +89,11 @@ final class ShimSpec {
     /** 엔티티 종류 클래스의 바닐라 생성자 서술자({@link Body#FRESH}). */
     static final String FRESH_CTOR_DESC = "(Lnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/level/Level;)V";
 
-    /** 멤버 줄. desc 는 적힌 만큼(없으면 null, 메서드는 "(…)" 만 적어도 된다). write 는 리다이렉트 줄의 쓰기 허용({@code write} 낱말). */
-    record Member(String name, String desc, Body body, String target, Kind kind, String file, int line, boolean write) {
+    /** 멤버 줄. desc 는 적힌 만큼(없으면 null, 메서드는 "(…)" 만 적어도 된다). write 는 리다이렉트 줄의 쓰기 허용({@code write} 낱말), finalWrite 는 바닐라 final 필드의 생성자 쓰기({@code write-final}). */
+    record Member(String name, String desc, Body body, String target, Kind kind, String file, int line, boolean write, boolean finalWrite) {
         Member(String name, String desc, Body body, String target, Kind kind, String file, int line) { this(name, desc, body, target, kind, file, line, false); }
+
+        Member(String name, String desc, Body body, String target, Kind kind, String file, int line, boolean write) { this(name, desc, body, target, kind, file, line, write, false); }
 
         String where() { return file + ":" + line; }
 
@@ -93,7 +101,7 @@ final class ShimSpec {
         boolean fieldDesc() { return desc != null && !desc.startsWith("("); }
 
         /** 필드만 맞는 줄인가(서술자가 필드이거나 리다이렉트 줄). 잠금·서명표 멤버를 고를 때 메서드를 거른다. */
-        boolean fieldOnly() { return fieldDesc() || body == Body.REDIRECT; }
+        boolean fieldOnly() { return fieldDesc() || body == Body.REDIRECT || body == Body.CLIENT; }
     }
 
     /**
@@ -157,14 +165,37 @@ final class ShimSpec {
         }
         // 엔티티 종류 클래스: 바닐라 생성자 (EntityType, Level) — 플러그인이 new Shulker(EntityType.SHULKER, level) 처럼 직접 만든다
         for (String[] k : kinds) {
+            if (k[0].equals("E") && firstLine.containsKey(k[2])) addFresh(k[2], file, firstLine.get(k[2]));
+        }
+    }
+
+    /** 클래스(점 이름)에 FRESH 생성자를 붙인다(이미 있으면 그대로). 명세에 없는 클래스는 멤버 하나뿐인 class 줄로 더한다. */
+    private void addFresh(String cls, String file, int line) {
+        Cls c = classes.get(cls);
+        if (c == null) c = new Cls(cls, null, List.of(), file, line);
+        for (Member m : c.members()) if (m.name().equals("<init>") && FRESH_CTOR_DESC.equals(m.desc())) return;
+        List<Member> ms = new ArrayList<>(c.members());
+        ms.add(new Member("<init>", FRESH_CTOR_DESC, Body.FRESH, null, null, file, line));
+        classes.put(cls, new Cls(c.name(), c.owner(), List.copyOf(ms), c.file(), c.line(), c.ref()));
+    }
+
+    /**
+     * 엔티티 종류 클래스의 상위 사슬({@code Entity} 까지, 추상 클래스 포함)에도 바닐라 생성자 {@code (EntityType, Level)} 를 FRESH 로 붙인다(2026-12-21).
+     * 바닐라·Paper 의 하위 생성자는 {@code super(type, level)}·{@code this(type, level)} 로 이 생성자를 거쳐 {@code Entity(EntityType, Level)} 까지 간다 —
+     * 이 생성자가 없으면 그 사슬을 거치는 생성자(투사체·수레·몹의 다른 모양 생성자)와 그것을 부르는 Paper 몸통이 모두 막힌다. FRESH 는 표지를 실어
+     * 그 클래스의 생성기 전용 생성자로 넘기므로 {@code EntityType#create} 와 같은 월드 밖 엔티티가 된다(객체의 클래스는 {@code new} 한 클래스).
+     * 사슬은 판에 따라 바뀌므로 명세에 적지 않고 잠금(서명표)에서 푼다: {@code superOf} 는 내부 이름의 상위(모르면 null),
+     * {@code declaresFresh} 는 그 클래스가 바닐라 생성자 {@code (EntityType, Level)} 를 선언하는가. 잠금을 풀 때와 생성할 때 같은 규칙으로 부른다.
+     */
+    void addFreshAncestors(java.util.function.Function<String, String> superOf, java.util.function.Predicate<String> declaresFresh) {
+        for (String[] k : List.copyOf(kinds)) {
             if (!k[0].equals("E")) continue;
-            Cls c = classes.get(k[2]);
-            boolean has = false;
-            for (Member m : c.members()) if (m.name().equals("<init>") && FRESH_CTOR_DESC.equals(m.desc())) has = true;
-            if (has) continue;
-            List<Member> ms = new ArrayList<>(c.members());
-            ms.add(new Member("<init>", FRESH_CTOR_DESC, Body.FRESH, null, null, file, firstLine.get(k[2])));
-            classes.put(k[2], new Cls(c.name(), c.owner(), List.copyOf(ms), c.file(), c.line()));
+            Cls kind = classes.get(k[2]);
+            String n = superOf.apply(k[2].replace('.', '/'));
+            while (n != null && n.startsWith("net/minecraft/")) {
+                if (declaresFresh.test(n)) addFresh(n.replace('/', '.'), kind.file(), kind.line());
+                n = superOf.apply(n);
+            }
         }
     }
 
@@ -196,10 +227,13 @@ final class ShimSpec {
                 if (!t.startsWith("class ") && !curRef) throw err(file, no, "only import, class or ref lines start at column 0: " + t);
                 String[] w = t.substring(curRef ? 4 : 6).strip().split("\\s+");
                 curName = w[0];
-                // ref 줄은 Paper 의 바닐라 몸통이 부르는 Paper 시간 측정 형식(co.aikar.timings)도 틀로 받는다 — 손 클래스가 그 형식을 구현한다
-                if (!curName.startsWith("net.minecraft.") && !(curRef && curName.startsWith("co.aikar.timings."))) {
-                    throw err(file, no, "the spec covers net.minecraft classes only (ref lines also co.aikar.timings): " + curName);
+                // ref 줄은 Paper 의 바닐라 몸통이 부르는 Paper 시간 측정 형식(co.aikar.timings)도 틀로 받는다 — 손 클래스가 그 형식을 구현한다.
+                // Paper 서버가 바닐라 클래스 사슬에 끼운 Paper 클래스(io.papermc.paper — 예: 레시피의 RecipeBookExactChoiceRecipe)도 틀로 받는다(2026-12-20)
+                // 플러그인이 직접 만든 청크의 빛 배열(ca.spottedleaf.moonrise)도 틀로 받는다 — 손 조각 ChunkAccess 가 그 형식을 쥔다(2026-12-22)
+                if (!curName.startsWith("net.minecraft.") && !curName.startsWith("com.destroystokyo.paper.loottable.") && !(curRef && (curName.startsWith("com.mojang.math.") || curName.startsWith("co.aikar.timings.") || curName.startsWith("io.papermc.paper.") || curName.startsWith("ca.spottedleaf.moonrise.") || curName.startsWith("alternate.current.") || curName.startsWith("com.destroystokyo.paper.antixray.")))) {
+                    throw err(file, no, "the spec covers net.minecraft classes only (ref lines also com.mojang.math, co.aikar.timings, io.papermc.paper, ca.spottedleaf.moonrise, alternate.current, com.destroystokyo.paper.loottable, com.destroystokyo.paper.antixray): " + curName);
                 }
+                // 전리품 용기 다시 채우기 기록(com.destroystokyo.paper.loottable.PaperLootableInventoryData)도 ref 로 받는다 — 호환 보기가 그 클래스를 잇는다(2026-12-22)
                 curOwner = null;
                 for (int i = 1; i < w.length; i++) {
                     if (w[i].startsWith("owner=")) {
@@ -260,6 +294,10 @@ final class ShimSpec {
         }
         String rest = t.substring(i).strip();
         if (rest.isEmpty()) return new Member(name, desc, Body.DECLARE, null, null, file, no);
+        if (rest.startsWith("=>") && rest.substring(2).strip().matches("client(\\s*=.*)?")) {
+            String init = rest.substring(2).strip().substring("client".length()).strip();
+            return new Member(name, desc, Body.CLIENT, init.isEmpty() ? null : init.substring(1).strip(), null, file, no);
+        }
         if (rest.startsWith("=>")) return redirect(imports, t, name, desc, rest.substring(2).strip(), file, no);
         if (rest.startsWith("=")) {
             String expr = rest.substring(1).strip();
@@ -348,6 +386,18 @@ final class ShimSpec {
     static boolean isGoalField(String target) { return target.equals(GOAL_FIELD); }
 
     /**
+     * 리다이렉트 대상 낱말 {@code goal-own}(2026-12-22, 설계 docs/compat/plugin-built-goals-2026-12-22.md): {@code goal} 과 같되 서버 목표에 같은 이름 원시형 필드가
+     * 있다고 증명하지 않는 필드(몹·표적·위치 같은 객체, 서버가 다른 꼴로 갖는 값). 플러그인이 만든 목표는 자기 필드, 서버 목표의 보기는 {@code NmsGoals#boundField} 가
+     * 답할 수 있는 것만 답하고 나머지는 이름을 밝힌 UnsupportedNmsCall 이다(조용히 빈 값을 주지 않는다).
+     */
+    static final String GOAL_OWN_FIELD = "goal-own";
+
+    static boolean isGoalOwnField(String target) { return target.equals(GOAL_OWN_FIELD); }
+
+    /** 접근자가 NmsBoundFields(묶였으면 서버, 아니면 자기 필드)로 가는 낱말인가. */
+    static boolean isOwnValueField(String target) { return isBoundField(target) || isGoalField(target) || isGoalOwnField(target); }
+
+    /**
      * 리다이렉트 대상 낱말 {@code bound}(2026-12-16, 설계 docs/compat/bound-mob-ai-views-2026-12-16.md): "묶였으면 서버, 아니면 자기 필드".
      * 객체가 서버 객체에 묶인 보기({@code NmsBoundView} — 몹의 길찾기·제어 보기)면 서버 객체의 같은 이름 원시형 필드(key {@code 단순클래스이름#필드}),
      * 아니면(플러그인이 new 로 만든 것) 껍데기 필드 자신이 값의 자리다. 그래서 거울이 아니라 진짜 필드다 — 선언 클래스 생성자의 쓰기는 그 필드에 바로 간다.
@@ -378,8 +428,8 @@ final class ShimSpec {
         if (isServerField(target)) {
             if (!target.matches("server(=[A-Z][A-Za-z0-9]*)?")) throw err(file, no, "write the server class as server=SimpleName (a top-level class of org.domi.furnace.server.entity): " + target);
             tgt = target;   // 서버 엔티티 클래스의 같은 이름 원시형 필드(NmsEntityFields.named — 생성기가 몸통을 낸다)
-        } else if (isGoalField(target)) {
-            tgt = target;   // 서버 몹 목표의 같은 이름 원시형 필드(NmsGoalFields.named — 생성기가 몸통을 낸다)
+        } else if (isGoalField(target) || isGoalOwnField(target)) {
+            tgt = target;   // 서버 목표의 보기면 서버 몹 목표의 같은 이름 필드, 플러그인이 만든 목표면 자기 필드(NmsBoundFields — 생성기가 몸통을 낸다)
         } else if (isBoundField(target)) {
             tgt = target;   // 묶였으면 서버, 아니면 자기 필드(NmsBoundFields — 생성기가 몸통을 낸다)
         } else {
@@ -391,8 +441,13 @@ final class ShimSpec {
             }
         }
         Kind read = null;
-        boolean write = false;
+        boolean write = false, finalWrite = false;
         for (int k = 1; k < w.length; k++) {
+            if (w[k].equals("write-final")) {
+                if (read == null || write || k != w.length - 1) throw err(file, no, "write-final comes last, after the read check, instead of write: " + t);
+                write = finalWrite = true;
+                continue;
+            }
             Kind kk = Kind.of(w[k]);
             if (kk == null) throw err(file, no, "unknown attribute: " + w[k] + " (one read check of pure, read=any, read=snapshot, read=owner, port, then optional write)");
             if (kk == Kind.WRITE) {
@@ -405,7 +460,7 @@ final class ShimSpec {
             read = kk;
         }
         if (read == null) throw err(file, no, "a redirect line needs a read check (pure, read=any, read=snapshot, read=owner, port), then optional write: " + t);
-        return new Member(name, desc, Body.REDIRECT, tgt, read, file, no, write);
+        return new Member(name, desc, Body.REDIRECT, tgt, read, file, no, write, finalWrite);
     }
 
     private static String resolve(Map<String, String> imports, String name) {

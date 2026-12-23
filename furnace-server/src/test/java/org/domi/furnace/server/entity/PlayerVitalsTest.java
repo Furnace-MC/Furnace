@@ -39,9 +39,10 @@ class PlayerVitalsTest {
         public org.domi.furnace.server.plugin.GameEvents gameEvents() { return events; }
         /** 플러그인 PlayerDeathEvent 취소 흉내(되살릴 체력). null 이면 취소하지 않는다. */
         Float cancelDeathWith;
-        public PlayerVitals.DeathOutcome death(Player player, Text message, boolean keepInventory, List<ItemStack> drops, int droppedExp, float maxHealth) {
-            if (cancelDeathWith == null) return PlayerVitals.DeathOutcome.unchanged(message, keepInventory, drops, droppedExp);
-            return new PlayerVitals.DeathOutcome(message, keepInventory, keepInventory, drops, droppedExp, 0, 0, 0, List.of(), true, true, cancelDeathWith);
+        public PlayerVitals.DeathOutcome death(Player player, Text message, boolean keepInventory, List<ItemStack> drops, int droppedExp, float maxHealth,
+                                                org.domi.furnace.server.entity.damage.DeathSource killing, org.domi.furnace.api.event.entity.DeathSound sound) {
+            if (cancelDeathWith == null) return PlayerVitals.DeathOutcome.unchanged(message, keepInventory, drops, droppedExp, sound);
+            return new PlayerVitals.DeathOutcome(message, keepInventory, keepInventory, drops, droppedExp, 0, 0, 0, List.of(), true, true, cancelDeathWith, sound);
         }
     }
 
@@ -68,7 +69,7 @@ class PlayerVitalsTest {
         v.onMove(0, 0, 0, false, true, false, false, water, false, null, landing, false);   // 착지 패킷
     }
 
-    private static final PlayerVitals.Surroundings DRY = new PlayerVitals.Surroundings(true, false, false, false, null, false, -64);
+    static final PlayerVitals.Surroundings DRY = new PlayerVitals.Surroundings(true, false, false, false, null, false, -64);
 
     @Test
     void fallDamageIsCeilOfDistanceMinusThree() {
@@ -180,6 +181,45 @@ class PlayerVitalsTest {
         assertEquals(9.0f, v.health(), "보통: 1 까지 내려간다");
     }
 
+    /** Paper FoodLevelChangeEvent: 먹으면 (허기+영양)으로, 굶주림이면 허기-1 로 묻고, 취소하면 그대로, 수치를 바꾸면 바뀐 값이 쓰인다. */
+    @Test
+    void foodLevelChangeEventCoversEatingAndStarvation() {
+        int[] last = {-1};
+        boolean[] cancel = {false};
+        int[] force = {-1};
+        env.events = new org.domi.furnace.server.plugin.GameEvents() {
+            @Override public int foodLevelChange(Player pl, int newLevel, org.domi.furnace.server.entity.ItemStack item) {
+                last[0] = newLevel;
+                if (cancel[0]) return FOOD_CANCELLED;
+                return force[0] >= 0 ? force[0] : newLevel;
+            }
+        };
+        NbtCompound tag = new NbtCompound();
+        tag.putInt("foodLevel", 10);
+        tag.putFloat("foodSaturationLevel", 0f);
+        v.load(tag);
+        cancel[0] = true;
+        v.eatFood(4, 2.0f, null);
+        assertEquals(14, last[0], "허기 10 + 영양 4");
+        assertEquals(10, v.foodLevel(), "취소하면 그대로");
+        cancel[0] = false;
+        force[0] = 12;
+        v.eatFood(4, 2.0f, null);
+        assertEquals(12, v.foodLevel(), "바꾼 수치가 쓰인다");
+        force[0] = -1;
+        tag.putInt("foodLevel", 3);
+        v.load(tag);
+        env.difficulty = Difficulty.NORMAL;
+        v.addExhaustion(5.0f);
+        v.tick(DRY);
+        assertEquals(2, last[0], "굶주림은 허기 - 1 로 묻는다");
+        assertEquals(2, v.foodLevel());
+        cancel[0] = true;
+        v.addExhaustion(5.0f);
+        v.tick(DRY);
+        assertEquals(2, v.foodLevel(), "굶주림 취소 = 그대로");
+    }
+
     @Test
     void saturatedRegenerationHealsEveryTenTicks() {
         NbtCompound tag = new NbtCompound();
@@ -284,6 +324,27 @@ class PlayerVitalsTest {
     }
 
     @Test
+    void lastDeathRemembersTheDimension() {
+        player.dimension("minecraft:the_nether");
+        v.kill();
+        assertEquals("minecraft:the_nether", v.lastDeathDimension(), "회복 나침반이 가리킬 차원");
+    }
+
+    /** NMS 의 setHealth(0) 은 값만, die(원인) 은 죽음 처리만 한다(둘 다 바닐라 그대로). */
+    @Test
+    void rawHealthAndDirectDeathAreSeparate() {
+        v.setHealthValue(0.0F);
+        assertEquals(0.0F, v.health());
+        assertNull(v.death(), "값만 바꾸면 죽음 처리는 없다");
+        v.setHealthValue(12.0F);
+        v.dieFrom(new org.domi.furnace.server.entity.damage.DamageSource(org.domi.furnace.server.entity.damage.DamageType.byKey("minecraft:lava"), null, null, null));
+        assertNotNull(v.death());
+        assertEquals(12.0F, v.health(), "die 는 체력을 건드리지 않는다");
+        channel.runPendingTasks();
+        assertTrue(drain().contains(org.domi.furnace.server.net.protocol.play.PlayerCombatKill.ID), "사망 화면");
+    }
+
+    @Test
     void deathRemovesEntityAfterTwentyTicksAndRespawnResets() {
         v.giveExperienceLevels(5);
         v.kill();
@@ -359,5 +420,33 @@ class PlayerVitalsTest {
             b.release();
         }
         return ids;
+    }
+
+    /** Bukkit PlayerStatisticIncrementEvent: 통계를 올리기 전에 (이름, 이전 값, 새 값)으로 묻고, 취소하면 올리지 않는다. */
+    @Test
+    void statisticIncrementEventCanCancelTheIncrease(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        boolean[] cancel = {false};
+        String[] seen = new String[1];
+        int[] values = new int[2];
+        env.events = new org.domi.furnace.server.plugin.GameEvents() {
+            @Override public boolean playerStatisticIncrement(Player pl, String stat, int initialValue, int newValue) {
+                seen[0] = stat;
+                values[0] = initialValue;
+                values[1] = newValue;
+                return !cancel[0];
+            }
+        };
+        var p = player;
+        p.stats(new org.domi.furnace.server.stats.PlayerStats(dir, p.uuid()));
+        p.awardStat("minecraft:jump", 2);
+        assertEquals("minecraft:jump", seen[0]);
+        assertEquals(0, values[0]);
+        assertEquals(2, values[1]);
+        assertEquals(2, p.stats().get("minecraft:jump"));
+        cancel[0] = true;
+        p.awardStat("minecraft:jump", 5);
+        assertEquals(2, values[0]);
+        assertEquals(7, values[1]);
+        assertEquals(2, p.stats().get("minecraft:jump"), "취소하면 올리지 않는다");
     }
 }

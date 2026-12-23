@@ -28,7 +28,7 @@ class EntityHandlesReviewTest {
     void back() { EntityHandleSettings.install(EntityHandleSettings.VANILLA); }
 
     private static EntityHandleSettings handles(double item, double exp, int max, int pl, int an, int mo, int mi, int di, int ot) {
-        return new EntityHandleSettings(item, exp, max, true, pl, an, mo, mi, di, ot, false, false, true);
+        return new EntityHandleSettings(item, exp, max, true, pl, an, mo, mi, di, ot, false, false, true, false);
     }
 
     // ---------------- 추적 거리: 기본값이 96/96/96 이라 종류 → 묶음 배정이 섞여도 기존 시험은 못 잡는다. 서로 다른 값으로 본다.
@@ -186,7 +186,7 @@ class EntityHandlesReviewTest {
     @Test
     void skipUnpushableSpectatorPlayerDoesNotRoll() {
         for (boolean skip : new boolean[]{false, true}) {
-            EntityHandleSettings.install(new EntityHandleSettings(0.5, -1, -1, false, 128, 96, 96, 96, 128, 64, false, skip, true));
+            EntityHandleSettings.install(new EntityHandleSettings(0.5, -1, -1, false, 128, 96, 96, 96, 128, 64, false, skip, true, false));
             var level = new PushEntitiesTest.Arena();
             level.cramming = 2;
             cow(level, 0.6);
@@ -206,7 +206,7 @@ class EntityHandlesReviewTest {
     @Test
     void playerCrammingDamageFollowsPaperKey() {
         for (boolean allow : new boolean[]{true, false}) {
-            EntityHandleSettings.install(new EntityHandleSettings(0.5, -1, -1, false, 128, 96, 96, 96, 128, 64, false, false, allow));
+            EntityHandleSettings.install(new EntityHandleSettings(0.5, -1, -1, false, 128, 96, 96, 96, 128, 64, false, false, allow, false));
             var level = new PushEntitiesTest.Arena();
             level.cramming = 2;
             cow(level, 0.6);
@@ -227,6 +227,7 @@ class EntityHandlesReviewTest {
             long after = rnd.nextLong();
             rnd.setSeed(seed);
             rnd.nextInt(4);
+            if (allow) { rnd.nextFloat(); rnd.nextFloat(); }   // 맞으면 playHurtSound 의 getVoicePitch 가 같은 난수를 두 번 쓴다
             assertEquals(rnd.nextLong(), after, "굴림은 한 번 그대로(Paper 도 isInvulnerableTo 에서만 막는다)");
             if (allow) assertTrue(p.vitals().health() < before, "바닐라: 플레이어도 cramming 피해");
             else assertEquals(before, p.vitals().health(), "Paper 기본: 플레이어는 cramming 피해 없음");

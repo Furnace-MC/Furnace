@@ -19,6 +19,7 @@ class BukkitPlayerSpectatorApiTest {
         try (FurnaceTestServer server = FurnaceTestServer.builder().failFast(false).exposeCompatToNative(true).plugin(CompatTestPlugin.class).start()) {
             TestPlayer a = server.join("Rhea");
             TestPlayer b = server.join("Sol");
+            server.awaitPlayersTicking();
             server.tick(3);
             Player pa = Compat.player(a.player());
             Player pb = Compat.player(b.player());
@@ -57,7 +58,7 @@ class BukkitPlayerSpectatorApiTest {
             pa.setSpectatorTarget(null);
             server.tick(5);
             assertNull(pa.getSpectatorTarget());
-            assertEquals(java.util.List.of("stop Rhea Sol", "tp SPECTATE"), log);
+            assertEquals(java.util.List.of("stop Rhea Sol"), log, "Paper 는 제자리 보정이면 텔레포트 이벤트를 부르지 않는다(SPIGOT-5171)");
         }
     }
 

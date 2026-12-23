@@ -25,6 +25,9 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
      * 리스폰 지점이 없거나 그 블록이 없어졌으면 empty. 그 둘레 청크를 동기로 본다(없으면 불러온다). region·전역 스레드에서는 그 region 을 빌려 보고,
      * 빌릴 수 없으면 IllegalStateException.
      */
+    /** 죽어 있으면(또는 크레딧 화면이면) 리스폰 단추를 누른 것처럼 되살린다. 아니면 아무것도 하지 않는다. PlayerRespawnEvent 는 그 플레이어 region 의 틱 스레드에서 불린다. */
+    default void requestRespawn() { throw new UnsupportedOperationException("requestRespawn"); }
+
     default java.util.Optional<org.domi.furnace.api.world.Location> respawnLocationNow() { throw new UnsupportedOperationException("respawnLocationNow"); }
 
     /**
@@ -32,6 +35,16 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
      * null 이면 지운다. 처리기가 취소하면 false.
      */
     default boolean setRespawnPoint(org.domi.furnace.api.world.Location at, boolean forced) { throw new UnsupportedOperationException("setRespawnPoint"); }
+
+    /**
+     * 리스폰 지점을 까닭·알림 지정으로 바꾼다(Paper {@code ServerPlayer#setRespawnPosition} 와 같은 순서: 알림 계산 → PlayerSpawnChangeEvent →
+     * PlayerSetSpawnEvent → 알림 보내기 → 값 쓰기). pos 가 null 이면 지운다(오버월드·0·강제 아님). 처리기가 취소하면 false.
+     * @param dimension 차원 키("minecraft:overworld" 꼴), @param pos 칸 좌표 {x, y, z} 또는 null
+     */
+    default boolean setRespawnPosition(String dimension, int[] pos, float angle, boolean forced, boolean sendMessage,
+                                       org.domi.furnace.api.event.player.PlayerSetSpawnEvent.Cause cause) {
+        throw new UnsupportedOperationException("setRespawnPosition");
+    }
 
     @Override
     UUID uniqueId();
@@ -165,6 +178,32 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
     /** 총 경험치 필드만 바꾼다(Paper setTotalExperience). */
     default void setTotalExperience(int total) { throw new UnsupportedOperationException("setTotalExperience"); }
 
+    /** 지금 탄 탈것(바닐라 {@code getVehicle} — Paper 는 어느 스레드에서나 필드를 읽는다). 타고 있지 않으면 empty. 항목은 지금 만든 핸들이다. */
+    default java.util.Optional<Entity> vehicle() { throw new UnsupportedOperationException("vehicle"); }
+
+    /** 이 플레이어 위에 탄 승객(타는 순서, 바꿀 수 없는 목록). 어느 스레드에서나 읽는다. 항목은 지금 만든 핸들이다. */
+    default java.util.List<Entity> passengers() { throw new UnsupportedOperationException("passengers"); }
+
+    /**
+     * passenger(엔티티나 다른 플레이어)를 이 플레이어 위에 태운다. 바닐라 {@code passenger.startRiding(player, true)} 와 같다 — 승객 수 제한·웅크림을 보지 않는다.
+     * 승객은 플레이어를 따라다니고, 플레이어가 죽어 사라지거나·리스폰하거나·다른 차원으로 가거나·나가면 내린다. 승객이 있는 동안 {@link #teleport} 는
+     * {@link #TP_RETAIN_PASSENGERS} 없이는 거짓이다(Paper).
+     *
+     * <p>이미 타 있거나, 자기 자신이거나, 자기 탈것 사슬에 있거나, 다른 월드에 있거나, 플러그인이 EntityMountEvent 를 취소했거나, 어느 한쪽이 사라졌으면 false.
+     * <p>이 플레이어의 region 스레드에서 부른다({@link #entityScheduler}·이벤트 처리기). 아니면 ThreadOwnershipException. 승객이 다른 region 에 있으면
+     * 그 region 을 잠깐 빌려 이 플레이어의 region 으로 데려온다.
+     */
+    default boolean addPassenger(Entity passenger) { throw new UnsupportedOperationException("addPassenger"); }
+
+    /** passenger 가 이 플레이어 위에 타 있으면 내린다. 내렸으면 true. 스레드 규칙은 {@link #addPassenger} 와 같다. */
+    default boolean removePassenger(Entity passenger) { throw new UnsupportedOperationException("removePassenger"); }
+
+    /** 승객을 모두 내린다. 승객이 있었으면 true. 스레드 규칙은 {@link #addPassenger} 와 같다. */
+    default boolean ejectPassengers() { throw new UnsupportedOperationException("ejectPassengers"); }
+
+    /** 이 플레이어가 탈것에서 내린다. 타고 있었으면 true. 스레드 규칙은 {@link #addPassenger} 와 같다. */
+    default boolean leaveVehicle() { throw new UnsupportedOperationException("leaveVehicle"); }
+
     /** Paper applyMending: 경험치로 손상된 수선 장비를 고치고(PlayerItemMendEvent) 남은 경험치를 돌려준다. 소유 스레드로 넘겨 기다린다. */
     default CompletableFuture<Integer> applyMending(int amount) { return CompletableFuture.failedFuture(new UnsupportedOperationException("applyMending")); }
 
@@ -188,6 +227,11 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
 
     /** 질주 상태를 바꾼다(바닐라 setSprinting — 질주 속도 수정자 포함). */
     default void setSprinting(boolean sprinting) { throw new UnsupportedOperationException("setSprinting"); }
+
+    /** 다른 엔티티에 밀리고 미는가(Paper LivingEntity#isCollidable). 기본 true 이며 저장되지 않는다. */
+    default boolean isCollidable() { return true; }
+
+    default void setCollidable(boolean collidable) { throw new UnsupportedOperationException("setCollidable"); }
 
     // ---- 허기 값(바닐라 FoodData 필드 + Paper 회복·굶주림 주기 — 범위 검사 없음)
 
@@ -260,6 +304,12 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
     /** 그 플레이어만의 날씨(없으면 null — 월드 날씨를 따른다). */
     default PlayerWeather playerWeather() { throw new UnsupportedOperationException("playerWeather"); }
 
+    /** 그 플레이어만의 날씨가 쓰는 비 세기 {지금, 직전 틱}(Paper pluginRainPosition·Previous). */
+    default float[] pluginRainPositions() { throw new UnsupportedOperationException("pluginRainPositions"); }
+
+    /** 플러그인이 인벤토리 창의 제작 격자를 바꿨다 — 결과 칸을 다시 셈한다(Paper InventoryMenu.slotsChanged). */
+    default void pluginCraftGridChanged() { throw new UnsupportedOperationException("pluginCraftGridChanged"); }
+
     /**
      * 그 플레이어만의 날씨를 정하고 알린다(Paper setPlayerWeather(type, plugin)).
      * plugin 이 false 이고 이미 날씨가 정해져 있으면 아무것도 하지 않는다.
@@ -277,6 +327,9 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
 
     /** 엔드 크레딧을 본 적 있는가(바닐라 seenCredits — 저장). */
     default boolean seenCredits() { throw new UnsupportedOperationException("seenCredits"); }
+
+    /** 엔드 크레딧 화면을 보는 중인가(바닐라 {@code ServerPlayer.wonGame} — 저장하지 않는다). */
+    default boolean wonGame() { return false; }
 
     default void setSeenCredits(boolean seen) { throw new UnsupportedOperationException("setSeenCredits"); }
 
@@ -355,6 +408,15 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
 
     /** 이 플레이어만의 보내는 거리(Paper setSendViewDistance, 음수면 정하지 않음). 서버 시야 거리보다 크면 잘리고 경고를 한 번 남긴다. 아무 스레드. */
     default void setSendViewDistance(int chunks) { throw new UnsupportedOperationException("setSendViewDistance"); }
+
+    /** {@link #setChunkSendLimit} 로 정한 값(0 = 정하지 않음). */
+    default int chunkSendLimit() { throw new UnsupportedOperationException("chunkSendLimit"); }
+
+    /**
+     * 이 플레이어에게 한 틱에 보내는 청크 수의 상한(느린 회선·대기실용). 0 이면 서버 설정 그대로다. 서버·클라이언트가 정한 속도보다
+     * 빠르게 만들지는 못한다. 접속을 끊으면 잊는다. 아무 스레드.
+     */
+    default void setChunkSendLimit(int chunksPerTick) { throw new UnsupportedOperationException("setChunkSendLimit"); }
 
     /** 이 플레이어 둘레에서 블록과 엔티티가 틱하는 거리. 지금은 늘 서버 시뮬레이션 거리다(플레이어별 틱 거리는 아직 없다). */
     default int simulationDistance() { throw new UnsupportedOperationException("simulationDistance"); }
@@ -457,6 +519,9 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
     /** 체력 비율 값을 정하고 켠다(Paper setHealthScale). 속성·체력 패킷을 바로 다시 보낸다. 0 이하면 IllegalArgumentException. */
     default void setHealthScale(double scale) { throw new UnsupportedOperationException("setHealthScale"); }
 
+    /** 체력 비율 표시를 지금 상태로 다시 보낸다(Paper updateScaledHealth): 최대 체력 속성(비율이면 비율 값)을 포함한 속성 묶음과 체력 패킷. */
+    default void updateScaledHealth() { throw new UnsupportedOperationException("updateScaledHealth"); }
+
     /** 체력 비율을 켜고 끈다(Paper setHealthScaled). 바뀌면 속성·체력 패킷을 바로 다시 보낸다. */
     default void setHealthScaled(boolean scaled) { throw new UnsupportedOperationException("setHealthScaled"); }
 
@@ -540,18 +605,29 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
     /** 클라이언트가 minecraft:register 로 듣겠다고 알린 채널(사본). 바닐라 클라이언트는 비어 있다. */
     java.util.Set<String> listeningPluginChannels();
 
+    /**
+     * 클라이언트가 직접 알리지 않아도 듣는 채널로 넣는다(Bukkit CraftPlayer.addChannel). 새로 들어갔으면 PlayerChannelEvent 를 부르고 true.
+     * 채널이 이미 128개거나 이름이 잘못됐으면(':' 없음·대문자) IllegalArgumentException.
+     *
+     * <p>예) player.addListeningPluginChannel("mymod:hello");
+     */
+    boolean addListeningPluginChannel(String channel);
+
+    /** 듣는 채널에서 뺀다. 있던 것이면 PlayerChannelEvent 를 부르고 true. */
+    boolean removeListeningPluginChannel(String channel);
+
     /** 이 플레이어로서 명령을 실행 큐에 넣는다(앞의 '/' 는 없어도 된다). 접수 여부를 돌려주며, 실행 결과는 나중에 정해진다. */
     boolean performCommand(String command);
 
     /**
-     * 메뉴 화면을 연다. 열려 있던 다른 화면은 닫힌다. 어느 스레드에서 불러도 되며, 실제 동작은 연결 스레드에서 이뤄진다.
+     * 메뉴 화면을 연다. 열려 있던 다른 화면은 닫힌다. 어느 스레드에서 불러도 되며, 실제 동작은 듣는 플러그인이 있으면 그 플레이어 region 의 틱 스레드, 없으면 연결 스레드에서 이뤄진다.
      * InventoryOpenEvent 가 취소되면 열리지 않는다.
      */
     default void openMenu(org.domi.furnace.api.menu.Menu menu) { throw new UnsupportedOperationException("this player cannot open menus"); }
 
     /**
      * 주민·떠돌이 상인과 거래하는 창을 연다(Bukkit HumanEntity#openMerchant). 다른 사람이 거래 중이면 force 가 아닐 때 false(열지 않음),
-     * force 면 그 사람의 창을 닫고 연다. 어느 스레드에서 불러도 되며 실제 열기는 연결 스레드에서 이뤄진다(InventoryOpenEvent 가 취소되면 열리지 않는다).
+     * force 면 그 사람의 창을 닫고 연다. 어느 스레드에서 불러도 되며 실제 열기는 openMenu 와 같은 스레드에서 이뤄진다(InventoryOpenEvent 가 취소되면 열리지 않는다).
      */
     default boolean openMerchant(Merchant merchant, boolean force) { throw new UnsupportedOperationException("this player cannot open merchant windows"); }
 
@@ -563,10 +639,16 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
 
     /**
      * 블록에 매인 바닐라 작업 창(제작대·모루·베틀·숫돌·석재 절단기·지도 제작대·대장장이 작업대·마법 부여대)을 (x,y,z) 칸 것으로 연다
-     * (Paper HumanEntity#openWorkbench 등). 열려 있던 화면은 닫힌다. 실제 동작은 연결 스레드에서 이뤄지며, 결과는 열렸는지(false 면
+     * (Paper HumanEntity#openWorkbench 등). 열려 있던 화면은 닫힌다. 실제 동작은 openMenu 와 같은 스레드에서 이뤄지며, 결과는 열렸는지(false 면
      * InventoryOpenEvent 가 취소했다)다. {@code force} 면 그 칸에 그 블록이 없어도, 멀어도 창이 유지된다. 어느 스레드에서든 부를 수 있다.
      */
     default java.util.concurrent.CompletableFuture<Boolean> openBlockMenu(org.domi.furnace.api.menu.BlockMenu kind, int x, int y, int z, boolean force) {
+        return openBlockMenu(kind, x, y, z, force, null);
+    }
+
+    /** 위와 같고 {@code title} 이 null 이 아니면 그 제목으로 연다(Paper MenuType#create 의 제목). null 이면 그 창의 기본 제목. */
+    default java.util.concurrent.CompletableFuture<Boolean> openBlockMenu(org.domi.furnace.api.menu.BlockMenu kind, int x, int y, int z, boolean force,
+            org.domi.furnace.api.text.Text title) {
         throw new UnsupportedOperationException("openBlockMenu");
     }
 
@@ -608,6 +690,9 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
     /** 열린 블록 창(제작대·모루 등)의 제목 번역 키(container.crafting 등). 모르거나 열린 창이 없으면 null. */
     default String openContainerTitleKey() { return null; }
 
+    /** 열린 블록 창이 플러그인이 정한 제목으로 열렸으면 그 제목(아니면 null — 기본 제목은 {@link #openContainerTitleKey}). */
+    default org.domi.furnace.api.text.Text openContainerTitle() { return null; }
+
     /** 이 플레이어에게서 그 엔티티(플레이어 포함)를 숨긴다. {@link EntityViews#hide} 를 본다. */
     default void hideEntity(org.domi.furnace.api.plugin.FurnacePlugin plugin, Entity target) {
         org.domi.furnace.api.Furnace.server().entityViews().hide(plugin, this, target);
@@ -626,6 +711,15 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
 
     /** 엔더 상자 인벤토리 핸들(27칸, 어느 엔더 상자를 열든 같은 칸). 지원하지 않는 구현은 UnsupportedOperationException. */
     default Inventory enderChest() { throw new UnsupportedOperationException("enderChest"); }
+
+    /**
+     * owner 의 엔더 인벤토리를 상자 창("Ender Chest")으로 이 사람에게 연다(Bukkit openInventory(owner.getEnderChest())). 블록이 없으므로
+     * 뚜껑·소리·거리 검사는 없다. 어느 스레드에서든.
+     */
+    default void openEnderChest(Player owner) { throw new UnsupportedOperationException("openEnderChest"); }
+
+    /** 마지막으로 연(여는 중인) 엔더 상자 창의 인벤토리 주인. 엔더 상자 창을 연 적이 없으면 null. */
+    default Player enderChestViewOwner() { return null; }
 
     /** 지금 고른 단축 칸(0..8). 어느 스레드에서든 읽을 수 있다. 구현이 없으면 UnsupportedOperationException 을 던진다. */
     default int heldSlot() { throw new UnsupportedOperationException("heldSlot"); }
@@ -708,9 +802,15 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
 
     /**
      * 클라이언트에 이미 보낸 청크 키 전부(Paper getSentChunkKeys). 키는 {@code (x & 0xFFFFFFFFL) | (z & 0xFFFFFFFFL) << 32}.
-     * 보내려고 대기열에 올렸지만 아직 안 보낸 청크는 뺀다. 소유 스레드가 아니면 소유 스레드로 넘겨 기다린다.
+     * 보내려고 대기열에 올렸지만 아직 안 보낸 청크는 뺀다. 아무 스레드에서나 부를 수 있고 기다리지 않는다.
      */
     default java.util.Set<Long> sentChunkKeys() { throw new UnsupportedOperationException("sentChunkKeys"); }
+
+    /** 그 청크를 클라이언트에 이미 보냈는가(Paper isChunkSent). 아무 스레드에서나 부를 수 있고 기다리지 않는다. */
+    default boolean hasSentChunk(int chunkX, int chunkZ) { return sentChunkKeys().contains((chunkX & 0xFFFFFFFFL) | ((chunkZ & 0xFFFFFFFFL) << 32)); }
+
+    /** 이 플레이어가 던져 둔 낚시찌의 UUID, 없으면 null(Paper getFishHook). */
+    default java.util.UUID fishHook() { return null; }
 
     /** 레시피 북에 있는 레시피 키 전부(Paper getDiscoveredRecipes). */
     default java.util.Set<String> discoveredRecipes() { throw new UnsupportedOperationException("discoveredRecipes"); }
@@ -738,6 +838,19 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
     default org.domi.furnace.api.nbt.NbtCompound recipeBookNbt() { throw new UnsupportedOperationException("recipeBookNbt"); }
     default void loadRecipeBookNbt(org.domi.furnace.api.nbt.NbtCompound tag) { throw new UnsupportedOperationException("loadRecipeBookNbt"); }
 
+    /** 피해를 받지 않는가(NBT Invulnerable). 창조 모드 플레이어의 공격과 /kill 은 여전히 닿는다. 어느 스레드에서나 부른다. */
+    default boolean isInvulnerable() { throw new UnsupportedOperationException("isInvulnerable"); }
+
+    default void setInvulnerable(boolean invulnerable) { throw new UnsupportedOperationException("setInvulnerable"); }
+
+    /** 발광 표시(NBT Glowing). 발광 효과와는 별개다. */
+    default boolean hasGlowingTag() { throw new UnsupportedOperationException("hasGlowingTag"); }
+
+    /** 지금 발광하는가(표시나 발광 효과). */
+    default boolean isGlowing() { throw new UnsupportedOperationException("isGlowing"); }
+
+    default void setGlowingTag(boolean glowing) { throw new UnsupportedOperationException("setGlowingTag"); }
+
     /** 남은 불 틱(바닐라 Entity.getRemainingFireTicks). */
     default int fireTicks() { throw new UnsupportedOperationException("fireTicks"); }
 
@@ -752,4 +865,25 @@ public interface Player extends CommandSender, LivingEntity, LivingValues {
 
     /** 태그를 뗀다. 있었으면 true. */
     default boolean removeTag(String tag) { throw new UnsupportedOperationException("removeTag"); }
+
+    // ---- 겉날개 가속·회전 공격
+
+    /** 마지막으로 맞은 방향(도)을 넣는다(바닐라 Player.hurtDir). 클라이언트로는 보내지 않는다. */
+    default void setHurtDirection(float direction) { throw new UnsupportedOperationException("setHurtDirection"); }
+
+    /**
+     * 폭죽 로켓을 몸에 붙여 쏜다(Paper fireworkBoost). 겉날개로 날고 있으면 가속한다. 아이템은 줄지 않고 PlayerElytraBoostEvent 는 나지 않는다.
+     * 플레이어를 가진 region 스레드에서만 부른다.
+     *
+     * @return 쏜 폭죽, 스폰 이벤트가 취소됐으면 빈 값
+     * @throws IllegalArgumentException firework_rocket 이 아닐 때
+     */
+    default java.util.Optional<Entity> fireworkBoost(org.domi.furnace.api.item.ItemStack firework) { throw new UnsupportedOperationException("fireworkBoost"); }
+
+    /**
+     * 급류 회전 공격을 시작한다(바닐라 startAutoSpinAttack): ticks 틱 동안 돌며 처음 닿은 생물을 damage 로 때린다. 앞으로 나아가게 하지는 않는다.
+     *
+     * @param weapon 때릴 때 쓰는 무기(마법 부여가 피해에 더해진다). 없으면 빈 아이템
+     */
+    default void startSpinAttack(int ticks, float damage, org.domi.furnace.api.item.ItemStack weapon) { throw new UnsupportedOperationException("startSpinAttack"); }
 }

@@ -73,6 +73,40 @@ public final class PlayerMotion implements MotionBody {
     // ---- 틱 안 임시(서버 move 의 그림자 자리·유체 상태)
     private ChunkLevel level;
     private double sx, sy, sz;
+    /** 바닐라 {@code xo, yo, zo}: 서버 틱이 시작할 때의 플레이어 자리(바닐라 baseTick 의 setOldPosAndRot). 첫 틱 전에는 NaN 이라 지금 자리를 돌려준다. */
+    private volatile double oldX = Double.NaN, oldY = Double.NaN, oldZ = Double.NaN;
+
+    /** 바닐라 onGroundNoBlocks(Entity.checkSupportingBlock). */
+    public boolean onGroundNoBlocks() { return onGroundNoBlocks; }
+
+    public double oldX() { return Double.isNaN(oldX) ? p.x() : oldX; }
+
+    public double oldY() { return Double.isNaN(oldY) ? p.y() : oldY; }
+
+    /** 서버 틱이 구한 발 칸의 블록 상태 번호(바닐라 getInBlockState 캐시) — 어느 스레드에서든 읽는다. 아직 틱 전이면 -1. */
+    private volatile int inBlockState = -1;
+
+    public int inBlockState() { return inBlockState; }
+
+    public double oldZ() { return Double.isNaN(oldZ) ? p.z() : oldZ; }
+
+    /** 바닐라 {@code yRotO, xRotO}: 틱이 시작할 때의 방향. 첫 틱 전에는 NaN 이라 지금 방향을 돌려준다. */
+    private volatile float oldYaw = Float.NaN, oldPitch = Float.NaN;
+
+    public float oldYaw() { return Float.isNaN(oldYaw) ? p.yaw() : oldYaw; }
+
+    public float oldPitch() { return Float.isNaN(oldPitch) ? p.pitch() : oldPitch; }
+
+    public void setOldYaw(float v) { oldYaw = v; }
+
+    public void setOldPitch(float v) { oldPitch = v; }
+
+    public void setOldX(double v) { oldX = v; }
+
+    public void setOldY(double v) { oldY = v; }
+
+    public void setOldZ(double v) { oldZ = v; }
+    private volatile boolean eyeInWater, eyeInLava;   // Entity.fluidOnEyes: 눈이 어느 유체 안인가(호환 계층 읽기)
     private volatile double waterHeight, lavaHeight;   // 다른 스레드(호환 계층 읽기)도 본다
     private boolean wasTouchingWater;
     private final double[] fluidScratch = new double[4];
@@ -104,7 +138,21 @@ public final class PlayerMotion implements MotionBody {
         publish();
     }
 
+    /** 마지막 move 의 세로 충돌(주인 스레드 값). */
+    public boolean verticalCollision() { return verticalCollision; }
+
+    public void setCollision(boolean horizontal, boolean vertical, boolean below) {
+        horizontalCollision = horizontal;
+        verticalCollision = vertical;
+        verticalCollisionBelow = below;
+        publish();
+    }
+
     public boolean hasImpulse() { return published.hasImpulse(); }
+
+    public void setHasImpulse(boolean v) { hasImpulse = v; publish(); }
+
+    public void setOnGroundNoBlocks(boolean v) { onGroundNoBlocks = v; }
 
     /** 이번 틱 서버 move 의 소리 시점 속도(주인 스레드, tick 뒤에 읽는다). */
     public double[] moveVelocity() { return new double[] {moveVx, moveVy, moveVz}; }
@@ -188,6 +236,11 @@ public final class PlayerMotion implements MotionBody {
      * 겉날개 비행 중에는 {@link ElytraFlight} 가 굴리는 속도를 이어받는다(겉날개 합치기는 별도 커밋).
      */
     public void tick(ChunkLevel lvl) {
+        oldX = p.x();   // 바닐라 baseTick 맨 앞의 setOldPosAndRot: 이 틱이 시작할 때의 자리
+        oldY = p.y();
+        oldZ = p.z();
+        oldYaw = p.yaw();
+        oldPitch = p.pitch();
         shadowMoved = false;   // 조기 반환(차량·겉날개·관전자)에서도 낡은 그림자 자리를 남기지 않는다
         honeySlidePos = null;
         try {
@@ -272,15 +325,17 @@ public final class PlayerMotion implements MotionBody {
                 p.vitals().hurt(org.domi.furnace.server.entity.damage.DamageType.byKey("fly_into_wall"), dmg);
             }
         }
-        if (onGround) {
+        if (onGround && (!p.isFallFlying() || org.domi.furnace.server.entity.ElytraFlight.toggleGlide(p, false))) {   // Paper LivingEntity.travel: 깃발이 켜져 있을 때만 이벤트
             p.setFallFlying(false);
             p.fallFlyTicks = 0;
         }
         if (p.vitals().isFlying() && p.vehicle() == null) {   // Player.travel 의 창조 비행 갈래: super.travel(겉날개 포함)을 한 번 돈 뒤 y 속도를 비행값으로 되돌리고 공유 플래그 7 을 끈다
             vy = vyBefore * 0.6;
             p.flyVy = vy;
-            p.setFallFlying(false);
-            p.fallFlyTicks = 0;
+            if (!p.isFallFlying() || org.domi.furnace.server.entity.ElytraFlight.toggleGlide(p, false)) {   // Paper Player.travel: 취소하면 깃발을 안 끈다
+                p.setFallFlying(false);
+                p.fallFlyTicks = 0;
+            }
         }
     }
 
@@ -305,7 +360,25 @@ public final class PlayerMotion implements MotionBody {
             addPush(out);
             lavaHeight = out[3];
         }
+        updateFluidOnEyes();
     }
+
+    /** Entity.updateFluidOnEyes: 눈 높이 - 0.11111111 칸의 유체 표면이 그 위인가(서버 엔티티의 같은 이름 메서드와 같은 식). */
+    private void updateFluidOnEyes() {
+        eyeInWater = eyeInLava = false;
+        double eye = p.eyeY() - 0.11111111F;
+        Pos at = new Pos((int) Math.floor(p.x()), (int) Math.floor(eye), (int) Math.floor(p.z()));
+        int fluid = level.getFluidState(at);
+        double top = (float) at.y() + org.domi.furnace.server.block.FluidTicker.height(fluid, level, at);
+        if (top > eye && !Fluids.isEmpty(fluid)) {
+            eyeInWater = Fluids.isWater(fluid);
+            eyeInLava = Fluids.isLava(fluid);
+        }
+    }
+
+    public boolean eyeInWater() { return eyeInWater; }
+
+    public boolean eyeInLava() { return eyeInLava; }
 
     private void addPush(double[] out) {
         if (out[0] != 0.0 || out[1] != 0.0 || out[2] != 0.0) {
@@ -363,8 +436,33 @@ public final class PlayerMotion implements MotionBody {
         publish();
     }
 
+    /**
+     * 플러그인이 부른 바닐라 {@code Entity.move(type, vec)}: 지금 자리에서 충돌을 보고 서버 자리를 옮긴다(클라이언트에는 알리지 않는다 — 다음 이동 패킷을
+     * 이동 검증이 이 자리와 견줘 받거나 되돌린다, {@code setPos} 와 같다). 낙하 피해는 플레이어는 이동 패킷에서 받으므로 주지 않는다. 주인 스레드만.
+     *
+     * @param backOff 웅크린 가장자리 멈춤(Player.maybeBackOffFromEdge — SELF·PLAYER 이동만)
+     */
+    public void pluginMove(ChunkLevel lvl, double dx, double dy, double dz, boolean backOff) {
+        if (lvl == null) return;
+        level = lvl;
+        try {
+            sx = p.x();
+            sy = p.y();
+            sz = p.z();
+            moveSelf(dx, dy, dz, backOff);
+            shadowMoved = false;   // 틱의 끝 처리(칸 순회·소리)는 틱이 따로 한다
+            p.setPosRaw(sx, sy, sz);
+            if (p.gameMode() != GameMode.SPECTATOR) p.applyRotation(p.yaw(), p.pitch(), onGround);
+        } finally {
+            level = null;
+            publish();
+        }
+    }
+
     @Override
-    public void moveSelf(double dx, double dy, double dz) {
+    public void moveSelf(double dx, double dy, double dz) { moveSelf(dx, dy, dz, true); }
+
+    private void moveSelf(double dx, double dy, double dz, boolean backOff) {
         boolean spectator = p.gameMode() == GameMode.SPECTATOR;   // noPhysics
         if (spectator) {
             sx += dx;
@@ -381,9 +479,11 @@ public final class PlayerMotion implements MotionBody {
         }
         var box = box();
         float step = (float) p.attributes().value(Attribute.STEP_HEIGHT);
-        double[] back = PlayerMoveValidator.maybeBackOffFromEdge(level, p, box, onGround, step, dx, dy, dz);
-        dx = back[0];
-        dz = back[2];
+        if (backOff) {
+            double[] back = PlayerMoveValidator.maybeBackOffFromEdge(level, p, box, onGround, step, dx, dy, dz);
+            dx = back[0];
+            dz = back[2];
+        }
         double[] m = Entity.collideMove(level, p, box, onGround, step, dx, dy, dz);
         double lenSqr = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
         double nx = sx, ny = sy, nz = sz;
@@ -408,7 +508,13 @@ public final class PlayerMotion implements MotionBody {
      * nx·nz 는 방향을 정규화해 strength 를 곱한 값. 땅 여부는 서버 move 가 정한 값(패킷의 onGround 가 아니다).
      */
     public void applyKnockback(double strength, double nx, double nz) {
-        setVelocity(vx / 2.0 - nx, onGround ? Math.min(0.4, vy / 2.0 + strength) : vy, vz / 2.0 - nz);
+        double[] n = knockedBack(strength, nx, nz);
+        setVelocity(n[0], n[1], n[2]);
+    }
+
+    /** 밀린 뒤의 속도(아직 쓰지 않는다). */
+    double[] knockedBack(double strength, double nx, double nz) {
+        return new double[] {vx / 2.0 - nx, onGround ? Math.min(0.4, vy / 2.0 + strength) : vy, vz / 2.0 - nz};
     }
 
     /** 이번 틱의 서버 move 가 돌았는가와 그 끝 자리(그림자) — tick 뒤에 읽는다(주인 스레드). */
@@ -441,6 +547,7 @@ public final class PlayerMotion implements MotionBody {
         if (!level.hasChunksAt(x0, z0, x1, z1)) return;
         boolean slid = false;
         int feet = level.getBlockState(new Pos(Entity.floor(sx), Entity.floor(sy), Entity.floor(sz)));   // getInBlockState
+        inBlockState = feet;
         for (int bx = x0; bx <= x1; bx++) for (int by = y0; by <= y1; by++) for (int bz = z0; bz <= z1; bz++) {
             var pos = new Pos(bx, by, bz);
             int st = level.getBlockState(pos);

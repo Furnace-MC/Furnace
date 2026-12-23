@@ -32,6 +32,29 @@ public interface LivingEntity extends Entity, io.papermc.paper.entity.Frictional
     /** 맞는 흔들림 애니메이션(yaw 0 = 앞에서 맞음)을 보여 준다. 피해는 없다. */
     void playHurtAnimation(float yaw);
 
+    /** 마지막으로 맞은 방향(도). 플레이어가 아니면 0. */
+    float getHurtDirection();
+
+    /** 마지막으로 맞은 방향을 넣는다. 플레이어가 아니면 UnsupportedOperationException. */
+    @Deprecated
+    void setHurtDirection(float hurtDirection);
+
+    /** 밀림 예외 목록. 살아 있는 목록이라 더하고 빼면 곧바로 듣는다. */
+    @org.jetbrains.annotations.NotNull
+    java.util.Set<java.util.UUID> getCollidableExemptions();
+
+    /** 이 칸의 장비가 부서지는 모습을 보는 플레이어 모두에게 보낸다(아이템은 그대로). */
+    void broadcastSlotBreak(@org.jetbrains.annotations.NotNull org.bukkit.inventory.EquipmentSlot slot);
+
+    /** 이 칸의 장비가 부서지는 모습을 그 플레이어들에게만 보낸다. */
+    void broadcastSlotBreak(@org.jetbrains.annotations.NotNull org.bukkit.inventory.EquipmentSlot slot, @org.jetbrains.annotations.NotNull java.util.Collection<Player> players);
+
+    /** 아이템 묶음 전체를 줍는 모습. */
+    default void playPickupItemAnimation(@org.jetbrains.annotations.NotNull Item item) { playPickupItemAnimation(item, item.getItemStack().getAmount()); }
+
+    /** 이 생물이 그 아이템을 줍는 모습을 보여 준다(아이템은 그대로 남는다). */
+    void playPickupItemAnimation(@org.jetbrains.annotations.NotNull Item item, int quantity);
+
     /** 대상을 때린다(플레이어는 근접 공격, 몹은 doHurtTarget). */
     void attack(Entity target);
 
@@ -70,6 +93,51 @@ public interface LivingEntity extends Entity, io.papermc.paper.entity.Frictional
 
     boolean isCollidable();
 
+    /** Paper: generic 피해를 받을 때 나는 소리(없으면 null). */
+    org.bukkit.Sound getHurtSound();
+
+    /** Paper: 죽을 때 소리(없으면 null). */
+    org.bukkit.Sound getDeathSound();
+
+    org.bukkit.Sound getDrinkingSound(org.bukkit.inventory.ItemStack itemStack);
+
+    org.bukkit.Sound getEatingSound(org.bukkit.inventory.ItemStack itemStack);
+
+    org.bukkit.inventory.ItemStack damageItemStack(org.bukkit.inventory.ItemStack stack, int amount);
+
+    void damageItemStack(org.bukkit.inventory.EquipmentSlot slot, int amount);
+
+    /** Paper: 떨어진 높이(칸)에 맞는 낙하 소리 — 4 칸 넘으면 큰 소리. */
+    org.bukkit.Sound getFallDamageSound(int fallHeight);
+
+    org.bukkit.Sound getFallDamageSoundSmall();
+
+    org.bukkit.Sound getFallDamageSoundBig();
+
+    /** Paper 1.21.1: 이 엔티티가 그 장비 칸을 쓸 수 있는가(바닐라 LivingEntity.canUseSlot). */
+    boolean canUseEquipmentSlot(org.bukkit.inventory.EquipmentSlot slot);
+
+    /** Paper: 시선 방향 maxDistance(1~120) 안에서 처음 맞는 엔티티(블록에 가리면 null). */
+    default org.bukkit.entity.Entity getTargetEntity(int maxDistance) { return getTargetEntity(maxDistance, false); }
+
+    org.bukkit.entity.Entity getTargetEntity(int maxDistance, boolean ignoreBlocks);
+
+    @Deprecated(forRemoval = true)
+    default com.destroystokyo.paper.entity.TargetEntityInfo getTargetEntityInfo(int maxDistance) { return getTargetEntityInfo(maxDistance, false); }
+
+    @Deprecated(forRemoval = true)
+    com.destroystokyo.paper.entity.TargetEntityInfo getTargetEntityInfo(int maxDistance, boolean ignoreBlocks);
+
+    default org.bukkit.util.RayTraceResult rayTraceEntities(int maxDistance) { return rayTraceEntities(maxDistance, false); }
+
+    org.bukkit.util.RayTraceResult rayTraceEntities(int maxDistance, boolean ignoreBlocks);
+
+    /** Paper: 두뇌 기억 읽기(등록되지 않았거나 비었으면 null). 몹이 아닌 생물은 늘 null. */
+    <T> T getMemory(org.bukkit.entity.memory.MemoryKey<T> memoryKey);
+
+    /** Paper: 두뇌 기억 쓰기(null 이면 지움, 등록되지 않은 기억은 무시). */
+    <T> void setMemory(org.bukkit.entity.memory.MemoryKey<T> memoryKey, T memoryValue);
+
     /** 지금 자세의 눈 높이(웅크리면 낮다). */
     double getEyeHeight();
 
@@ -86,6 +154,9 @@ public interface LivingEntity extends Entity, io.papermc.paper.entity.Frictional
     void setRemoveWhenFarAway(boolean remove);
 
     // ---- 공기·무적·피해(Paper)
+
+    /** 바닐라 LivingEntity.knockback 처럼 밀친다(넉백 저항 적용). */
+    void knockback(double strength, double directionX, double directionZ);
 
     int getRemainingAir();
 

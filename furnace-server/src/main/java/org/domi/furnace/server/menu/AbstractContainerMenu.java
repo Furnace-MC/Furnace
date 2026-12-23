@@ -100,6 +100,9 @@ public abstract class AbstractContainerMenu {
     /** 블록 창을 열 때 보낸 제목의 번역 키(container.crafting 등) — Paper 의 InventoryView#getTitle 이 그 키를 낸다. 모르면 null. */
     public String titleKey;
 
+    /** 플러그인이 정한 제목으로 열렸으면 그 제목(Paper MenuType#create). 아니면 null. */
+    public org.domi.furnace.api.text.Text titleText;
+
     /** CraftBukkit AbstractContainerMenu.broadcastCarriedItem: 지금 커서를 클라이언트가 안다고 적고 바로 보낸다(같아도 보낸다). */
     public void broadcastCarriedItem() {
         remoteCarried = carried;
@@ -191,7 +194,7 @@ public abstract class AbstractContainerMenu {
         ItemStack last = lastSlots.get(index);
         if (!Stacks.matches(last, cur)) {
             lastSlots.set(index, cur);
-            for (MenuListener l : containerListeners) l.slotChanged(this, index, cur);
+            for (MenuListener l : containerListeners) l.slotChanged(this, index, last, cur);
         }
     }
 
@@ -495,12 +498,13 @@ public abstract class AbstractContainerMenu {
 
     /**
      * tryItemClickBehaviourOverride: 든 아이템이 가방이면 overrideStackedOnOther(가방을 든 채 칸을 우클릭), 아니면 칸의 아이템이 가방일 때
-     * overrideOtherStackedOnMe(가방 칸을 다른 걸 든 채 우클릭). 가방은 기능 플래그 minecraft:bundle 이 켜져 있어야 한다(isItemEnabled).
+     * overrideOtherStackedOnMe(가방 칸을 다른 걸 든 채 우클릭). 1.21.1 의 가방 아이템은
+     * 요구 기능이 없어(Items 등록에 requiredFeatures 호출 없음) 늘 켜진 아이템이다 — 기능 플래그 minecraft:bundle 은 제작법 데이터팩만 켠다.
      * 가방은 스택을 제자리에서 바꾸므로 여기서는 새 스택을 칸·커서에 다시 둔다.
      */
     private boolean tryItemClickBehaviourOverride(MenuPlayer player, boolean primary, Slot slot, ItemStack slotItem, ItemStack held) {
         if (primary) return false;   // ClickAction.PRIMARY 는 가방이 쓰지 않는다
-        if (isBundle(held) && org.domi.furnace.server.data.FeatureFlags.isEnabled("minecraft:bundle")) {   // BundleItem.overrideStackedOnOther
+        if (isBundle(held)) {   // BundleItem.overrideStackedOnOther
             BundleContents c = BundleContents.of(held);
             if (c != null) {
                 if (slotItem.isEmpty()) {
@@ -514,7 +518,7 @@ public abstract class AbstractContainerMenu {
                 return true;
             }
         }
-        if (isBundle(slotItem) && org.domi.furnace.server.data.FeatureFlags.isEnabled("minecraft:bundle") && slot.allowModification(player)) {   // overrideOtherStackedOnMe
+        if (isBundle(slotItem) && slot.allowModification(player)) {   // overrideOtherStackedOnMe
             BundleContents c = BundleContents.of(slotItem);
             if (c != null) {
                 ItemStack newCarried = held;
@@ -598,6 +602,19 @@ public abstract class AbstractContainerMenu {
     /** 바닐라 clickMenuButton — container_button_click 을 처리했는가(서버가 상태를 바꿨으면 true → broadcastChanges). */
     public boolean clickMenuButton(MenuPlayer player, int id) { return false; }
 
+    /**
+     * 이 창에서 하는 일 하나(클릭)를 돌린다. 칸이 이 플레이어의 메뉴 잠금·블록 region 만으로 지켜지는 창은 바로 돌리고, 플러그인이 만든 창은 칸 뒤의 다른 플레이어·
+     * 다른 보는 사람과 겹치지 않게 돌린다({@link PluginWindowGate#whole}). 부르는 쪽은 메뉴 잠금을 body 안에서 잡는다.
+     * @return 돌렸는가. 거짓이면 아무것도 바뀌지 않았고 다음 틱에 전체 내용을 다시 보낸다
+     */
+    public boolean runWhole(Runnable body) {
+        body.run();
+        return true;
+    }
+
+    /** 이 창을 닫는 일(닫기 이벤트·removed)을 돌린다. 플러그인이 만든 창은 다른 플러그인 창의 클릭과 겹치지 않게({@link PluginWindowGate#beside}). */
+    public void runClosing(Runnable body) { body.run(); }
+
     public abstract boolean stillValid(MenuPlayer player);
 
     /**
@@ -631,6 +648,14 @@ public abstract class AbstractContainerMenu {
     }
 
     /** slotsChanged: 컨테이너가 바뀌었다(제작 격자 등이 재정의). */
+    /** 결과 칸이 정해진 뒤 플러그인 PrepareResultEvent(Paper callPrepareResultEvent). */
+    protected final void firePrepareResult(MenuPlayer player, Slot result) {
+        ItemStack changed = player.prepareResult(this, result.getItem());
+        if (changed == null) return;
+        result.set(changed);
+        broadcastChanges();
+    }
+
     public void slotsChanged(Container container) { broadcastChanges(); }
 
     /** transferState: 다른 메뉴가 닫히며 같은 컨테이너·번호를 가진 칸의 동기 상태를 이어받는다. */

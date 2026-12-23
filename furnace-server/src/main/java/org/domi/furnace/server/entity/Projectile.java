@@ -14,6 +14,12 @@ public abstract class Projectile extends Entity {
     private Targetable owner;
     public boolean leftOwner;
     public boolean hasBeenShot;
+    /** Paper projectileSource 가 발사기인 경우의 발사기 자리(바닐라에 없고 저장하지 않는다). 없으면 null. */
+    private Pos dispenserSource;
+
+    public void setDispenserSource(Pos pos) { dispenserSource = pos; }
+
+    public Pos dispenserSource() { return dispenserSource; }
 
     /** 맞은 대상: 블록이면 pos·face, 엔티티/플레이어면 target. 빗나감은 null. */
     public record Hit(Targetable target, Pos blockPos, int face, double x, double y, double z) {
@@ -27,6 +33,12 @@ public abstract class Projectile extends Entity {
             ownerUUID = NeutralMob.uuidOf(o);
             owner = o;
         }
+    }
+
+    /** 주인을 UUID 로만 정한다(그 주인이 이 레벨에 없을 때): 캐시를 비워 다음에 서버가 UUID 로 다시 찾는다(바닐라 ownerUUID 대입 + cachedOwner 비움). */
+    public void setOwnerUuid(UUID id) {
+        ownerUUID = id;
+        owner = null;
     }
 
     public UUID ownerUuid() { return ownerUUID; }
@@ -114,7 +126,7 @@ public abstract class Projectile extends Entity {
 
     private boolean pluginAllowsHit(Hit hit) {
         var ge = level.gameEvents();
-        if (!ge.has(org.domi.furnace.api.event.entity.ProjectileHitEvent.class)) return true;
+        if (!ge.has(org.domi.furnace.api.event.entity.ProjectileHitEvent.class) && !ge.has(org.domi.furnace.api.event.entity.ProjectileCollideEvent.class)) return true;
         Targetable t = hit.target();
         Entity hitEntity = t instanceof EnderDragonPart part ? part.parent : t instanceof Entity e ? e : null;
         Player hitPlayer = t instanceof Player p ? p : null;
@@ -185,7 +197,7 @@ public abstract class Projectile extends Entity {
     static Object rootOf(Object x) {
         if (x instanceof Entity e) return e.rootVehicle();
         if (x instanceof AbstractArrow.CartTarget c) return c.cart.rootVehicle();
-        if (x instanceof Player p) return p.vehicle() == null ? p : p.vehicle().rootVehicle();
+        if (x instanceof Player p) return p.rootVehicle();
         return x;
     }
 

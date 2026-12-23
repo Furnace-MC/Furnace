@@ -85,10 +85,15 @@ public class BlockBehavior {
     /**
      * Block.playerDestroy(level, player, pos, state, blockEntity, tool): 플레이어가 부순 뒤(칸은 이미 지워짐) — 통계 mined·허기 0.005·드롭.
      */
-    public void playerDestroy(BlockLevel level, BlockActor player, Pos pos, int state, Object blockEntity, ItemStack tool) {
+    public final void playerDestroy(BlockLevel level, BlockActor player, Pos pos, int state, Object blockEntity, ItemStack tool) {
+        playerDestroy(level, player, pos, state, blockEntity, tool, true, true);
+    }
+
+    /** Paper Block.playerDestroy(…, includeDrops, includeExp): BlockBreakEvent 의 setDropItems 가 includeDrops, 경험치는 이벤트 값으로 따로 뽑아 includeExp 가 꺼진다. */
+    public void playerDestroy(BlockLevel level, BlockActor player, Pos pos, int state, Object blockEntity, ItemStack tool, boolean includeDrops, boolean includeExp) {
         player.awardStat("minecraft:mined:" + name());
         player.causeFoodExhaustion(0.005F);
-        level.dropResources(state, pos, blockEntity, player, tool);
+        if (includeDrops) level.dropResources(state, pos, blockEntity, player, tool, includeExp);
     }
 
     /** Block.dropFromExplosion: 폭발이 부술 때 전리품을 떨구는가. */
@@ -166,6 +171,9 @@ public class BlockBehavior {
         return player.destroySpeed(state) / hardness / (float) div;
     }
 
+    /** 이 블록을 캐면 드롭이 나오는 도구인가(Player.hasCorrectToolForDrops(state)). 사용자 블록은 흉내 낼 상태로 판정한다. */
+    public boolean correctToolForDrops(BlockActor player, int state) { return player.hasCorrectToolForDrops(state); }
+
     /** Block.destroy(level, pos, state): 플레이어 파괴로 칸이 지워진 뒤. */
     public void destroy(BlockLevel level, Pos pos, int state) {}
 
@@ -228,12 +236,30 @@ public class BlockBehavior {
 
     public int getDirectSignal(int state, BlockLevel level, Pos pos, int dir) { return 0; }
 
+    /** getSignal·getDirectSignal 을 덮은 종류인가. 거짓이면 늘 0 이라 신호 계산이 부르지 않는다. */
+    public final boolean mayEmitSignal() { return emits; }
+
+    private final boolean emits = EMITS.get(getClass());
+
+    private static final ClassValue<Boolean> EMITS = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> c) {
+            try {
+                Class<?>[] args = {int.class, BlockLevel.class, Pos.class, int.class};
+                return c.getMethod("getSignal", args).getDeclaringClass() != BlockBehavior.class
+                        || c.getMethod("getDirectSignal", args).getDeclaringClass() != BlockBehavior.class;
+            } catch (NoSuchMethodException e) {
+                throw new AssertionError(e);
+            }
+        }
+    };
+
     public boolean hasAnalogOutputSignal(int state) { return INFO.hasAnalogOutputSignal(state); }
 
     public int getAnalogOutputSignal(int state, BlockLevel level, Pos pos) { return 0; }
 
-    /** isRedstoneConductor(state, level, pos). */
-    public boolean isRedstoneConductor(int state, BlockLevel level, Pos pos) { return INFO.redstoneConductor(state); }
+    /** isRedstoneConductor(state, level, pos). 상태만으로 정해진다 — 신호 계산이 표({@link BlockInfo#redstoneConductor})를 바로 읽으므로 덮지 못하게 한다. */
+    public final boolean isRedstoneConductor(int state, BlockLevel level, Pos pos) { return INFO.redstoneConductor(state); }
 
     // ------------------------------------------------------------------ 모양
 

@@ -210,7 +210,7 @@ final class SchemaPacketReverse {
         String call = "fromFurnace(" + type + ")";
         if (b.refusal() != null) throw new UnsupportedNmsCall(call, b.refusal());
         if (fields == null) throw new UnsupportedNmsCall(call, "a packet whose content could not be read");
-        if (b.unpack() == null) return ChunkPacketBridge.fromFurnace(g);
+        if (b.unpack() == null) return ChunkPacketBridge.fromFurnace(type, fields);
         Object[] v = b.unpack().apply(fields, b, b.def().wireName());
         try {
             return (net.minecraft.network.protocol.Packet<?>) b.maker().make(v);
@@ -259,8 +259,63 @@ final class SchemaPacketReverse {
             case "set_equipment" -> SchemaPacketReverse::equipment;
             case "section_blocks_update" -> SchemaPacketReverse::sectionBlocks;
             case "damage_event" -> SchemaPacketReverse::damageEvent;
-            default -> null;   // set_player_team·set_objective·update_attributes·map_item_data 는 2b-4
+            case "player_chat" -> SchemaPacketReverse::playerChat;
+            case "update_attributes" -> SchemaPacketReverse::attributes;
+            case "award_stats" -> SchemaPacketReverse::awardStats;
+            case "s:container_click" -> SchemaPacketReverse::containerClick;
+            default -> null;   // set_player_team·set_objective·map_item_data 는 2b-4
         };
+    }
+
+    /** 서명 채팅(SchemaPacketBridge.playerChat 의 반대). */
+    private static Object[] playerChat(PacketStruct m, Back b, String at) {
+        Object[] out = new Object[b.names().size()];
+        for (int i = 0; i < out.length; i++) {
+            String n = b.names().get(i);
+            Object v = m.get(n);
+            out[i] = switch (n) {
+                case "signature" -> ((java.util.Optional<?>) v).map(s -> new net.minecraft.network.chat.MessageSignature((byte[]) s)).orElse(null);
+                case "body" -> ChatValues.packedBodyFrom(v, at + ".body");
+                case "filter_mask" -> ChatValues.filterMaskFrom(v, at + ".filter_mask");
+                default -> b.invs().get(i).apply(v, at + "." + n);
+            };
+        }
+        return out;
+    }
+
+    /** 목록 {type, value, amount} → Object2IntMap&lt;Stat&gt;(레지스트리에 없는 통계는 거절, 같은 통계는 마지막 값). */
+    private static Object[] awardStats(PacketStruct m, Back b, String at) {
+        var map = new it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap<net.minecraft.stats.Stat<?>>();
+        int i = 0;
+        for (Object o : (Collection<?>) need(m.get("stats"), at + ".stats")) {
+            String here = at + ".stats[" + i++ + "]";
+            PacketStruct s = (PacketStruct) need(o, here);
+            net.minecraft.stats.Stat<?> stat = NmsStatsMap.statOf((String) need(s.get("type"), here + ".type"), (String) need(s.get("value"), here + ".value"));
+            if (stat == null) throw new IllegalArgumentException(here + " is not a registered statistic: " + s);
+            map.put(stat, num(s.get("amount"), here + ".amount").intValue());
+        }
+        return new Object[] {map};
+    }
+
+    /** 목록 {slot, item} → Int2ObjectMap&lt;ItemStack&gt;(같은 칸은 마지막 값), 나머지는 이름으로. 스키마 필드 순서(…, carriedItem, changedSlots)로 낸다. */
+    private static Object[] containerClick(PacketStruct m, Back b, String at) {
+        Object[] out = new Object[b.names().size()];
+        for (int i = 0; i < out.length; i++) {
+            String n = b.names().get(i);
+            if (n.equals("changed_slots")) {
+                var map = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Object>();
+                int k = 0;
+                for (Object o : (Collection<?>) need(m.get("changed_slots"), at + ".changed_slots")) {
+                    String here = at + ".changed_slots[" + k++ + "]";
+                    PacketStruct s = (PacketStruct) need(o, here);
+                    map.put(num(s.get("slot"), here + ".slot").intValue(), itemStack(s.get("item"), here + ".item"));
+                }
+                out[i] = map;
+            } else {
+                out[i] = inv(b, i, m.get(n), at);
+            }
+        }
+        return out;
     }
 
     /** 구조물 블록 설정: size 는 Vec3i(값 shim 이 없는 타입)로 직접, 나머지는 이름으로. */
@@ -366,6 +421,29 @@ final class SchemaPacketReverse {
                 reference(net.minecraft.core.registries.Registries.DAMAGE_TYPE, (String) need(m.get("source_type"), at + ".source_type"), null),
                 num(m.get("source_cause_id"), at + ".source_cause_id").intValue(), num(m.get("source_direct_id"), at + ".source_direct_id").intValue(),
                 inv(b, idx(b, "source_position"), m.get("source_position"), at)};
+    }
+
+    /** 속성 갱신(SchemaPacketBridge.attributes 의 반대): 속성은 레지스트리의 Holder, 수정자는 (id, amount, operation 이름). */
+    private static Object[] attributes(PacketStruct m, Back b, String at) {
+        List<Object> out = new ArrayList<>();
+        int i = 0;
+        for (Object o : (Collection<?>) need(m.get("attributes"), at + ".attributes")) {
+            String here = at + ".attributes[" + i++ + "]";
+            var a = (PacketStruct) need(o, here);
+            List<net.minecraft.world.entity.ai.attributes.AttributeModifier> mods = new ArrayList<>();
+            int j = 0;
+            for (Object mo : (Collection<?>) need(a.get("modifiers"), here + ".modifiers")) {
+                String mh = here + ".modifiers[" + j++ + "]";
+                var e = (PacketStruct) need(mo, mh);
+                mods.add(new net.minecraft.world.entity.ai.attributes.AttributeModifier(
+                        net.minecraft.resources.ResourceLocation.parse((String) need(e.get("id"), mh + ".id")), num(e.get("amount"), mh + ".amount").doubleValue(),
+                        net.minecraft.world.entity.ai.attributes.AttributeModifier.Operation.valueOf((String) need(e.get("operation"), mh + ".operation"))));
+            }
+            @SuppressWarnings("unchecked")
+            var h = (net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute>) holder(a.get("attribute"), "Attribute", here + ".attribute");
+            out.add(new net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket.AttributeSnapshot(h, num(a.get("base"), here + ".base").doubleValue(), mods));
+        }
+        return new Object[] {num(m.get("entity_id"), at + ".entity_id").intValue(), out};
     }
 
     // ------------------------------------------------------------------ 값 하나의 역변환
@@ -512,6 +590,8 @@ final class SchemaPacketReverse {
                 case "argument_signatures" -> ChatValues::argumentSignaturesFrom;
                 case "chat_session" -> ChatValues::chatSessionFrom;
                 case "last_seen_update" -> ChatValues::lastSeenFrom;
+                case "message_signature_packed" -> ChatValues::packedSignatureFrom;
+                case "chat_type_bound" -> ChatValues::chatTypeFrom;
                 default -> throw new NoBridge(bin.substring(bin.lastIndexOf('.') + 1) + " value shim is still an empty shell");
             };
         }

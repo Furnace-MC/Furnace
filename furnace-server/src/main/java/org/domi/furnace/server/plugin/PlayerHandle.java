@@ -124,6 +124,9 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public Location location() { return new Location(p.dimension(), p.x(), p.y(), p.z(), p.yaw(), p.pitch()); }
 
     @Override
+    public float headYaw() { return p.headYaw(); }
+
+    @Override
     public RespawnPoint respawnPoint() {
         var v = p.vitals();
         int[] rp = v.respawnPos();
@@ -136,6 +139,12 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
         var cause = org.domi.furnace.api.event.player.PlayerSetSpawnEvent.Cause.PLUGIN;
         if (at == null) return p.vitals().setRespawnPosition(null, null, 0.0F, forced, false, cause);
         return p.vitals().setRespawnPosition(at.world(), new int[] {at.blockX(), at.blockY(), at.blockZ()}, at.yaw(), forced, false, cause);
+    }
+
+    @Override
+    public boolean setRespawnPosition(String dimension, int[] pos, float angle, boolean forced, boolean sendMessage,
+                                      org.domi.furnace.api.event.player.PlayerSetSpawnEvent.Cause cause) {
+        return p.vitals().setRespawnPosition(dimension, pos, angle, forced, sendMessage, cause);
     }
 
     /** 리스폰 자리를 보는 동기 대기 한도(주인 region 이 멈췄거나 서버가 멈출 때 영원히 서 있지 않게). */
@@ -280,6 +289,12 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public void setSprinting(boolean sprinting) { p.sprinting(sprinting); }
 
     @Override
+    public boolean isCollidable() { return p.collides; }
+
+    @Override
+    public void setCollidable(boolean collidable) { p.collides = collidable; }
+
+    @Override
     public float saturation() { return p.vitals().saturation(); }
 
     @Override
@@ -373,6 +388,9 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public boolean seenCredits() { return p.seenCredits; }
 
     @Override
+    public boolean wonGame() { return p.wonGame; }
+
+    @Override
     public void setSeenCredits(boolean seen) { p.seenCredits = seen; }
 
     @Override
@@ -406,7 +424,7 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public boolean playerTimeRelative() { return p.relativeTime(); }
 
     @Override
-    public long playerTime() { return p.playerTime(core().clock().dayTime()); }
+    public long playerTime() { return p.playerTime(core().clockOf(p.dimension()).dayTime()); }
 
     @Override
     public void setPlayerTime(long offset, boolean relative) { p.setPlayerTime(offset, relative); }
@@ -415,10 +433,22 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public org.domi.furnace.api.entity.PlayerWeather playerWeather() { return p.playerWeather(); }
 
     @Override
+    public float[] pluginRainPositions() { return p.pluginRainPositions(); }
+
+    @Override
+    public void pluginCraftGridChanged() {
+        onOwner(() -> {
+            var m = p.inventoryMenu();
+            if (m != null) m.slotsChanged(m.craftSlots());
+            return null;
+        });
+    }
+
+    @Override
     public void setPlayerWeather(org.domi.furnace.api.entity.PlayerWeather type, boolean plugin) { p.setPlayerWeather(type, plugin); }
 
     @Override
-    public void resetPlayerWeather() { p.resetPlayerWeather(core().clock().isRaining()); }
+    public void resetPlayerWeather() { p.resetPlayerWeather(core().clockOf(p.dimension()).isRaining()); }
 
     @Override
     public long lastActionTime() { return p.lastActionTime(); }
@@ -488,6 +518,15 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
 
     @Override
     public int sendViewDistance() { return p.viewDistance(); }
+
+    @Override
+    public int chunkSendLimit() { return p.chunkSendLimit(); }
+
+    @Override
+    public void setChunkSendLimit(int chunksPerTick) {
+        if (chunksPerTick < 0) throw new IllegalArgumentException("chunk send limit must be 0 or more: " + chunksPerTick);
+        p.chunkSendLimit(chunksPerTick);
+    }
 
     @Override
     public void setSendViewDistance(int chunks) {
@@ -575,19 +614,87 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public java.util.concurrent.CompletableFuture<Boolean> dropSelected(boolean all) {
         var done = new java.util.concurrent.CompletableFuture<Boolean>();
         if (p.isDisconnected()) { done.completeExceptionally(new IllegalStateException("disconnected player: " + p.name())); return RegionFuture.wrap(done); }
-        serverWorldNow().runAt(p.x(), p.z(), region -> {
+        java.util.function.Consumer<org.domi.furnace.server.world.Region> drop = region -> {
             try {
                 done.complete(org.domi.furnace.server.net.ConnectionHandler.dropSelected(region, p, all, ws -> { }));
             } catch (Throwable t) {
                 done.completeExceptionally(t);
             }
-        });
+        };
+        var here = org.domi.furnace.server.world.RegionBorrow.claim(() -> p.ownerRegion) ? p.ownerRegion : null;
+        if (here != null && here.ownsPlayer(p)) {
+            drop.accept(here);
+        } else if (p.ownerRegion == null) {
+            serverWorldNow().runAt(p.x(), p.z(), drop);
+        } else {
+            // 다른 스레드: 칸 쓰기(PlayerInventoryHandle.set)와 같은 줄에 선다 — 바로 앞에서 손에 넣은 아이템보다 먼저 돌아 빈손으로 보지 않게
+            p.runOnOwner(() -> {
+                var r = p.ownerRegion;
+                if (r != null && r.ownsPlayer(p)) drop.accept(r);
+                else serverWorldNow().runAt(p.x(), p.z(), drop);   // 그사이 다른 region 으로 옮겼다
+            });
+        }
         return RegionFuture.wrap(done);
     }
 
     @Override
     public org.domi.furnace.api.nbt.NbtCompound shoulderEntity(boolean left) {
         return ApiNbt.toApi(org.domi.furnace.server.entity.PlayerShoulders.get(p, left));
+    }
+
+    @Override
+    public java.util.Optional<org.domi.furnace.api.entity.Entity> vehicle() {
+        var v = p.vehicle();
+        return v == null ? java.util.Optional.empty() : java.util.Optional.of(EntityStateImpl.handle(host, v));
+    }
+
+    @Override
+    public java.util.List<org.domi.furnace.api.entity.Entity> passengers() {
+        var riders = p.passengers();
+        if (riders.isEmpty()) return java.util.List.of();
+        var out = new java.util.ArrayList<org.domi.furnace.api.entity.Entity>(riders.size());
+        for (var r : riders) out.add(EntityStateImpl.handle(host, r));
+        return java.util.Collections.unmodifiableList(out);
+    }
+
+    /** 탑승을 바꾸는 호출: 접속 중이고 이 스레드가 플레이어를 가졌으면 참, 끊겼으면 거짓, 다른 스레드면 예외. */
+    private boolean ridingWritable(String what) {
+        if (p.isDisconnected()) return false;
+        if (!EntityStateImpl.ownsPlayer(host, p)) {
+            throw new org.domi.furnace.api.concurrent.ThreadOwnershipException("Player." + what + "(" + p.name() + ") can only be used from the region thread that owns the player"
+                    + " (current thread: " + Thread.currentThread().getName() + ") - use entityScheduler()");
+        }
+        return true;
+    }
+
+    @Override
+    public boolean addPassenger(org.domi.furnace.api.entity.Entity passenger) {
+        if (!ridingWritable("addPassenger")) return false;
+        var r = EntityStateImpl.rider(host, passenger);
+        return r != null && r != p && r.startRiding(p, true);
+    }
+
+    @Override
+    public boolean removePassenger(org.domi.furnace.api.entity.Entity passenger) {
+        if (!ridingWritable("removePassenger")) return false;
+        var r = EntityStateImpl.rider(host, passenger);
+        if (r == null || r.vehicle() != p) return false;
+        org.domi.furnace.server.entity.Entity.dismount(r, org.domi.furnace.api.event.entity.DismountReason.PLUGIN);
+        return true;
+    }
+
+    @Override
+    public boolean ejectPassengers() {
+        if (!ridingWritable("ejectPassengers") || !p.isVehicle()) return false;
+        org.domi.furnace.server.entity.Entity.ejectPassengers(p, org.domi.furnace.api.event.entity.DismountReason.PLUGIN);
+        return true;
+    }
+
+    @Override
+    public boolean leaveVehicle() {
+        if (!ridingWritable("leaveVehicle") || !p.isPassenger()) return false;
+        org.domi.furnace.server.entity.Entity.dismount(p, org.domi.furnace.api.event.entity.DismountReason.PLUGIN);
+        return true;
     }
 
     @Override
@@ -664,6 +771,20 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
         String dim = at.dimensionKey();
         double x = at.x(), y = at.y(), z = at.z();
         var done = new java.util.concurrent.CompletableFuture<Void>();
+        // Paper 처럼 바로 반영: 이 플레이어를 가진 region 스레드에서 부르면 큐에 넣지 않고 그 자리에서(setCamera 직후 getCamera 가 새 값)
+        var world = host.core().world(p.dimension());
+        if (world != null) {
+            var cp = org.domi.furnace.server.world.ChunkPos.ofBlock(p.x(), p.z());
+            var mine = world.regionizer().ownerOf(cp.x(), cp.z());
+            if (mine != null && mine.ownsPlayer(p)) {
+                try {
+                    mine.setCamera(p, cam, dim, x, y, z, () -> done.complete(null));
+                } catch (Throwable t) {
+                    done.completeExceptionally(t);
+                }
+                return done;
+            }
+        }
         runOnPlayerRegion(region -> {
             try {
                 region.setCamera(p, cam, dim, x, y, z, () -> done.complete(null));
@@ -728,6 +849,8 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
         p.healthScale(p.healthScale(), scaled);
         pushScaledHealth();
     }
+
+    @Override public void updateScaledHealth() { pushScaledHealth(); }
 
     /** Paper updateScaledHealth: 최대 체력 속성(비율이면 비율 값, 아니면 진짜 최대 체력·수정자 없음)을 포함한 속성 묶음과 체력 패킷을 바로 보낸다. */
     private void pushScaledHealth() {
@@ -814,6 +937,29 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
 
     @Override
     public java.util.Set<String> listeningPluginChannels() { return p.pluginChannels().snapshot(); }
+
+    @Override
+    public boolean addListeningPluginChannel(String channel) { return changeChannel(channel, true); }
+
+    @Override
+    public boolean removeListeningPluginChannel(String channel) { return changeChannel(channel, false); }
+
+    private boolean changeChannel(String channel, boolean add) {
+        java.util.Objects.requireNonNull(channel, "channel");
+        byte[] name = channel.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        java.util.List<String> changed;
+        try {
+            changed = add ? p.pluginChannels().add(name) : p.pluginChannels().remove(name);
+        } catch (org.domi.furnace.server.net.PluginChannels.InvalidChannelException e) {
+            throw new IllegalArgumentException(e.getMessage());
+        }
+        for (String c : changed) {
+            core().events().call(new org.domi.furnace.api.event.player.PlayerChannelEvent(this, c, add
+                    ? org.domi.furnace.api.event.player.PlayerChannelEvent.Action.REGISTER
+                    : org.domi.furnace.api.event.player.PlayerChannelEvent.Action.UNREGISTER));
+        }
+        return !changed.isEmpty();
+    }
 
     @Override
     public void sendPluginMessage(String channel, byte[] data) {
@@ -971,6 +1117,12 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     }
 
     @Override
+    public void requestRespawn() {
+        var ih = p.inventoryHost();
+        if (ih != null && !p.isDisconnected()) ih.requestRespawn();
+    }
+
+    @Override
     public void openMenu(org.domi.furnace.api.menu.Menu menu) {
         java.util.Objects.requireNonNull(menu, "menu");
         if (p.isDisconnected()) return;
@@ -982,7 +1134,8 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     }
 
     @Override
-    public java.util.concurrent.CompletableFuture<Boolean> openBlockMenu(org.domi.furnace.api.menu.BlockMenu kind, int x, int y, int z, boolean force) {
+    public java.util.concurrent.CompletableFuture<Boolean> openBlockMenu(org.domi.furnace.api.menu.BlockMenu kind, int x, int y, int z, boolean force,
+            org.domi.furnace.api.text.Text title) {
         java.util.Objects.requireNonNull(kind, "kind");
         var done = new java.util.concurrent.CompletableFuture<Boolean>();
         var ih = p.inventoryHost();
@@ -990,7 +1143,7 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
             done.complete(false);
             return done;
         }
-        ih.openBlockMenu(kind, x, y, z, force, done);
+        ih.openBlockMenu(kind, x, y, z, force, title, done);
         return done;
     }
 
@@ -1057,7 +1210,7 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
         if (ih == null) return false;
         var cur = m.tradingPlayer();
         if (cur != null && cur != ih.menuPlayer() && !force) return false;
-        ih.execute(() -> {
+        ih.menuTask(() -> {
             var other = m.tradingPlayer();
             var op = other == null ? null : other.entityPlayer();
             if (op != null && op != p && op.inventoryHost() != null && op.containerMenu() instanceof org.domi.furnace.server.menu.MerchantMenu mm && mm.trader() == m) {
@@ -1077,7 +1230,7 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public void closeMenu() {
         var ih = p.inventoryHost();
         if (ih == null) return;
-        ih.execute(() -> {
+        ih.menuTask(() -> {
             var m = p.containerMenu();
             if (m != null && m.pluginOwner() instanceof MenuSession ms && ms.player() == this) ih.closeContainer(m, org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason.PLUGIN);
         });
@@ -1087,7 +1240,7 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public void closeContainer() {
         var ih = p.inventoryHost();
         if (ih == null) return;
-        ih.execute(() -> {
+        ih.menuTask(() -> {
             var m = p.containerMenu();
             if (m != null) ih.closeContainer(m, org.domi.furnace.api.event.inventory.InventoryCloseEvent.Reason.PLUGIN);
         });
@@ -1097,6 +1250,12 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public String openContainerType() {
         var m = p.containerMenu();
         return m == null || m == p.inventoryMenu() ? null : ApiConvert.menuType(m);
+    }
+
+    @Override
+    public org.domi.furnace.api.text.Text openContainerTitle() {
+        var m = p.containerMenu();
+        return m == null || m == p.inventoryMenu() ? null : m.titleText;
     }
 
     @Override
@@ -1293,10 +1452,16 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
      * 가면 도착(목적 월드 region 에 들어간 뒤)에 참으로, 갈 수 없어 되돌리면 거짓으로 끝난다(Paper teleportAsync 처럼).
      */
     @Override
-    public java.util.concurrent.CompletableFuture<Boolean> teleport(Location to) {
-        if (to.world().equals(p.dimension()) && !p.worldTeleportBusy()) return java.util.concurrent.CompletableFuture.completedFuture(teleportNow(to));
+    public java.util.concurrent.CompletableFuture<Boolean> teleport(Location to) { return teleport(to, "PLUGIN"); }
+
+    @Override
+    public java.util.concurrent.CompletableFuture<Boolean> teleport(Location to, String cause) { return teleport(to, cause, 0); }
+
+    @Override
+    public java.util.concurrent.CompletableFuture<Boolean> teleport(Location to, String cause, int flags) {
+        if (to.world().equals(p.dimension()) && !p.worldTeleportBusy()) return java.util.concurrent.CompletableFuture.completedFuture(teleportNow(to, cause, flags));
         var f = new java.util.concurrent.CompletableFuture<Boolean>();
-        if (!teleportToWorld(to, f::complete)) f.complete(false);
+        if (!teleportToWorld(to, cause, flags, f::complete)) f.complete(false);
         return f;
     }
 
@@ -1306,15 +1471,21 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
      * 걸려 있거나 가는 중이면 같은 월드 텔레포트도 그 뒤에 건다 — Paper 는 둘 다 그 자리에서 해 마지막 호출의 자리가 남는다.
      */
     @Override
-    public boolean teleportNow(Location to) {
-        if (!to.world().equals(p.dimension()) || p.worldTeleportBusy()) return teleportToWorld(to, ok -> { });
-        return p.pluginTeleport(to.x(), to.y(), to.z(), to.yaw(), to.pitch());
+    public boolean teleportNow(Location to) { return teleportNow(to, "PLUGIN"); }
+
+    @Override
+    public boolean teleportNow(Location to, String cause) { return teleportNow(to, cause, 0); }
+
+    @Override
+    public boolean teleportNow(Location to, String cause, int flags) {
+        if (!to.world().equals(p.dimension()) || p.worldTeleportBusy()) return teleportToWorld(to, cause, flags, ok -> { });
+        return p.pluginTeleport(to.x(), to.y(), to.z(), to.yaw(), to.pitch(), cause, flags, host.core()::world);
     }
 
-    private boolean teleportToWorld(Location to, java.util.function.Consumer<Boolean> done) {
+    private boolean teleportToWorld(Location to, String cause, int flags, java.util.function.Consumer<Boolean> done) {
         var target = host.core().world(to.world());
         if (target == null || target.isUnloaded()) return false;   // Paper: 월드가 없으면 Location 을 만들 수 없다
-        return p.pluginTeleportToWorld(target, to.x(), to.y(), to.z(), to.yaw(), to.pitch(), done);
+        return p.pluginTeleportToWorld(target, to.x(), to.y(), to.z(), to.yaw(), to.pitch(), cause, flags, done, host.core()::world);
     }
 
     private volatile EntitySchedulerImpl entityScheduler;
@@ -1382,6 +1553,19 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     }
 
     private EnderChestHandle enderChest;
+
+    @Override
+    public void openEnderChest(org.domi.furnace.api.entity.Player owner) {
+        var ih = p.inventoryHost();
+        if (p.isDisconnected() || ih == null) return;
+        ih.openEnderChest(((PlayerHandle) owner).p);
+    }
+
+    @Override
+    public org.domi.furnace.api.entity.Player enderChestViewOwner() {
+        var owner = p.enderChestViewOwner();
+        return owner == null ? null : host.player(owner);
+    }
 
     @Override
     public org.domi.furnace.api.inventory.Inventory enderChest() {
@@ -1517,24 +1701,28 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
         return f;
     }
 
+    /** 받았는지는 월드의 청크 구독이 안다(아무 스레드에서나 읽는다) — region 스레드에서 다른 region 의 플레이어를 물어도 기다리지 않는다. */
     @Override
     public java.util.Set<Long> sentChunkKeys() {
-        try {
-            return onOwner(() -> {
-            var out = new java.util.HashSet<Long>();
-            for (var cp : p.loadedChunks()) {
-                if (!p.pendingChunks().contains(cp)) out.add((cp.x() & 0xFFFFFFFFL) | ((cp.z() & 0xFFFFFFFFL) << 32));
-            }
-            return java.util.Collections.unmodifiableSet(out);
-        }).get(10, java.util.concurrent.TimeUnit.SECONDS);
-        } catch (java.util.concurrent.ExecutionException e) {
-            throw e.getCause() instanceof RuntimeException r ? r : new IllegalStateException(e.getCause());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        } catch (java.util.concurrent.TimeoutException e) {
-            throw new IllegalStateException("sent chunk read did not finish in time", e);
+        var world = serverWorldNow();
+        if (world == null) return java.util.Set.of();
+        var out = new java.util.HashSet<Long>();
+        for (var cp : p.loadedChunks()) {
+            if (world.chunkReceived(cp, p)) out.add((cp.x() & 0xFFFFFFFFL) | ((cp.z() & 0xFFFFFFFFL) << 32));
         }
+        return java.util.Collections.unmodifiableSet(out);
+    }
+
+    @Override
+    public boolean hasSentChunk(int chunkX, int chunkZ) {
+        var world = serverWorldNow();
+        return world != null && world.chunkReceived(new org.domi.furnace.server.world.ChunkPos(chunkX, chunkZ), p);
+    }
+
+    @Override
+    public java.util.UUID fishHook() {
+        var h = p.fishing;
+        return h == null || h.isRemoved() ? null : h.uuid();
     }
 
     @Override
@@ -1551,6 +1739,21 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     }
 
     // ------------------------------------------------------------------ 불·명령 태그(바닐라 Entity 필드 — 플레이어 쪽은 volatile·동기화 집합)
+
+    @Override
+    public boolean isInvulnerable() { return p.vitals().invulnerableFlag(); }
+
+    @Override
+    public void setInvulnerable(boolean invulnerable) { p.vitals().setInvulnerableFlag(invulnerable); }
+
+    @Override
+    public boolean hasGlowingTag() { return p.hasGlowingTag(); }
+
+    @Override
+    public boolean isGlowing() { return p.isCurrentlyGlowing(); }
+
+    @Override
+    public void setGlowingTag(boolean glowing) { p.setGlowingTag(glowing); }
 
     @Override
     public int fireTicks() { return p.remainingFireTicks(); }
@@ -1679,7 +1882,10 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public int air() { return p.vitals().air(); }
 
     @Override
-    public void setAir(int ticks) { p.vitals().setAir(ticks); }
+    public void setAir(int ticks) { p.vitals().changeAir(ticks); }
+
+    @Override
+    public void knockback(double strength, double x, double z) { onOwner(() -> { p.knockback(strength, x, z); return null; }); }
 
     @Override
     public int maxAir() { return p.vitals().maxAir(); }
@@ -1816,6 +2022,9 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     public void setArrowCount(int count) { p.runOnOwnerOrNow(() -> p.setArrowCount(count)); }
 
     @Override
+    public void changeArrowCount(int count) { p.runOnOwnerOrNow(() -> p.changeArrowCount(count, false)); }
+
+    @Override
     public int removeArrowTime() { return p.removeArrowTime(); }
 
     @Override
@@ -1864,12 +2073,109 @@ public final class PlayerHandle implements org.domi.furnace.api.entity.Player {
     @Override
     public void swing(boolean offHand) { onOwner(() -> { p.swing(offHand ? 1 : 0, true); return null; }); }
 
+    @Override
+    public void damageEquipment(String slot, int amount) {
+        onOwner(() -> {
+            if (p.currentLevel != null) org.domi.furnace.server.entity.EnchantEffects.damageSlotByApi(p.currentLevel, p, slot, amount);
+            return null;
+        });
+    }
+
+    @Override
+    public org.domi.furnace.api.item.ItemStack damageItemStack(org.domi.furnace.api.item.ItemStack stack, int amount) {
+        if (p.currentLevel == null) return stack;   // 월드에 없는 플레이어는 깎지 않는다
+        return onOwner(() -> ApiConvert.item(org.domi.furnace.server.entity.EnchantEffects.damageStackByApi(p.currentLevel, p, ApiConvert.item(stack), amount),
+                host.core().world().itemRegistry())).join();
+    }
+
     /** Paper: broadcastAndSend — 본인과 보는 플레이어. */
     @Override
     public void playHurtAnimation(float yaw) {
         var pkt = new org.domi.furnace.server.net.protocol.play.HurtAnimation(p.entityId(), yaw + 90.0F);
         p.send(pkt);
         p.vitals().broadcastToTrackers(pkt);
+    }
+
+    /** Paper: level.broadcastEntityEvent — 본인과 보는 플레이어. */
+    @Override
+    public void playEntityEvent(byte event) {
+        var pkt = new org.domi.furnace.server.net.protocol.play.EntityEvent(p.entityId(), event);
+        p.send(pkt);
+        p.vitals().broadcastToTrackers(pkt);
+    }
+
+    @Override
+    public java.util.Set<java.util.UUID> collisionExemptions() { return p.collisionExemptions(); }
+
+    @Override
+    public boolean setCollisionExempt(java.util.UUID other, boolean exempt) { return p.setCollisionExempt(other, exempt); }
+
+    @Override
+    public float hurtDirection() { return p.vitals().hurtDir(); }
+
+    @Override
+    public void setHurtDirection(float direction) { p.vitals().setHurtDir(direction); }
+
+    @Override
+    public boolean collidesAt(double x, double y, double z) {
+        double hw = p.bbWidth() / 2.0;   // EntityDimensions.makeBoundingBox
+        return collidesIn(new org.domi.furnace.api.world.Aabb(x - hw, y, z - hw, x + hw, y + p.bbHeight(), z + hw));
+    }
+
+    /** 블록과 엔티티를 읽으므로 플레이어를 가진 region 스레드에서만. */
+    @Override
+    public boolean collidesIn(org.domi.furnace.api.world.Aabb b) {
+        if (!p.isOnOwnerThread()) throw new org.domi.furnace.api.concurrent.ThreadOwnershipException(
+                "Player.collidesIn can only be used from the region thread that owns the player (current thread: " + Thread.currentThread().getName() + ")");
+        var level = p.currentLevel;
+        return level != null && !level.noCollision(p, new org.domi.furnace.server.entity.AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ()));
+    }
+
+    /** 바닐라 Player.getSwimSound·getSwimSplashSound·getSwimHighSpeedSplashSound. */
+    @Override
+    public String swimSound() { return "minecraft:entity.player.swim"; }
+
+    @Override
+    public String swimSplashSound() { return "minecraft:entity.player.splash"; }
+
+    @Override
+    public String swimHighSpeedSplashSound() { return "minecraft:entity.player.splash.high_speed"; }
+
+    @Override
+    public org.domi.furnace.api.text.Text teamDisplayName() { return p.displayName(); }
+
+    /** 바닐라 LivingEntity.take 는 아이템·화살·경험치 구슬만 — 플레이어가 주워지는 일은 없다. */
+    @Override
+    public void playTakenBy(int takerId, int amount) {}
+
+    /** Paper CraftPlayer.setRotation: 그 방향의 아주 먼 곳을 눈으로 바라보게 한다(클라이언트가 고개를 돌린다). */
+    @Override
+    public void setRotation(float yaw, float pitch) {
+        double ry = Math.toRadians(yaw), rp = Math.toRadians(pitch), xz = Math.cos(rp);   // Bukkit Location.getDirection
+        lookAt(p.x() - xz * Math.sin(ry) * 9999999, p.eyeY() - Math.sin(rp) * 9999999, p.z() + xz * Math.cos(ry) * 9999999, true, -1, false);
+    }
+
+    /** Paper CraftHumanEntity.fireworkBoost: 붙은 폭죽을 만들어 CUSTOM 이유로 넣는다. */
+    @Override
+    public java.util.Optional<org.domi.furnace.api.entity.Entity> fireworkBoost(org.domi.furnace.api.item.ItemStack firework) {
+        var item = ApiConvert.item(firework);
+        if (!"minecraft:firework_rocket".equals(firework.type())) throw new IllegalArgumentException("firework must be of type minecraft:firework_rocket");
+        if (!p.isOnOwnerThread()) throw new org.domi.furnace.api.concurrent.ThreadOwnershipException(
+                "Player.fireworkBoost can only be used from the region thread that owns the player (current thread: " + Thread.currentThread().getName() + ")");
+        var level = p.currentLevel;
+        if (level == null) return java.util.Optional.empty();
+        var rocket = new org.domi.furnace.server.entity.FireworkRocketEntity(level, level.nextEntityId(), item, p);
+        rocket.spawnReason("CUSTOM");
+        return level.addFreshEntity(rocket) ? java.util.Optional.of(EntityHandle.of(host, rocket)) : java.util.Optional.empty();
+    }
+
+    @Override
+    public void startSpinAttack(int ticks, float damage, org.domi.furnace.api.item.ItemStack weapon) {
+        var item = ApiConvert.item(weapon);
+        onOwner(() -> {
+            p.startAutoSpinAttack(ticks, damage, item);
+            return null;
+        });
     }
 
     /** Paper: Player.attack(target) — 바닐라 근접 공격(공격 충전·치명타·휩쓸기·무기 내구). */

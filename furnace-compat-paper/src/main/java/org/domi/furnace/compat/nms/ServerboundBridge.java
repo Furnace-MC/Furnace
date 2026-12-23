@@ -43,7 +43,7 @@ import org.domi.furnace.api.world.BlockFace;
  *   <li>Furnace 타입 레코드 12종(이동·상호작용·블록 캐기·블록에 쓰기·채팅·명령 등)은 여기서 직접 바꾼다. 값은 바닐라 와이어가 담는 그대로다 —
  *       블록에 쓰기의 칸 안 위치는 float(바닐라가 맞은 점 − 블록 좌표를 float 로 쓴다), 상호작용 위치도 float.</li>
  *   <li>그 밖(범용 GenericPacket 종류)은 스키마 다리({@link SchemaPacketBridge#toFurnaceReceived}·{@link SchemaPacketReverse}).</li>
- *   <li>플러그인 메시지(custom_payload)·인벤토리 클릭(container_click)은 아직 바꾸지 않는다 — 까닭을 밝혀 거절한다.</li>
+ *   <li>인벤토리 클릭(container_click)은 스키마 다리가 바뀐 칸 표까지 바꾼다. 플러그인 메시지(custom_payload)는 아직 바꾸지 않는다 — 까닭을 밝혀 거절한다.</li>
  * </ul>
  * 왕복: {@code toFurnace(fromFurnace(p)).equals(p)}.
  */
@@ -79,6 +79,16 @@ public final class ServerboundBridge {
     }
 
     public static boolean supports(PacketType<?> t) { return refusal(t) == null; }
+
+    /** 같은 값인가: 서명 있는 채팅은 레코드 equals 가 byte[] 를 객체로 비교하므로 내용으로 본다(PR #389 검토 S2). */
+    public static boolean same(ServerboundPacket a, ServerboundPacket b) {
+        if (a instanceof org.domi.furnace.api.packet.serverbound.ServerboundChatPacket x && b instanceof org.domi.furnace.api.packet.serverbound.ServerboundChatPacket y) {
+            return x.message().equals(y.message()) && x.timestamp().equals(y.timestamp()) && x.salt() == y.salt()
+                    && java.util.Arrays.equals(x.signature(), y.signature()) && x.lastSeenOffset() == y.lastSeenOffset()
+                    && x.lastSeenAcknowledged() == y.lastSeenAcknowledged();
+        }
+        return a.equals(b);
+    }
 
     private static final Set<PacketType<?>> TYPED = Set.of(PacketTypes.Serverbound.CHAT_COMMAND, PacketTypes.Serverbound.CHAT,
             PacketTypes.Serverbound.CLIENT_COMMAND, PacketTypes.Serverbound.CLIENT_INFORMATION, PacketTypes.Serverbound.INTERACT,

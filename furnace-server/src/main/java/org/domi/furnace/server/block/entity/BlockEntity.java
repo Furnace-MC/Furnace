@@ -55,6 +55,9 @@ public abstract class BlockEntity {
     /** setBlockState — 같은 블록의 다른 상태로 바뀌면 블록 엔티티는 그대로 두고 상태만 바꾼다. */
     public void setBlockState(int state) { this.blockState = state; }
 
+    /** 레벨에 올라갈 때 불린다(제거 때 레벨이 필요한 종류만 받아 둔다 — 비콘의 BeaconDeactivatedEvent·소리). */
+    public void attachLevel(BlockLevel level) {}
+
     public boolean isRemoved() { return removed; }
 
     public void setRemoved() { removed = true; }
@@ -242,6 +245,9 @@ public abstract class BlockEntity {
 
     /** triggerEvent(type, data) — 블록 이벤트를 블록 엔티티가 받는다(기본 false). */
     public boolean triggerEvent(int type, int data) { return false; }
+
+    /** 레벨이 필요한 블록 엔티티(장식 단지의 흔든 시각)가 덮어쓴다. */
+    public boolean triggerEvent(org.domi.furnace.server.block.BlockLevel level, int type, int data) { return triggerEvent(type, data); }
 
     /** onlyOpCanSetNbt: 아이템의 block_entity_data 를 관리자만 적용할 수 있는 종류(스포너·표지판 등). */
     public boolean onlyOpCanSetNbt() { return false; }

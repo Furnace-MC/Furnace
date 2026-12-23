@@ -26,13 +26,17 @@ public abstract class AbstractCandleBlock extends BlockBehavior {
     @Override
     public void onProjectileHit(BlockLevel level, int state, org.domi.furnace.server.entity.Projectile.Hit hit,
                                 org.domi.furnace.server.entity.Projectile projectile) {
-        if (projectile.isOnFire() && canBeLit(state)) setLit(level, state, hit.blockPos(), true);
+        if (projectile.isOnFire() && canBeLit(state) && level.gameEvents().blockIgnite(level.dimension(), hit.blockPos(), projectile)) setLit(level, state, hit.blockPos(), true);
     }
 
     protected boolean canBeLit(int state) { return !LIT.is(state); }
 
     /** extinguish(player, state, level, pos): 끄고(플래그 11) 소리·게임 이벤트(불꽃 연기 파티클은 클라 쪽). */
     public static void extinguish(BlockActor player, int state, BlockLevel level, Pos pos) {
+        if (!level.gameEvents().blockExtinguish(level.dimension(), pos, player == null ? null : player.handle())) {
+            level.sendBlockUpdated(pos);   // 클라이언트가 먼저 꺼 보였을 수 있다
+            return;
+        }
         setLit(level, state, pos, false);
         level.playSound(null, pos, "minecraft:block.candle.extinguish", "blocks", 1.0F, 1.0F);
         level.gameEvent("minecraft:block_change", pos, player, -1);

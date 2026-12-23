@@ -52,6 +52,15 @@ public final class NmsSymbols {
         return n == null || info(n) != MISSING;
     }
 
+    /**
+     * 껍데기 칸이지만 호환 코드가 값을 살려 두는 공개 칸(2026-12-21, 소유 이름 서술자): 레시피 관리자(NmsRecipeManager 가 서버 표를 비추는 보기를 꽂는다)와
+     * Paper 생성자가 server.properties 로 채우는 서버 자원 팩 정보. 플러그인이 바로 읽는다(ItemsAdder).
+     */
+    private static final Set<String> LIVE_SHELL_FIELDS = Set.of(
+            "net/minecraft/world/item/crafting/RecipeManager byType Lcom/google/common/collect/Multimap;",
+            "net/minecraft/world/item/crafting/RecipeManager byName Ljava/util/Map;",
+            "net/minecraft/server/dedicated/DedicatedServerProperties serverResourcePackInfo Ljava/util/Optional;");
+
     /** 필드가 있는가(선언 클래스 → 상위 인터페이스 → 상위 클래스 순, JVMS 5.4.3.2). */
     public boolean hasField(String owner, String name, String desc) {
         return findField(element(owner), name + ' ' + desc, new HashSet<>());
@@ -94,7 +103,7 @@ public final class NmsSymbols {
         if (c == null || !seen.add(c)) return false;
         Info i = info(c);
         if (i == MISSING) return false;
-        if (i.fields.contains(key)) return !i.shell.contains(key);
+        if (i.fields.contains(key)) return !i.shell.contains(key) || LIVE_SHELL_FIELDS.contains(c + ' ' + key);
         for (String itf : i.interfaces) if (findField(itf, key, seen)) return true;
         return findField(i.superName, key, seen);
     }
@@ -114,9 +123,18 @@ public final class NmsSymbols {
     static final String UNIMPLEMENTED_INDEX = "META-INF/furnace/shim-unimplemented.txt";
 
     static Set<String> readUnimplemented(ClassLoader loader) {
+        Set<String> out = readLines(loader, UNIMPLEMENTED_INDEX);
+        out.removeAll(readLines(loader, REPLACED_STUBS));   // 껍데기 jar 가 Paper 몸통 자리로 바꾼 것
+        return Set.copyOf(out);
+    }
+
+    /** 껍데기 합치기가 떼어 낸 생성기 몸통(같은 줄 꼴 — 껍데기 jar 가 없으면 없다). */
+    static final String REPLACED_STUBS = "META-INF/furnace/full-shells/replaced-stubs.txt";
+
+    private static Set<String> readLines(ClassLoader loader, String index) {
         Set<String> out = new HashSet<>();
         try {
-            java.util.Enumeration<java.net.URL> urls = loader == null ? ClassLoader.getSystemResources(UNIMPLEMENTED_INDEX) : loader.getResources(UNIMPLEMENTED_INDEX);
+            java.util.Enumeration<java.net.URL> urls = loader == null ? ClassLoader.getSystemResources(index) : loader.getResources(index);
             while (urls.hasMoreElements()) {
                 try (InputStream in = urls.nextElement().openStream()) {
                     for (String l : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
@@ -125,9 +143,9 @@ public final class NmsSymbols {
                 }
             }
         } catch (IOException e) {
-            throw new java.io.UncheckedIOException("cannot read the shim index: " + UNIMPLEMENTED_INDEX, e);
+            throw new java.io.UncheckedIOException("cannot read the shim index: " + index, e);
         }
-        return Set.copyOf(out);
+        return out;
     }
 
     /** 이 클래스의 바로 위 클래스(없거나 모르면 null). */
@@ -224,9 +242,14 @@ public final class NmsSymbols {
             @SuppressWarnings("unchecked") List<String> itfs = (List<String>) head[1];
             return new Info((String) head[0], itfs, (Boolean) head[2], (Boolean) head[3], (Boolean) head[4], (Integer) head[5], Set.copyOf(fields), Set.copyOf(methods), Set.copyOf(shell), Set.copyOf(privateFields));
         } catch (IOException | RuntimeException e) {
+            // 있는 클래스를 못 읽으면(보통 ASM 보다 새 Java 의 클래스 파일) 그 상속 멤버가 전부 "없음"으로 보인다 — 조용히 넘기지 않는다
+            if (UNREADABLE_WARNED.compareAndSet(false, true))
+                org.slf4j.LoggerFactory.getLogger("FurnaceCompat").warn(org.domi.furnace.compat.i18n.CompatLang.t("compat.nms-class-unreadable", internalName, e.toString()));
             return MISSING;
         }
     }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean UNREADABLE_WARNED = new java.util.concurrent.atomic.AtomicBoolean();
 
     private static final String INHERITABLE = "L" + NmsInheritable.class.getName().replace('.', '/') + ";";
 
@@ -266,10 +289,21 @@ public final class NmsSymbols {
      * 리다이렉트 한 줄: 선언 클래스·이름·서술자·Paper 접근 플래그, 접근자 클래스와 읽기·쓰기 정적 메서드(쓰기가 없으면 setter null).
      * 읽기 {@code getter(Ldecl;)desc}, 쓰기 {@code setter(Ldecl;desc)V}.
      */
-    record FieldRedirect(String decl, String name, String desc, int access, String accessor, String getter, String setter) {
-        String getterDesc() { return "(L" + decl + ";)" + desc; }
+    record FieldRedirect(String decl, String name, String desc, int access, String accessor, String getter, String setter, boolean objectSelf,
+                         boolean objectValue) {
+        FieldRedirect(String decl, String name, String desc, int access, String accessor, String getter, String setter) {
+            this(decl, name, desc, access, accessor, getter, setter, false, false);
+        }
 
-        String setterDesc() { return "(L" + decl + ";" + desc + ")V"; }
+        /** 접근자의 self 형(공개가 아닌 선언 클래스면 Object — 색인 열한째 칸 object-self). */
+        String selfType() { return objectSelf ? "java/lang/Object" : decl; }
+
+        /** 접근자가 주고받는 값의 서술자(공개가 아닌 형이면 Object — 색인 열한째 칸 object-value). */
+        String valueDesc() { return objectValue ? "Ljava/lang/Object;" : desc; }
+
+        String getterDesc() { return "(L" + selfType() + ";)" + valueDesc(); }
+
+        String setterDesc() { return "(L" + selfType() + ";" + valueDesc() + ")V"; }
     }
 
     /** 플러그인 jar 클래스의 머리(필드 해석용): 상위·인터페이스·선언 필드 전부("이름 서술자", private 포함). 이름은 shim 이름공간으로 바꾼 뒤. */
@@ -313,7 +347,8 @@ public final class NmsSymbols {
                         if (l.isBlank()) continue;
                         String[] f = l.strip().split("\t");
                         if (f.length < 7) throw new IllegalStateException("bad field redirect index line: " + l);
-                        FieldRedirect fr = new FieldRedirect(f[0], f[1], f[2], Integer.parseInt(f[3]), f[4], f[5], f[6].equals("-") ? null : f[6]);
+                        FieldRedirect fr = new FieldRedirect(f[0], f[1], f[2], Integer.parseInt(f[3]), f[4], f[5], f[6].equals("-") ? null : f[6],
+                                f.length >= 11 && f[10].equals("object-self"), f.length >= 11 && f[10].equals("object-value"));
                         by.put(f[0] + ' ' + f[1] + ' ' + f[2], fr);
                         keys.add(f[1] + ' ' + f[2]);
                         names.add(f[1]);

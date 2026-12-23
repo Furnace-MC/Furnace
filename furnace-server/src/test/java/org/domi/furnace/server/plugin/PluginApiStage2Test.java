@@ -256,6 +256,156 @@ class PluginApiStage2Test {
     }
 
     @Test
+    void unloadChunkNowFollowsPaperUnloadChunk() throws Exception {
+        var w = api();
+        var c = new ChunkPos(2, 2);
+        core.world().submitAtChunk(c, r -> r.chunkAtBlocking(c)).get(30, TimeUnit.SECONDS);
+        assertTrue(w.chunkAt(2, 2).isLoaded());
+        // 소유 스레드가 아니면 ThreadOwnershipException
+        assertThrows(org.domi.furnace.api.concurrent.ThreadOwnershipException.class, () -> w.unloadChunkNow(2, 2));
+        assertTrue(this.<Boolean>at(c, r -> w.unloadChunkNow(2, 2)));
+        assertFalse(w.chunkAt(2, 2).isLoaded());
+        assertTrue(this.<Boolean>at(c, r -> w.unloadChunkNow(2, 2)));   // 이미 내려가 있으면 true
+    }
+
+    @Test
+    void unloadingAChunkFiresEntitiesUnloadBeforeChunkUnload() throws Exception {
+        var w = api();
+        var c = new ChunkPos(3, 3);
+        core.world().submitAtChunk(c, r -> r.chunkAtBlocking(c)).get(30, TimeUnit.SECONDS);
+        UUID cow = at(c, r -> spawnCow(r, 3 * 16 + 3, 3 * 16 + 3).uuid());
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        host.eventsImpl().subscribe(plugin, org.domi.furnace.api.event.world.EntitiesUnloadEvent.class,
+                e -> log.add("entities:" + e.chunkX() + "," + e.chunkZ() + ":" + e.entities().stream().anyMatch(x -> x.uniqueId().equals(cow))));
+        host.eventsImpl().subscribe(plugin, org.domi.furnace.api.event.world.ChunkUnloadEvent.class, e -> log.add("chunk"));
+        assertTrue(this.<Boolean>at(c, r -> w.unloadChunkNow(3, 3)));
+        assertEquals(List.of("entities:3,3:true", "chunk"), log, "엔티티 내림이 먼저, 그 청크의 엔티티가 담겨 온다");
+    }
+
+    @Test
+    void beehiveReleaseNowLetsTheStoredBeesOutEvenAtNight() throws Exception {
+        var w = api();
+        var nest = new BlockPos(13, -59, 7);
+        assertTrue(await(w.setBlock(nest, BlockData.of("bee_nest"))));
+        var bee = new org.domi.furnace.api.nbt.NbtCompound().putString("id", "minecraft:bee");
+        var occupant = new org.domi.furnace.api.nbt.NbtCompound().putCompound("entity_data", bee).putInt("ticks_in_hive", 0).putInt("min_ticks_in_hive", 600);
+        var nbt = new org.domi.furnace.api.nbt.NbtCompound().putList("bees", org.domi.furnace.api.nbt.NbtList.of(occupant)).putInt("Bukkit.MaxEntities", 4);
+        assertTrue(this.<Boolean>at(C00, r -> w.setBlockEntityNbtNow(nest, nbt)));
+        var saved = this.<java.util.Optional<org.domi.furnace.api.nbt.NbtCompound>>at(C00, r -> w.blockEntityNbtNow(nest)).orElseThrow();
+        assertEquals(4, saved.getInt("Bukkit.MaxEntities"));   // Paper: 한도를 저장한다
+        assertEquals(1, saved.getList("bees").size());
+        var ids = this.<java.util.Optional<List<java.util.UUID>>>at(C00, r -> w.beehiveReleaseNow(nest)).orElseThrow();
+        assertEquals(1, ids.size());
+        var after = this.<java.util.Optional<org.domi.furnace.api.nbt.NbtCompound>>at(C00, r -> w.blockEntityNbtNow(nest)).orElseThrow();
+        assertEquals(0, after.getList("bees").size());
+        assertTrue(await(w.setBlock(nest, BlockData.of("air"))));
+    }
+
+    @Test
+    void chunkPersistentDataNowEditsOnOwnerThread() throws Exception {
+        var w = api();
+        // 소유 스레드에서 곧바로 고치면 같은 값이 읽힌다(Paper Chunk#getPersistentDataContainer)
+        assertTrue(this.<Boolean>at(C00, r -> w.editChunkPersistentDataNow(0, 0, pdc -> pdc.set("test:now", PersistentDataType.STRING, "ok"))));
+        assertEquals("ok", await(w.chunkAt(0, 0).persistentData()).orElseThrow().get("test:now", PersistentDataType.STRING));
+        // 예외가 나면 원본 그대로
+        assertThrows(java.util.concurrent.ExecutionException.class, () -> at(C00, r -> w.editChunkPersistentDataNow(0, 0, pdc -> { pdc.remove("test:now"); throw new IllegalStateException("x"); })));
+        assertEquals("ok", await(w.chunkAt(0, 0).persistentData()).orElseThrow().get("test:now", PersistentDataType.STRING));
+        // 소유 스레드가 아니면 ThreadOwnershipException
+        assertThrows(org.domi.furnace.api.concurrent.ThreadOwnershipException.class, () -> w.editChunkPersistentDataNow(0, 0, pdc -> fail("돌면 안 된다")));
+        assertTrue(await(w.chunkAt(0, 0).editPersistentData(pdc -> pdc.remove("test:now"))));
+    }
+
+    @Test
+    void worldPersistentDataEditsFromAnyThreadAndLandsInLevelDat() throws Exception {
+        var w = api();
+        w.editWorldPersistentData(pdc -> pdc.set("test:world", PersistentDataType.STRING, "w1"));   // 소유 스레드 아님 — Paper 처럼 아무 스레드
+        assertEquals("w1", core.levelData().bukkitValues().tags().get("test:world"));
+        assertEquals("w1", core.levelData().toNbt(0L).getCompound("BukkitValues").tags().get("test:world"));
+        w.editWorldPersistentData(pdc -> pdc.remove("test:world"));
+        assertFalse(core.levelData().toNbt(0L).contains("BukkitValues"));
+    }
+
+    @Test
+    void blockEntityPositionsListsChestsInChunkOnOwnerThread() throws Exception {
+        var w = api();
+        var pos = new BlockPos(6, -59, 6);
+        assertTrue(await(w.setBlock(pos, BlockData.of("chest"))));
+        var cells = this.<java.util.Optional<List<BlockPos>>>at(C00, r -> w.blockEntityPositionsNow(0, 0)).orElseThrow();
+        assertTrue(cells.contains(pos), cells.toString());
+        assertThrows(org.domi.furnace.api.concurrent.ThreadOwnershipException.class, () -> w.blockEntityPositionsNow(0, 0));
+        assertTrue(await(w.setBlock(pos, BlockData.of("air"))));
+    }
+
+    @Test
+    void lidOpenAndCloseFollowPaperCraftLidded() throws Exception {
+        var w = api();
+        var chest = new BlockPos(7, -59, 7);
+        var barrel = new BlockPos(9, -59, 7);
+        var stone = new BlockPos(11, -59, 7);
+        assertTrue(await(w.setBlock(chest, BlockData.of("chest"))));
+        assertTrue(await(w.setBlock(barrel, BlockData.of("barrel"))));
+        assertTrue(await(w.setBlock(stone, BlockData.of("stone"))));
+        this.<Object>at(C00, r -> {
+            assertEquals(java.util.Optional.of(false), w.lidOpenNow(chest));
+            assertTrue(w.setLidOpenNow(chest, true));
+            assertEquals(java.util.Optional.of(true), w.lidOpenNow(chest));
+            assertTrue(w.setLidOpenNow(barrel, true));
+            assertEquals("true", w.blockNow(barrel).orElseThrow().data().properties().get("open"));
+            assertTrue(w.setLidOpenNow(barrel, false));
+            assertEquals("false", w.blockNow(barrel).orElseThrow().data().properties().get("open"));
+            assertTrue(w.setLidOpenNow(chest, false));
+            assertEquals(java.util.Optional.of(false), w.lidOpenNow(chest));
+            assertTrue(w.lidOpenNow(stone).isEmpty());
+            assertFalse(w.setLidOpenNow(stone, true));
+            return null;
+        });
+        assertThrows(org.domi.furnace.api.concurrent.ThreadOwnershipException.class, () -> w.lidOpenNow(chest));
+        for (var p : List.of(chest, barrel, stone)) assertTrue(await(w.setBlock(p, BlockData.of("air"))));
+    }
+
+    @Test
+    void beehiveSedatedFollowsLitCampfireBelow() throws Exception {
+        var w = api();
+        var hive = new BlockPos(7, -57, 11);
+        var fire = new BlockPos(7, -59, 11);
+        assertTrue(await(w.setBlock(hive, BlockData.of("beehive"))), "hive");
+        assertTrue(await(w.setBlock(fire, BlockData.parse("campfire[lit=true]"))), "fire");
+        this.<Object>at(C00, r -> {
+            assertEquals(java.util.Optional.of(true), w.beehiveSedatedNow(hive));
+            assertTrue(w.beehiveSedatedNow(fire).isEmpty());
+            return null;
+        });
+        assertTrue(await(w.setBlock(fire, BlockData.of("air"))), "air");
+        this.<Object>at(C00, r -> {
+            assertEquals(java.util.Optional.of(false), w.beehiveSedatedNow(hive));
+            return null;
+        });
+        assertTrue(await(w.setBlock(hive, BlockData.of("air"))));
+    }
+
+    @Test
+    void bellRingStartsShakingLikeAttemptToRing() throws Exception {
+        var w = api();
+        var bell = new BlockPos(7, -59, 9);
+        var stone = new BlockPos(9, -59, 9);
+        assertTrue(await(w.setBlock(bell, BlockData.of("bell"))));
+        assertTrue(await(w.setBlock(stone, BlockData.of("stone"))));
+        this.<Object>at(C00, r -> {
+            assertEquals(0, w.bellStateNow(bell).orElseThrow()[0]);
+            assertTrue(w.ringBellNow(bell, -1, null));
+            assertFalse(w.ringBellNow(stone, -1, null));
+            assertTrue(w.bellStateNow(stone).isEmpty());
+            return null;
+        });
+        tick(C00, 2);
+        this.<Object>at(C00, r -> {
+            assertEquals(1, w.bellStateNow(bell).orElseThrow()[0], "블록 이벤트 뒤 흔들림 시작");
+            return null;
+        });
+        for (var p : List.of(bell, stone)) assertTrue(await(w.setBlock(p, BlockData.of("air"))));
+    }
+
+    @Test
     void playerPersistentDataEditsOnOwnerAndRoundTripsThroughSaveData() throws Exception {
         Player p = player(8.5, -60, 8.5);
         at(C00, r -> {
@@ -455,6 +605,29 @@ class PluginApiStage2Test {
             return r.level().getBlockState(pos);
         });
         assertTrue(org.domi.furnace.server.block.BlockInfo.get().isAir(after), "구독자가 없으면 그대로 부순다");
+    }
+
+    /** Paper PlayerArmSwingEvent: 손과 함께 불리고, 취소하면 휘두르기를 보내지 않는다(armSwing 이 false). */
+    @Test
+    void armSwingEventCanCancelTheSwing() throws Exception {
+        List<String> log = new CopyOnWriteArrayList<>();
+        boolean[] cancel = {false};
+        host.eventsImpl().subscribe(plugin, org.domi.furnace.api.event.player.PlayerArmSwingEvent.class, e -> {
+            log.add(e.hand().name());
+            e.setCancelled(cancel[0]);
+        });
+        Player p = player(8.5, -60, 8.5);
+        boolean[] results = new boolean[3];
+        at(C00, r -> {
+            r.adopt(p);
+            results[0] = r.armSwing(p, 0);
+            cancel[0] = true;
+            results[1] = r.armSwing(p, 1);
+            return null;
+        });
+        assertEquals(List.of("MAIN_HAND", "OFF_HAND"), log);
+        assertTrue(results[0]);
+        assertFalse(results[1], "취소하면 휘두르기를 보내지 않는다");
     }
 
     @Test

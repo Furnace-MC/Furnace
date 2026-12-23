@@ -16,11 +16,11 @@ public class MagmaBlock extends BlockBehavior {
 
     public MagmaBlock(int block) { super(block); }
 
-    /** stepOn: 웅크리지 않은 생물에게 hot_floor 피해 1(서리 보행자 인챈트는 아직 없어 늘 해당 없음). */
+    /** stepOn: 웅크리지 않은 생물에게 hot_floor 피해 1(차가운 걸음 부츠는 isInvulnerableTo 가 막는다). */
     @Override
     public void stepOn(BlockLevel level, Pos pos, int state, org.domi.furnace.server.entity.Entity entity) {
         if (!entity.isSteppingCarefully() && entity instanceof org.domi.furnace.server.entity.LivingEntity) {
-            entity.hurt(org.domi.furnace.server.entity.Entity.Damage.HOT_FLOOR, 1.0F);
+            org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.block(pos), () -> entity.hurt(org.domi.furnace.server.entity.Entity.Damage.HOT_FLOOR, 1.0F));   // Paper directBlock
         }
     }
 

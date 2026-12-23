@@ -21,12 +21,40 @@ public final class BlockBreaking {
         /** 파괴 직전 허가(Paper BlockBreakEvent) — 거짓이면 부수지 않고 블록을 되돌려 보낸다. */
         default boolean allowBreak(BlockLevel level, Pos pos, int state) { return true; }
 
+        /**
+         * BlockBreakEvent 나 BlockDropItemEvent 구독자가 있는가. 있으면 Paper 순서로 부순다: 경험치를 이벤트 앞에 뽑고, 떨구는 아이템을 모아 두었다가
+         * 이벤트를 거친 뒤 월드에 넣고, 경험치는 이벤트가 정한 값으로 따로 뽑는다. 없으면 바닐라 순서 그대로다(경험치 난수 차례가 다르다).
+         */
+        default boolean controlsBreak() { return false; }
+
+        /** controlsBreak 일 때의 파괴 직전 이벤트: 허가 여부와 드롭·경험치 조절(exp 는 이벤트에 미리 담을 기본 경험치). */
+        default BreakDecision decideBreak(BlockLevel level, Pos pos, int state, int exp) { return new BreakDecision(allowBreak(level, pos, state), true, exp); }
+
+        /** 부순 뒤 모아 둔 아이템에 대한 BlockDropItemEvent: 월드에 넣을 아이템만 돌려준다(취소면 빈 목록). oldState 는 부수기 전 상태. */
+        default java.util.List<org.domi.furnace.server.entity.ItemEntity> dropItems(BlockLevel level, Pos pos, int oldState,
+                                                                                java.util.List<org.domi.furnace.server.entity.ItemEntity> items) { return items; }
+
         /** 그 칸을 지금 region 이 만질 수 있는가(다른 region 칸이면 지연 파괴를 미룬다). */
         default boolean owns(Pos pos) { return true; }
 
         /** 부수기 시작 허가(Paper 의 PlayerInteractEvent LEFT_CLICK_BLOCK — 거리·높이·스폰 보호 검사 뒤, 크리에이티브 즉시 파괴 앞). 거짓이면 블록을 되돌려 보낸다. */
         default boolean allowStartDestroy(BlockLevel level, Pos pos) { return true; }
+
+        /** 부수는 속도를 정한 뒤 BlockDamageEvent(Paper): null 이면 취소(부수기 시작 안 함), 아니면 처리기가 정한 instaBreak. */
+        default Boolean blockDamage(BlockLevel level, Pos pos, boolean instaBreak) { return instaBreak; }
+
+        /** 부수기를 도중에 그만둠(BlockDamageAbortEvent). */
+        default void blockDamageAbort(BlockLevel level, Pos pos) {}
+
+        /**
+         * 클라이언트 캐기 예측 배율: 클라이언트가 이 칸을 서버와 같은 속도로 캐도록 플레이어 block_break_speed 를 그 플레이어에게만 factor 배로 보인다
+         * (1 이면 진짜 값으로 되돌림). 다른 모양으로 보이는 사용자 블록만 1 이 아니다.
+         */
+        default void clientBreakSpeed(double factor) {}
     }
+
+    /** BlockBreakEvent 가 정한 것: 허가, setDropItems, 떨굴 경험치. */
+    public record BreakDecision(boolean allowed, boolean dropItems, int exp) {}
 
     private int gameTicks;
     private boolean isDestroyingBlock;
@@ -77,15 +105,20 @@ public final class BlockBreaking {
                 boolean air = BlockInfo.get().isAir(state);
                 if (!air) {
                     // TODO(인챈트 효과): EnchantmentHelper.onHitBlock(손 아이템 hit_block 효과 — 바닐라 인챈트에는 없다)
-                    BlockBehaviors.of(state).attack(state, level, pos, player);
-                    f = BlockBehaviors.of(state).getDestroyProgress(state, player, level, pos);
+                    BlockBehavior b = BlockBehaviors.at(level, pos, state);
+                    b.attack(state, level, pos, player);
+                    f = b.getDestroyProgress(state, player, level, pos);
                 }
-                if (!air && f >= 1.0F) {
+                Boolean insta = host.blockDamage(level, pos, f >= 1.0F);   // Paper: 공기여도 f 는 1.0 으로 넘어간다
+                if (insta == null) return;
+                if (!air && insta) {
+                    setClientBreakSpeed(host, 1.0);
                     destroyAndAck(level, player, host, pos);
                 } else {
                     if (isDestroyingBlock) host.sendBlockUpdate(level, destroyPos);   // 다른 블록을 시작함(클라 즉시 파괴를 서버가 거부)
                     isDestroyingBlock = true;
                     destroyPos = pos;
+                    setClientBreakSpeed(host, air ? 1.0 : CustomBlockHooks.breakSpeedFactor(level, pos, state, player, f));
                     int i = (int) (f * 10.0F);
                     level.destroyBlockProgress(player.entityId(), pos, i);
                     lastSentState = i;
@@ -96,15 +129,17 @@ public final class BlockBreaking {
                     int j = gameTicks - destroyProgressStart;
                     int state = level.getBlockState(pos);
                     if (!BlockInfo.get().isAir(state)) {
-                        float f = BlockBehaviors.of(state).getDestroyProgress(state, player, level, pos) * (float) (j + 1);
+                        float f = BlockBehaviors.at(level, pos, state).getDestroyProgress(state, player, level, pos) * (float) (j + 1);
                         if (f >= 0.7F) {
                             isDestroyingBlock = false;
+                            setClientBreakSpeed(host, 1.0);
                             level.destroyBlockProgress(player.entityId(), pos, -1);
                             destroyAndAck(level, player, host, pos);
                             return;
                         }
                         if (!hasDelayedDestroy) {
                             isDestroyingBlock = false;
+                            setClientBreakSpeed(host, 1.0);
                             hasDelayedDestroy = true;
                             delayedDestroyPos = pos;
                             delayedTickStart = destroyProgressStart;
@@ -114,8 +149,10 @@ public final class BlockBreaking {
             }
             case ABORT_DESTROY_BLOCK -> {
                 isDestroyingBlock = false;
+                setClientBreakSpeed(host, 1.0);
                 if (!destroyPos.equals(pos)) level.destroyBlockProgress(player.entityId(), destroyPos, -1);   // 바닐라는 경고 로그도 남긴다
                 level.destroyBlockProgress(player.entityId(), pos, -1);
+                host.blockDamageAbort(level, pos);
             }
             default -> {}
         }
@@ -150,15 +187,25 @@ public final class BlockBreaking {
                 level.destroyBlockProgress(player.entityId(), destroyPos, -1);
                 lastSentState = -1;
                 isDestroyingBlock = false;
+                setClientBreakSpeed(host, 1.0);
             } else {
                 incrementDestroyProgress(level, player, state, destroyPos, destroyProgressStart);
             }
         }
     }
 
+    /** 지금 클라이언트에 보인 캐기 배율(1 = 진짜 값). 같은 값이면 다시 보내지 않는다. */
+    private double clientBreakSpeed = 1.0;
+
+    private void setClientBreakSpeed(Host host, double factor) {
+        if (factor == clientBreakSpeed) return;
+        clientBreakSpeed = factor;
+        host.clientBreakSpeed(factor);
+    }
+
     private float incrementDestroyProgress(BlockLevel level, BreakerActor player, int state, Pos pos, int startTick) {
         int i = gameTicks - startTick;
-        float f = BlockBehaviors.of(state).getDestroyProgress(state, player, level, pos) * (float) (i + 1);
+        float f = BlockBehaviors.at(level, pos, state).getDestroyProgress(state, player, level, pos) * (float) (i + 1);
         int j = (int) (f * 10.0F);
         if (j != lastSentState) {
             level.destroyBlockProgress(player.entityId(), pos, j);
@@ -181,30 +228,59 @@ public final class BlockBreaking {
         ItemStack hand = player.itemInHand(BlockActor.MAIN_HAND);
         if (!canAttackBlock(hand, player, level, state, pos)) return false;
         Object blockEntity = level.getBlockEntity(pos);
-        BlockBehavior block = BlockBehaviors.of(state);
+        BlockBehavior block = BlockBehaviors.at(level, pos, state);
         if (isGameMasterBlock(state) && !player.canUseGameMasterBlocks()) {
             host.sendBlockUpdate(level, pos);   // sendBlockUpdated(pos, state, state, 3)
             return false;
         }
         if (player.blockActionRestricted(level, pos)) return false;
-        if (!host.allowBreak(level, pos, state)) {
+        boolean control = host.controlsBreak();
+        BreakDecision decision;
+        if (control) {
+            // Paper: 크리에이티브가 아니고 맞는 도구면 이벤트에 미리 경험치를 담는다(getExpDrop 의 난수는 취소돼도 쓴 것이다)
+            int exp = !player.isCreative() && block.correctToolForDrops(player, B.defaultState(B.block(state)))
+                    ? block.expDrop(state, level, pos, hand) : 0;
+            decision = host.decideBreak(level, pos, state, exp);
+        } else {
+            decision = new BreakDecision(host.allowBreak(level, pos, state), true, 0);
+        }
+        if (!decision.allowed()) {
             host.sendBlockUpdate(level, pos);
             return false;
         }
-        int willState = block.playerWillDestroy(level, pos, state, player);
-        boolean removed = level.removeBlock(pos, false);
-        if (removed) block.destroy(level, pos, willState);
-        if (player.isCreative()) return true;
-        ItemStack tool = player.itemInHand(BlockActor.MAIN_HAND);
-        boolean correct = player.hasCorrectToolForDrops(willState);
-        mineBlock(level, player, willState, pos, tool);
-        if (removed && correct) {
-            java.util.UUID prev = level.setExperienceTrigger(player.uuid());   // Paper popExperience(…, player): 구슬 원인은 부순 플레이어
-            try {
-                block.playerDestroy(level, player, pos, willState, blockEntity, tool);
-            } finally {
-                level.setExperienceTrigger(prev);
+        java.util.List<org.domi.furnace.server.entity.ItemEntity> captured = control ? new java.util.ArrayList<>() : null;
+        java.util.List<org.domi.furnace.server.entity.ItemEntity> prevCapture = control ? level.setCaptureDrops(captured) : null;
+        boolean removed;
+        try {
+            int willState = block.playerWillDestroy(level, pos, state, player);
+            removed = level.removeBlock(pos, false);
+            if (removed) block.destroy(level, pos, willState);
+            if (!player.isCreative()) {
+                ItemStack tool = player.itemInHand(BlockActor.MAIN_HAND);
+                boolean correct = block.correctToolForDrops(player, willState);
+                mineBlock(level, player, willState, pos, tool);
+                var enchantHooks = EnchantmentHooks.get();   // 플러그인 마법부여 효과
+                if (enchantHooks != null) enchantHooks.mine(level, player, pos, willState, tool);
+                var itemHooks = ItemBehaviorHooks.get();   // 플러그인 아이템 동작의 mineBlock
+                if (itemHooks != null) itemHooks.mineBlock(level, player, pos, willState, tool);
+                if (removed && correct) {
+                    java.util.UUID prev = level.setExperienceTrigger(player.uuid());   // Paper popExperience(…, player): 구슬 원인은 부순 플레이어
+                    try {
+                        if (control) block.playerDestroy(level, player, pos, willState, blockEntity, tool, decision.dropItems(), false);
+                        else block.playerDestroy(level, player, pos, willState, blockEntity, tool);
+                    } finally {
+                        level.setExperienceTrigger(prev);
+                    }
+                }
             }
+        } finally {
+            if (control) level.setCaptureDrops(prevCapture);
+        }
+        if (control) {
+            if (decision.dropItems()) {   // 드롭을 껐으면 모아 둔 것(상자 쏟아짐 등)도 버린다 — Paper 와 같다
+                for (var e : host.dropItems(level, pos, state, captured)) level.addCapturedDrop(e);
+            }
+            if (removed && decision.exp() > 0) level.popExperience(pos, decision.exp(), player.uuid());
         }
         return true;
     }
@@ -226,7 +302,7 @@ public final class BlockBreaking {
             REPEATING_COMMAND_BLOCK = B.id("repeating_command_block"), STRUCTURE_BLOCK = B.id("structure_block"), JIGSAW = B.id("jigsaw");
 
     /** GameMasterBlock: 명령 블록 3종·구조물 블록·직소 블록. */
-    static boolean isGameMasterBlock(int state) {
+    public static boolean isGameMasterBlock(int state) {
         int b = B.block(state);
         return b == COMMAND_BLOCK || b == CHAIN_COMMAND_BLOCK || b == REPEATING_COMMAND_BLOCK || b == STRUCTURE_BLOCK || b == JIGSAW;
     }
@@ -238,7 +314,7 @@ public final class BlockBreaking {
         ItemTools.Tool t = ItemTools.tool(tool);
         if (t == null) return;
         if (BlockInfo.get().destroyTime(B.block(state)) != 0.0F && t.damagePerBlock() > 0) {
-            hurtAndBreak(level, player, tool, t.damagePerBlock());
+            hurtAndBreak(level, player, BlockActor.MAIN_HAND, tool, t.damagePerBlock(), org.domi.furnace.api.event.entity.ItemDamageCause.BLOCK_BREAK, null);
         }
         player.awardStat("minecraft:used:" + ItemTools.itemName(tool));
     }
@@ -253,8 +329,15 @@ public final class BlockBreaking {
 
     /** ItemStack.hurtAndBreak(amount, entity, slot): 무한 재료면 그대로, 내구성 확률로 줄이고, 다 닳으면 하나 줄이고 부서짐 이벤트. */
     public static void hurtAndBreak(BlockLevel level, BlockActor player, int hand, ItemStack stack, int amount) {
+        hurtAndBreak(level, player, hand, stack, amount, org.domi.furnace.api.event.entity.ItemDamageCause.ITEM_USE, null);
+    }
+
+    /** cause·other 는 플러그인 PlayerItemDamageEvent 에 싣는 까닭과 상대 개체. */
+    public static void hurtAndBreak(BlockLevel level, BlockActor player, int hand, ItemStack stack, int amount,
+                                    org.domi.furnace.api.event.entity.ItemDamageCause cause, Object other) {
         if (!ItemTools.isDamageable(stack) || player.instabuild()) return;
         if (amount > 0) {
+            int original = amount;
             int unbreaking = ItemTools.enchantmentLevel(stack, "minecraft:unbreaking");
             if (unbreaking > 0) {
                 boolean armor = org.domi.furnace.server.item.ItemContext.isInTag("minecraft:item", "minecraft:enchantable/armor", stack.itemId());
@@ -264,12 +347,15 @@ public final class BlockBreaking {
                 for (int j = 0; j < amount; j++) if (level.random().nextFloat() < chance) removed++;
                 amount -= removed;
             }
+            // Paper PlayerItemDamageEvent: 내구성으로 줄인 뒤(0 이어도), 깎기 전
+            amount = org.domi.furnace.server.entity.ItemDamage.fire(level.gameEvents(), player.handle(), stack, amount, original, cause, other);
             if (amount <= 0) return;
         }
         int newDamage = ItemTools.damage(stack) + amount;
         ItemStack damaged = ItemTools.withDamage(stack, newDamage);
         org.domi.furnace.server.entity.AdvTriggers.durability(player.handle(), stack, newDamage);   // 바닐라: 깎기 전 스택으로 item_durability_changed
         if (newDamage >= ItemTools.maxDamage(stack)) {
+            org.domi.furnace.server.entity.ItemDamage.broken(level.gameEvents(), player.handle(), damaged);   // Paper PlayerItemBreakEvent
             player.setItemInHand(hand, damaged.withCount(damaged.count() - 1));
             player.onEquippedItemBroken(hand, stack);
         } else {

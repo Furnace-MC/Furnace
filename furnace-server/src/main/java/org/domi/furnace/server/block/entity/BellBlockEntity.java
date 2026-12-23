@@ -30,6 +30,8 @@ public class BellBlockEntity extends BlockEntity {
 
     public BellBlockEntity(Pos pos, int state) { super("minecraft:bell", pos, state); }
 
+    public boolean resonating() { return resonating; }
+
     @Override public boolean isValid(int state) { return B.block(state) == BELL; }
 
     @Override public boolean ticking() { return true; }
@@ -121,8 +123,13 @@ public class BellBlockEntity extends BlockEntity {
 
     private void makeRaidersGlow(Pos pos, List<LivingEntity> list) {
         if (list == null) return;
+        var raiders = new java.util.ArrayList<LivingEntity>();
         for (LivingEntity e : list) {
-            if (e.isAlive() && !e.isRemoved() && owned(e) && closer(pos, e, 48.0) && e.typeInTag("minecraft:raiders")) {
+            if (e.isAlive() && !e.isRemoved() && owned(e) && closer(pos, e, 48.0) && e.typeInTag("minecraft:raiders")) raiders.add(e);
+        }
+        var events = level.gameEvents();
+        for (LivingEntity e : events.bellResonate(level.dimension(), pos, raiders)) {   // Paper BellResonateEvent 가 거른 목록
+            if (events.bellRevealRaider(level.dimension(), pos, e)) {   // BellRevealRaiderEvent(습격자마다, 취소하면 그 습격자만 건너뜀)
                 e.addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.GLOWING, 60));
             }
         }

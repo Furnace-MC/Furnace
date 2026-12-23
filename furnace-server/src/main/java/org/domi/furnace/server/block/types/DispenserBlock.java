@@ -39,10 +39,12 @@ public class DispenserBlock extends BaseEntityBlock {
      * dispenseFrom: 무작위 칸(레벨 난수)을 고른다. 빈 발사기면 실패 소리(1001) + BLOCK_ACTIVATE(블록 엔티티의 상태),
      * 아니면 아이템별 동작(getDispenseMethod)이 돌려준 스택을 그 칸에 넣는다(NOOP 이면 그대로).
      */
-    protected void dispenseFrom(BlockLevel level, int state, Pos pos) {
+    public void dispenseFrom(BlockLevel level, int state, Pos pos) {
         if (!(level.getBlockEntity(pos) instanceof DispenserBlockEntity be) || be instanceof DropperBlockEntity) return;   // 바닐라: 경고만
         int slot = be.getRandomSlot(level);
+        var events = level.gameEvents();
         if (slot < 0) {
+            if (!events.blockFailedDispense(level.dimension(), pos)) return;   // Paper BlockFailedDispenseEvent#shouldPlayEffect(false)
             level.levelEvent(null, 1001, pos, 0);
             level.gameEvent("minecraft:block_activate", pos, null, be.blockState());
             return;
@@ -50,6 +52,7 @@ public class DispenserBlock extends BaseEntityBlock {
         BlockSource source = new BlockSource(level, pos, state, be, slot);
         ItemStack stack = be.items[slot];
         DispenseItemBehavior b = getDispenseMethod(level, stack);
+        if (b != DispenseItemBehavior.NOOP && !events.blockPreDispense(level.dimension(), pos, stack, slot)) return;   // Paper BlockPreDispenseEvent 취소
         if (b != DispenseItemBehavior.NOOP) setSlot(be, slot, b.dispense(source, stack), level);
     }
 

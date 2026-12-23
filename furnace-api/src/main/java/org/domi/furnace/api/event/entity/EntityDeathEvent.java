@@ -1,5 +1,6 @@
 // 몹(플레이어가 아닌 생물)이 죽을 때 그 엔티티를 가진 region 스레드에서 불린다. 플레이어는 PlayerDeathEvent 가 맡는다.
 //
+// 갑옷 거치대가 부서지거나 /kill 로 없어질 때도 불린다(취소하면 거치대가 남는다).
 // 떨어뜨릴 아이템({@link #drops()})은 전리품 표, 장비 드롭, 안장 등 죽을 때 나올 아이템 목록이다. 바꾸면 실제 드롭에 반영된다(Paper 와 같다).
 // 아이템은 이벤트가 끝난 뒤 목록 순서대로 나온다.
 //
@@ -20,6 +21,8 @@ public final class EntityDeathEvent extends EntityEvent implements Cancellable {
     private final float maxHealth;
     private float reviveHealth;
     private boolean cancelled;
+    private org.domi.furnace.api.event.entity.KillingDamage killingDamage = org.domi.furnace.api.event.entity.KillingDamage.GENERIC;
+    private org.domi.furnace.api.event.entity.DeathSound deathSound = org.domi.furnace.api.event.entity.DeathSound.NONE;
 
     public EntityDeathEvent(LivingEntity entity) { this(entity, List.of(), 0, 0.0f); }
 
@@ -34,6 +37,25 @@ public final class EntityDeathEvent extends EntityEvent implements Cancellable {
 
     @Override
     public LivingEntity entity() { return (LivingEntity) super.entity(); }
+
+    /** 죽을 때 내는 소리. 취소하면 나지 않는다. */
+    public org.domi.furnace.api.event.entity.DeathSound deathSound() { return deathSound; }
+
+    /** 소리를 바꾸거나 끈다({@code deathSound(deathSound().withPlay(false))}). */
+    public void deathSound(org.domi.furnace.api.event.entity.DeathSound sound) {
+        if (sound == null) throw new IllegalArgumentException("sound must not be null");
+        this.deathSound = sound;
+    }
+
+    /** 죽인 피해(종류·주인·직접 엔티티·명시 위치). 서버가 부른 이벤트가 아니면 generic. */
+    public org.domi.furnace.api.event.entity.KillingDamage killingDamage() { return killingDamage; }
+
+    /** 서버 전용: 죽인 피해를 싣는다. */
+    public EntityDeathEvent withKillingDamage(org.domi.furnace.api.event.entity.KillingDamage damage) {
+        if (damage == null) throw new IllegalArgumentException("damage must not be null");
+        this.killingDamage = damage;
+        return this;
+    }
 
     /** 죽은 자리에 떨어뜨릴 아이템. 바꿀 수 있는 목록이며 빈 스택은 건너뛴다. 이벤트가 끝난 뒤 바꿔도 소용없다. */
     public List<ItemStack> drops() { return drops; }

@@ -24,7 +24,7 @@ public class Painting extends HangingEntity {
         static final java.util.Map<String, int[]> SIZES = new java.util.HashMap<>();
 
         static {
-            try (var in = Painting.class.getClassLoader().getResourceAsStream("entities/painting_variants-" + GameVersion.RESOURCE_TAG + ".txt")) {
+            try (var in = org.domi.furnace.server.data.BuiltinResources.stream("entities/painting_variants-" + GameVersion.RESOURCE_TAG + ".txt")) {
                 for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
                     String[] p = line.trim().split(" ");
                     if (p.length == 3) SIZES.put("minecraft:" + p[0], new int[] {Integer.parseInt(p[1]), Integer.parseInt(p[2])});
@@ -93,7 +93,7 @@ public class Painting extends HangingEntity {
     private int[] size() { return sizeOf(variant); }
 
     /** 변종 크기(가로, 세로). 데이터 팩·플러그인 변종은 시작 때 읽은 정의에서, 없으면 바닐라 표에서. */
-    static int[] sizeOf(String v) {
+    public static int[] sizeOf(String v) {
         var dyn = org.domi.furnace.server.data.DynamicRegistries.current();
         var def = dyn == null ? null : dyn.definition(REGISTRY, v);
         if (def != null) {
@@ -121,7 +121,7 @@ public class Painting extends HangingEntity {
     }
 
     /** 레지스트리에 있는 변종인가. */
-    static boolean known(String v) { return RegistrySet.current().indexOf(REGISTRY, v) >= 0; }
+    public static boolean known(String v) { return RegistrySet.current().indexOf(REGISTRY, v) >= 0; }
 
     /** Painting.create: 놓을 수 있는 모양 중 이 자리에 맞는 가장 넓은 것들에서 무작위. 없으면 null. */
     public static Painting create(ChunkLevel level, Pos pos, int dir) {

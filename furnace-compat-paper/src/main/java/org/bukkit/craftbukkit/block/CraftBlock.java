@@ -44,7 +44,40 @@ public class CraftBlock implements Block {
      */
     static CraftBlock showing(String dimension, BlockPos pos, org.domi.furnace.api.world.BlockData shown) { return new CraftBlock(dimension, pos, shown); }
 
-    private org.domi.furnace.api.world.BlockData currentData() { return shown != null ? shown : furnaceBlock().data(); }
+    private org.domi.furnace.api.world.BlockData currentData() {
+        if (shown != null) return shown;
+        var block = furnaceBlock();
+        try {
+            return block.data();
+        } catch (ThreadOwnershipException notOwner) {
+            // Paper 는 비동기 작업의 블록 읽기를 막지 않는다(JustTPA 의 안전 위치 검사) — 틱 스레드가 아니면 주인이 낸 공개본에서 읽는다.
+            if (org.domi.furnace.compat.thread.PrimaryThread.isPrimary() || org.domi.furnace.api.Furnace.server().scheduler().isTickThread()) throw notOwner;
+            return offThreadData();
+        }
+    }
+
+    /**
+     * 틱 밖 스레드의 읽기: 주인이 틱마다 내는 공개본을 쓴다(처음 한 번만 한 틱쯤 기다리고 그 뒤는 곧바로 — 매번 region 작업을 보내면 비동기 타이머가
+     * 겹쳐 돈다). 올라와 있지 않으면 Paper 처럼 올린 뒤 읽는다.
+     */
+    private org.domi.furnace.api.world.BlockData offThreadData() {
+        var world = furnaceWorld();
+        var chunks = org.domi.furnace.compat.nms.NmsChunks.bridge();
+        var view = chunks.awaitChunkView(world, pos.chunkX(), pos.chunkZ());
+        if (view == null) {
+            world.loadChunkAsync(pos.chunkX(), pos.chunkZ(), true).orTimeout(60, java.util.concurrent.TimeUnit.SECONDS).join();
+            view = chunks.awaitChunkView(world, pos.chunkX(), pos.chunkZ());
+        }
+        if (view == null) throw new IllegalStateException("the chunk is not loaded: " + pos);
+        int state;
+        try {
+            state = view.stateId(pos.x() & 15, pos.y(), pos.z() & 15);
+        } catch (IndexOutOfBoundsException outside) {
+            return new org.domi.furnace.api.world.BlockData("minecraft:void_air", java.util.Map.of());   // Paper: 높이 밖
+        }
+        return org.domi.furnace.api.Furnace.server().blockTypes().byStateId(state)
+                .orElseThrow(() -> new IllegalStateException("state id unknown to the server"));
+    }
 
     private org.domi.furnace.api.world.Block furnaceBlock() { return Compat.furnace().world(dimension).block(pos); }
 
@@ -80,7 +113,7 @@ public class CraftBlock implements Block {
     public Chunk getChunk() { return new org.bukkit.craftbukkit.CraftChunk(dimension, pos.chunkX(), pos.chunkZ()); }
 
     @Override
-    public Material getType() { return Compat.material(shown != null ? shown.type() : furnaceBlock().type()); }
+    public Material getType() { return Compat.material(currentData().type()); }
 
     @Override
     public BlockData getBlockData() { return CompatBlockData.of(currentData()); }
@@ -130,6 +163,11 @@ public class CraftBlock implements Block {
     @Override
     public boolean breakNaturally(org.bukkit.inventory.ItemStack tool, boolean triggerEffect, boolean dropExperience) {
         return furnaceWorld().breakNaturallyNow(pos, tool(tool), triggerEffect, dropExperience);
+    }
+
+    @Override
+    public boolean applyBoneMeal(org.bukkit.block.BlockFace face) {
+        return furnaceWorld().applyBoneMealNow(pos, face.name().toLowerCase(java.util.Locale.ROOT));
     }
 
     @Override
@@ -383,8 +421,11 @@ public class CraftBlock implements Block {
     @Override
     public void setBlockData(BlockData data, boolean applyPhysics) {
         Objects.requireNonNull(data, "BlockData cannot be null");
-        if (!applyPhysics) throw new UnsupportedFeature("Block#setBlockData(applyPhysics=false)", "Furnace setBlock always updates the neighbours");
         if (!(data instanceof CompatBlockData d)) throw new IllegalArgumentException("not a BlockData created by Furnace: " + data.getClass().getName());
+        if (!applyPhysics) {
+            setWithoutPhysics(d);
+            return;
+        }
         var block = furnaceBlock();
         boolean set;
         try {
@@ -395,6 +436,20 @@ public class CraftBlock implements Block {
         }
         // 바닐라 setBlock 은 같은 상태면 false 다 — 이미 그 상태면 할 일이 없는 것(Paper 도 조용히 끝난다)
         if (!set && !sameAsNow(block, d.furnace())) throw new IllegalStateException("could not change the block - the chunk is not loaded or the height is out of range (Furnace does not load chunks synchronously): " + pos);
+    }
+
+    /** Paper {@code CraftBlock.setTypeAndData(applyPhysics=false)}: 플래그 2(알림) | 16(모양 갱신 없음) | 1024(onPlace 없음). */
+    private void setWithoutPhysics(CompatBlockData d) {
+        int state = Compat.furnace().blockTypes().stateId(d.furnace());
+        var world = furnaceWorld();
+        Runnable write = () -> org.domi.furnace.compat.nms.NmsChunks.bridge().setBlockNow(world, pos.x(), pos.y(), pos.z(), state, 2 | 16 | 1024, 512);
+        try {
+            write.run();
+        } catch (ThreadOwnershipException notOwner) {
+            Owned.write(world.scheduler(pos).execute(write), "Block#setBlockData" + pos);
+            return;
+        }
+        if (!sameAsNow(furnaceBlock(), d.furnace())) throw new IllegalStateException("could not change the block - the chunk is not loaded or the height is out of range (Furnace does not load chunks synchronously): " + pos);
     }
 
     private static boolean sameAsNow(org.domi.furnace.api.world.Block block, org.domi.furnace.api.world.BlockData want) {
@@ -477,6 +532,9 @@ public class CraftBlock implements Block {
 
     /** Paper: 칸 좌표(NMS BlockPos). */
     public net.minecraft.core.BlockPos getPosition() { return new net.minecraft.core.BlockPos(getX(), getY(), getZ()); }
+
+    /** Paper CraftBlock.getHandle(): 이 블록이 있는 서버 월드(NMS shim). */
+    public net.minecraft.world.level.LevelAccessor getHandle() { return ((org.bukkit.craftbukkit.CraftWorld) getWorld()).getHandle(); }
 
     /** Paper CraftBlock.at(world, pos): 그 월드 그 칸의 Block. world 는 서버 월드(Level)여야 한다. */
     public static CraftBlock at(net.minecraft.world.level.LevelAccessor world, net.minecraft.core.BlockPos pos) {

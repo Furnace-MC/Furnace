@@ -103,15 +103,16 @@ public class Allay extends PathfinderMob implements InventoryCarrier, VibrationS
                 setDeltaMovement(vx() * 0.91F, vy() * 0.91F, vz() * 0.91F);
             }
         }
+        calculateEntityAnimation(false);   // 바닐라 Allay.travel: 제어 갈래 뒤에 늘
     }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (attacker instanceof Player p) {
             var liked = getBrain().getMemory(MemoryModuleType.LIKED_PLAYER);
             if (liked.isPresent() && p.uuid().equals(liked.get())) return false;
         }
-        return super.hurtBy(source, amount, attacker);
+        return super.hurtByBody(source, amount, attacker);
     }
 
     @Override public String getAmbientSound() { return hasItemInHand() ? "entity.allay.ambient_with_item" : "entity.allay.ambient_without_item"; }
@@ -358,4 +359,8 @@ public class Allay extends PathfinderMob implements InventoryCarrier, VibrationS
     public Pos jukeboxPos() { return jukeboxPos; }
 
     public void clearJukeboxPos() { jukeboxPos = null; }
+
+    /** 공중을 나는 동안 날갯짓 진동(FLAP)을 내는 때(Entity.applyMovementEmission). */
+    @Override
+    protected boolean isFlapping() { return !onGround(); }
 }

@@ -275,7 +275,8 @@ public final class MapData {
         for (Holding h : carriedBy) h.markColorsDirty(x, y);
     }
 
-    private void setDecorationsDirty() {
+    /** 바닐라 setDecorationsDirty(): 저장 표시 + 들고 있는 사람 모두에게 표식을 다시 보내게 한다. */
+    public synchronized void setDecorationsDirty() {
         setDirty();
         for (Holding h : carriedBy) h.markDecorationsDirty();
     }
@@ -331,10 +332,43 @@ public final class MapData {
         return false;
     }
 
+    /** 바닐라 trackedDecorationCount(세는 표식 수). */
+    public synchronized int trackedDecorationCount() { return trackedDecorationCount; }
+
+    /** 공개 맵 decorations.put(id, d) 그대로(바닐라 직접 쓰기 — 개수·저장·보내기 표시 없음). 있던 표식을 돌려준다. */
+    public synchronized Decoration putDecorationRaw(String id, Decoration d) { return decorations.put(id, d); }
+
+    /** 공개 맵 decorations.remove(id) 그대로. */
+    public synchronized Decoration removeDecorationRaw(String id) { return decorations.remove(id); }
+
+    /** 공개 맵 decorations.clear() 그대로. */
+    public synchronized void clearDecorationsRaw() { decorations.clear(); }
+
+    /**
+     * 서버에 없던 지도(바닐라 locked() 사본·load() 로 읽은 것)를 둔 뒤 그 지도가 가진 표식·깃발·액자·개수를 옮긴다. 이 지도의 것을 모두 바꾼다.
+     */
+    public synchronized void adoptMarkers(Map<String, Decoration> decos, List<Banner> banners, List<Frame> frames, int trackedCount) {
+        decorations.clear();
+        decorations.putAll(decos);
+        bannerMarkers.clear();
+        for (Banner b : banners) bannerMarkers.put(b.key(), b);
+        frameMarkers.clear();
+        for (Frame f : frames) frameMarkers.put(f.key(), f);
+        trackedDecorationCount = trackedCount;
+        setDirty();
+    }
+
+    /** 지금 액자 기록의 사본. 아무 스레드. */
+    public synchronized List<Frame> frames() { return new ArrayList<>(frameMarkers.values()); }
+
+    /** 세는 표식 수를 이 값으로(바닐라 addClientSideDecorations 가 표식을 바꾸며 다시 센 수). */
+    public synchronized void trackedDecorationCount(int count) { trackedDecorationCount = count; }
+
     /** isTrackedCountOverLimit(256). */
     public synchronized boolean isTrackedCountOverLimit(int limit) { return trackedDecorationCount >= limit; }
 
-    private void removeDecoration(String id) {
+    /** 바닐라 removeDecoration(id): 지우고 세는 표식이면 개수를 줄이고 보내기 표시. */
+    public synchronized void removeDecoration(String id) {
         Decoration d = decorations.remove(id);
         if (d != null && d.type().trackCount()) trackedDecorationCount--;
         setDecorationsDirty();
@@ -456,6 +490,28 @@ public final class MapData {
             carriedBy.add(hp);
         }
         return hp;
+    }
+
+    /** 든 사람 하나에게만 그 칸의 색을(x 가 음수면 표식을) 다시 보낸다. 든 사람이 아니면 할 일이 없다. */
+    public synchronized void markHolderDirty(Viewer player, int x, int y) {
+        Holding hp = carriedByPlayers.get(player);
+        if (hp == null) return;
+        if (x < 0) hp.markDecorationsDirty();
+        else hp.markColorsDirty(x, y);
+    }
+
+    /** 든 사람 하나에게 아직 안 보낸 사각형(시작 x·y, 너비, 높이). 든 사람이 아니면 지도 전체. */
+    public synchronized int[] holderDirtyRect(Viewer player) {
+        Holding hp = carriedByPlayers.get(player);
+        if (hp == null) return new int[] {0, 0, WIDTH, WIDTH};
+        return new int[] {hp.minDirtyX, hp.minDirtyY, hp.maxDirtyX + 1 - hp.minDirtyX, hp.maxDirtyY + 1 - hp.minDirtyY};
+    }
+
+    /** 지금 들고 있는 사람들(carriedBy 순서의 사본). 아무 스레드. */
+    public synchronized List<Viewer> carriers() {
+        var out = new ArrayList<Viewer>(carriedBy.size());
+        for (Holding h : carriedBy) out.add(h.player);
+        return out;
     }
 
     /** getUpdatePacket(mapId, player): 이 플레이어가 아직 이 지도를 든 것으로 등록돼 있지 않으면 null. */

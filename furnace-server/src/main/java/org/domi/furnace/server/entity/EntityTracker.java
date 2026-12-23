@@ -28,11 +28,14 @@ public final class EntityTracker {
 
         /** p 가 e 를 새로 보기 시작했다(seenBy 에 들어감) — 레벨이 플레이어별 "보는 엔티티" 색인을 고친다(T-017). */
         default void startedSeeing(Player p, Entity e) {}
+
+        /** 플러그인 removePlayer 로 붙잡혀 주변이 바뀌기 전까지 다시 보이면 안 되는가({@link Player#holdTrack}). */
+        default boolean held(Player p, Entity e) { return false; }
     }
 
     private final Entity entity;
-    private final int range;
-    private final int updateInterval;
+    private int range;
+    private int updateInterval;
     private final boolean trackDelta;
     /** 보는 플레이어 → 이 region 에 없는 채로 지난 틱 수(넘겨진 플레이어를 잠시 기다린다). */
     private final Map<Player, Integer> seenBy = new LinkedHashMap<>();
@@ -54,7 +57,7 @@ public final class EntityTracker {
     public EntityTracker(Entity entity, int range) {
         this.entity = entity;
         this.range = range;
-        this.updateInterval = entity.type().updateInterval();
+        this.updateInterval = entity.pluginTrackingInterval > 0 ? entity.pluginTrackingInterval : entity.type().updateInterval();
         this.trackDelta = entity.type().trackDeltas();
         this.lastSectionKey = entity.sectionKey();
         this.baseX = entity.x();
@@ -70,6 +73,26 @@ public final class EntityTracker {
         this.trackedDataValues = entity.entityData().nonDefaultValues();
     }
 
+    /**
+     * Paper(모스라이즈) NearbyPlayers 의 "그 청크 주변 플레이어" 표지: 청크 (cx, cz) 가 시야(청크) 안에 드는 플레이어 번호 집합과 청크 자체.
+     * 같은 값이면 Paper 추적기가 다시 보지 않는 상태다.
+     */
+    public static long nearbyKey(int cx, int cz, Iterable<Player> players, java.util.function.ToIntFunction<Player> viewDistance) {
+        int[] ids = new int[8];
+        int n = 0;
+        for (Player p : players) {
+            if (p.isDisconnected()) continue;
+            var c = p.chunkPos();
+            if (Math.max(Math.abs(c.x() - cx), Math.abs(c.z() - cz)) > viewDistance.applyAsInt(p)) continue;
+            if (n == ids.length) ids = java.util.Arrays.copyOf(ids, n * 2);
+            ids[n++] = p.entityId();
+        }
+        java.util.Arrays.sort(ids, 0, n);
+        long h = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        for (int i = 0; i < n; i++) h = (h ^ ids[i]) * 0x9E3779B97F4A7C15L;
+        return h ^ n;
+    }
+
     /** Mth.floor(deg * 256 / 360). */
     static int angle(float deg) { return Entity.floor(deg * 256.0F / 360.0F); }
 
@@ -81,6 +104,12 @@ public final class EntityTracker {
 
     /** 추적 거리(블록, 방송 비율 적용). */
     public int range() { return range; }
+
+    /** 추적 거리를 바꾼다(플러그인). 보임은 부른 쪽이 {@link #updatePlayers} 로 다시 정한다. */
+    public void setRange(int range) { this.range = range; }
+
+    /** 갱신 간격을 바꾼다(플러그인, 1 이상). */
+    public void setUpdateInterval(int ticks) { this.updateInterval = ticks; }
 
     /** 보는 사람마다(엔티티를 다른 레벨로 옮길 때 그 레벨 색인에 올린다). */
     public void forEachViewer(java.util.function.Consumer<Player> out) {
@@ -96,7 +125,10 @@ public final class EntityTracker {
     /** 보임을 다시 정한다. 끝난 뒤 p 가 이 엔티티를 보는가(seenBy 에 있는가)를 돌려준다. */
     public boolean updatePlayer(Player p, Viewers v) {
         if (p.isDisconnected()) {
-            if (seenBy.remove(p) != null) publish();
+            if (seenBy.remove(p) != null) {
+                publish();
+                untracked(p);
+            }
             return false;
         }
         double dx = p.x() - entity.x(), dz = p.z() - entity.z();
@@ -105,6 +137,7 @@ public final class EntityTracker {
                 && org.domi.furnace.server.entity.view.EntityViewRules.canSee(p, entity.uuid());   // 플러그인 숨기기(규칙이 없으면 바로 참)
         if (visible) {
             if (!seenBy.containsKey(p)) {
+                if (v.held(p, entity)) return false;
                 seenBy.put(p, 0);
                 publish();
                 v.startedSeeing(p, entity);
@@ -130,12 +163,13 @@ public final class EntityTracker {
             Player p = e.getKey();
             if (p.isDisconnected()) {
                 it.remove();
+                untracked(p);
             } else if (present.test(p)) {
                 e.setValue(0);
             } else if (e.getValue() + 1 >= graceTicks) {
                 it.remove();
                 p.send(new RemoveEntities(List.of(entity.id())));
-                entity.onStopSeenBy(p);
+                stoppedSeeing(p);
             } else {
                 e.setValue(e.getValue() + 1);
             }
@@ -148,10 +182,18 @@ public final class EntityTracker {
         for (Player p : seenBy.keySet()) {
             if (p.isDisconnected()) continue;
             p.send(new RemoveEntities(List.of(entity.id())));
-            entity.onStopSeenBy(p);
+            stoppedSeeing(p);
         }
         seenBy.clear();
         publish();
+    }
+
+    /** 바닐라 TrackedEntity.broadcastRemoved 그대로: 보는 사람 모두에게 지우되 seenBy 는 그대로 둔다(다시 보이게 하지 않는다). */
+    public void sendRemovedKeepViewers() {
+        for (Player p : seenBy.keySet()) {
+            if (p.isDisconnected()) continue;
+            removePairing(p);
+        }
     }
 
     public void removePlayer(Player p) {
@@ -169,17 +211,45 @@ public final class EntityTracker {
 
     private void publish() { viewers = List.copyOf(seenBy.keySet()); }
 
-    /** 패킷 없이 보는 사람에서 뺀다(차원 이동). */
-    public void forgetPlayer(Player p) {
-        if (seenBy.remove(p) != null) {
-            publish();
-            entity.onStopSeenBy(p);
-        }
+    /** 패킷 없이 보는 사람에서 뺀다(차원 이동 — 지우라는 패킷은 {@link Player#takeLeftBehind} 로 나간다). 보고 있었으면 참. */
+    public boolean forgetPlayer(Player p) {
+        if (seenBy.remove(p) == null) return false;
+        publish();
+        stoppedSeeing(p);
+        return true;
     }
 
     /** addPairing: 스폰 묶음(add_entity, 데이터, 속도). */
     private void addPairing(Player p) {
-        if (entity.level() != null) entity.level().gameEvents().playerTrackEntity(p, entity);   // 플러그인 PlayerTrackEntityEvent(구독자가 있을 때만)
+        // Paper TrackedEntity.updatePlayer: PlayerTrackEntityEvent 가 취소되면 보는 사람 목록에는 있되 스폰 묶음을 보내지 않는다
+        if (entity.level() != null && !entity.level().gameEvents().playerTrackEntity(p, entity)) return;
+        sendPairing(p);
+    }
+
+    /** Entity.stopSeenByPlayer: 플러그인 PlayerUntrackEntityEvent 와 종류별 뒤처리(보스 막대). */
+    private void stoppedSeeing(Player p) {
+        untracked(p);
+        entity.onStopSeenBy(p);
+    }
+
+    private void untracked(Player p) {
+        if (entity.level() != null) entity.level().gameEvents().playerUntrackEntity(p, entity);
+    }
+
+    /** ServerEntity.addPairing 의 보내기(플러그인이 직접 부를 때 — 보는 사람 목록·사건은 건드리지 않는다): 묶음 하나로 보내고 보기 시작을 알린다. */
+    public void sendPairing(Player p) {
+        p.sendBundle(pairingPackets());   // ServerEntity.addPairing: ClientboundBundlePacket — 한 작업으로 써서 다른 패킷이 끼지 않는다
+        entity.onStartSeenBy(p);
+    }
+
+    /** ServerEntity.removePairing(플러그인이 직접 부를 때 — 보는 사람 목록은 건드리지 않는다). */
+    public void sendUnpairing(Player p) { removePairing(p); }
+
+    /** 마지막으로 보낸 값 {baseX, baseY, baseZ, 속도 x, y, z, yRotp, xRotp, yHeadRotp}(ServerEntity.getPositionBase·getLastSent*). 주인 스레드. */
+    public double[] sentState() { return new double[] {baseX, baseY, baseZ, lastVx, lastVy, lastVz, yRotp, xRotp, yHeadRotp}; }
+
+    /** ServerEntity.sendPairingData: 스폰 묶음의 패킷들(보는 사람과 상관없음). 주인 스레드. */
+    public List<Packet> pairingPackets() {
         List<Packet> list = new ArrayList<>(4);
         Packet custom = entity.customSpawnPacket(baseX, baseY, baseZ);
         list.add(custom != null ? custom : new AddEntity(entity.id(), entity.uuid(), entity.type().id(), baseX, baseY, baseZ, xRotp, yRotp, yHeadRotp,
@@ -201,13 +271,12 @@ public final class EntityTracker {
         if (entity.isVehicle()) list.add(org.domi.furnace.server.net.protocol.play.SetPassengers.of(entity));
         if (entity.isPassenger()) list.add(org.domi.furnace.server.net.protocol.play.SetPassengers.of(entity.vehicle()));
         if (entity instanceof Leashable m && m.isLeashed()) list.add(new org.domi.furnace.server.net.protocol.play.SetEntityLink(entity.id(), m.getLeashHolder().id()));   // aqt.addPairing
-        p.sendBundle(list);   // ServerEntity.addPairing: ClientboundBundlePacket — 한 작업으로 써서 다른 패킷이 끼지 않는다
-        entity.onStartSeenBy(p);
+        return list;
     }
 
     private void removePairing(Player p) {
         p.send(new RemoveEntities(List.of(entity.id())));
-        entity.onStopSeenBy(p);
+        stoppedSeeing(p);
     }
 
     /** 보는 사람 모두에게(broadcast). */

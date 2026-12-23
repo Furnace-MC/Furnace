@@ -1,5 +1,7 @@
 package org.bukkit.event.entity;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import java.util.List;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -21,30 +23,50 @@ public class PlayerDeathEvent extends EntityDeathEvent {
     private final List<ItemStack> itemsToKeep = new java.util.ArrayList<>();
     private boolean doExpDrop = true;
 
-    public PlayerDeathEvent(Player player, List<ItemStack> drops, int droppedExp, String deathMessage) {
-        super(player, drops, droppedExp);
-        this.deathMessage = deathMessage;
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, @org.jetbrains.annotations.Nullable Component deathMessage) {
+        this(player, damageSource, drops, droppedExp, 0, deathMessage);
     }
 
-    /** Bukkit 생성자: 새 경험치(리스폰 때 줄 양)까지. */
-    public PlayerDeathEvent(Player player, List<ItemStack> drops, int droppedExp, int newExp, String deathMessage) {
-        this(player, drops, droppedExp, newExp, 0, 0, deathMessage);
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, int newExp, @org.jetbrains.annotations.Nullable Component deathMessage) {
+        this(player, damageSource, drops, droppedExp, newExp, 0, 0, deathMessage);
     }
 
-    public PlayerDeathEvent(Player player, List<ItemStack> drops, int droppedExp, int newExp, int newTotalExp, int newLevel, String deathMessage) {
-        super(player, drops, droppedExp);
-        this.deathMessage = deathMessage;
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, int newExp, int newTotalExp, int newLevel,
+                            @org.jetbrains.annotations.Nullable Component deathMessage) {
+        this(player, damageSource, drops, droppedExp, newExp, newTotalExp, newLevel, deathMessage, true);
+    }
+
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, int newExp, int newTotalExp, int newLevel,
+                            @org.jetbrains.annotations.Nullable Component deathMessage, boolean doExpDrop) {
+        super(player, damageSource, drops, droppedExp);
         this.newExp = newExp;
         this.newTotalExp = newTotalExp;
         this.newLevel = newLevel;
+        deathMessage(deathMessage);
+        this.doExpDrop = doExpDrop;
     }
 
-    /** 호환 계층 전용: Furnace 사망의 값을 그대로 옮긴 이벤트. */
-    public PlayerDeathEvent(Player player, List<ItemStack> drops, int droppedExp, String deathMessage, boolean keepInventory, boolean keepLevel) {
-        super(player, drops, droppedExp);
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, @org.jetbrains.annotations.Nullable String deathMessage) {
+        this(player, damageSource, drops, droppedExp, 0, deathMessage);
+    }
+
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, int newExp, @org.jetbrains.annotations.Nullable String deathMessage) {
+        this(player, damageSource, drops, droppedExp, newExp, 0, 0, deathMessage);
+    }
+
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, int newExp, int newTotalExp, int newLevel,
+                            @org.jetbrains.annotations.Nullable String deathMessage) {
+        this(player, damageSource, drops, droppedExp, newExp, newTotalExp, newLevel, deathMessage, true);
+    }
+
+    public PlayerDeathEvent(Player player, org.bukkit.damage.DamageSource damageSource, List<ItemStack> drops, int droppedExp, int newExp, int newTotalExp, int newLevel,
+                            @org.jetbrains.annotations.Nullable String deathMessage, boolean doExpDrop) {
+        super(player, damageSource, drops, droppedExp);
+        this.newExp = newExp;
+        this.newTotalExp = newTotalExp;
+        this.newLevel = newLevel;
         this.deathMessage = deathMessage;
-        this.keepInventory = keepInventory;
-        this.keepLevel = keepLevel;
+        this.doExpDrop = doExpDrop;
     }
 
     @Override
@@ -57,6 +79,11 @@ public class PlayerDeathEvent extends EntityDeathEvent {
     public String getDeathMessage() { return deathMessage; }
 
     public void setDeathMessage(String deathMessage) { this.deathMessage = deathMessage; }
+
+    /** Paper: 같은 메시지의 Component 형(없으면 null). */
+    public @org.jetbrains.annotations.Nullable Component deathMessage() { return deathMessage == null ? null : LegacyComponentSerializer.legacySection().deserialize(deathMessage); }
+
+    public void deathMessage(@org.jetbrains.annotations.Nullable Component message) { deathMessage = message == null ? null : LegacyComponentSerializer.legacySection().serialize(message); }
 
     public boolean getKeepInventory() { return keepInventory; }
 

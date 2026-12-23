@@ -34,7 +34,7 @@ public class Turtle extends Animal {
     /** Turtle.thunderHit: 번개에 맞으면 즉사(최대 피해). */
     @Override
     public void thunderHit(org.domi.furnace.server.block.ChunkLevel level, LightningBolt bolt) {
-        hurt(new Damage("lightning_bolt", false, false, false), Float.MAX_VALUE);
+        org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.damager(bolt), () -> hurt(new Damage("lightning_bolt", false, false, false), Float.MAX_VALUE));   // Paper customEventDamager(번개)
     }
 
     public static final int DATA_HOME_POS = EntityDataIds.Turtle_HOME_POS, DATA_HAS_EGG = EntityDataIds.Turtle_HAS_EGG, DATA_LAYING_EGG = EntityDataIds.Turtle_LAYING_EGG, DATA_TRAVEL_POS = EntityDataIds.Turtle_TRAVEL_POS, DATA_GOING_HOME = EntityDataIds.Turtle_GOING_HOME, DATA_TRAVELLING = EntityDataIds.Turtle_TRAVELLING;
@@ -301,16 +301,19 @@ public class Turtle extends Animal {
 
         @Override
         protected void breed() {
+            Integer xp = turtle.fertilizeEgg(partner);
+            if (xp != null && xp < 0) return;
+            Player cause = turtle.loveCausePlayer();   // 내 사랑 원인, 없으면 짝의
+            if (cause == null) cause = partner.loveCausePlayer();
+            turtle.creditBreeding(cause, partner, null);
             turtle.setHasEgg(true);
             turtle.setAge(6000);
             partner.setAge(6000);
             turtle.resetLove();
             partner.resetLove();
             ChunkLevel level = turtle.level();
-            if (level.gameRule("doMobLoot")) {
-                Player cause = turtle.loveCausePlayer();   // Paper: 내 사랑 원인, 없으면 짝의
-                if (cause == null) cause = partner.loveCausePlayer();
-                level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), turtle.x(), turtle.y(), turtle.z(), turtle.random().nextInt(7) + 1,
+            if (level.gameRule("doMobLoot") && (xp == null || xp > 0)) {
+                level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), turtle.x(), turtle.y(), turtle.z(), xp != null ? xp : turtle.random().nextInt(7) + 1,
                         ExperienceOrb.BREED, ExperienceOrb.uuidOf(cause), null));
             }
         }
@@ -332,7 +335,7 @@ public class Turtle extends Animal {
             if (turtle.isBaby()) return false;
             if (turtle.hasEgg()) return true;
             if (turtle.random().nextInt(reducedTickDelay(700)) != 0) return false;
-            return !turtle.closerToCenter(turtle.getHomePos(), 64.0);
+            return !turtle.closerToCenter(turtle.getHomePos(), 64.0) && turtle.level().gameEvents().turtleGoHome(turtle);   // Paper TurtleGoHomeEvent
         }
 
         @Override
@@ -415,17 +418,21 @@ public class Turtle extends Animal {
             Pos pos = turtle.blockPosition();
             if (!turtle.isInWater() && isReachedTarget()) {
                 if (turtle.layEggCounter < 1) {
-                    turtle.setLayingEgg(true);
+                    // Paper TurtleStartDiggingEvent: 취소하면 파기 상태가 켜지지 않는다(setLayingEgg(event.callEvent()))
+                    turtle.setLayingEgg(turtle.level().gameEvents().turtleStartDigging(turtle, blockPos));
                 } else if (turtle.layEggCounter > adjustedTickDelay(200)) {
                     ChunkLevel level = turtle.level();
                     Pos eggPos = blockPos.above();
                     // Paper(Turtle API): 알 수(거북 난수)를 먼저 정하고 EntityChangeBlockEvent 를 묻는다 — 막으면 알은 놓지 않고 알 품기만 끝난다.
                     // 소리 높낮이는 월드 난수라 거북 난수와 순서가 바뀌어도 결과는 바닐라와 같다
-                    int state = EGGS.withInt(B.defaultState(B.id("minecraft:turtle_egg")), turtle.random().nextInt(4) + 1);
-                    if (B.entityChange(level, turtle, eggPos, state)) {
-                        level.playSound(null, pos, "minecraft:entity.turtle.lay_egg", "blocks", 0.3F, 0.9F + level.random().nextFloat() * 0.2F);
-                        level.setBlock(eggPos, state, 3);
-                        level.gameEventFrom("minecraft:block_place", eggPos, turtle, state);   // 바닐라 1.21.1 에 있는데 빠져 있던 줄
+                    int eggs = level.gameEvents().turtleLayEgg(turtle, eggPos, turtle.random().nextInt(4) + 1);   // 플러그인 TurtleLayEggEvent: 0 이면 취소
+                    if (eggs > 0) {
+                        int state = EGGS.withInt(B.defaultState(B.id("minecraft:turtle_egg")), eggs);
+                        if (B.entityChange(level, turtle, eggPos, state)) {
+                            level.playSound(null, pos, "minecraft:entity.turtle.lay_egg", "blocks", 0.3F, 0.9F + level.random().nextFloat() * 0.2F);
+                            level.setBlock(eggPos, state, 3);
+                            level.gameEventFrom("minecraft:block_place", eggPos, turtle, state);   // 바닐라 1.21.1 에 있는데 빠져 있던 줄
+                        }
                     }
                     turtle.setHasEgg(false);
                     turtle.setLayingEgg(false);

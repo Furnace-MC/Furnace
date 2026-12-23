@@ -25,7 +25,10 @@ class ComponentSerialization {
 
     private ComponentSerialization() {}
 
-    public static final Codec<Component> CODEC = new Codec<>() {
+    public static final Codec<Component> CODEC = new FurnaceCodec();
+
+    /** 이름 있는 클래스로 둔다 — 익명 클래스면 {@code $1} 이 Paper 의 {@code $1}(스트림 코덱)과 겹쳐 그 몸통을 옮기지 못한다. */
+    private static final class FurnaceCodec implements Codec<Component> {
         @Override
         public <T> DataResult<T> encode(Component input, DynamicOps<T> ops, T prefix) {
             if (input == null) return DataResult.error(() -> "Component is null");
@@ -52,7 +55,13 @@ class ComponentSerialization {
 
         @Override
         public String toString() { return "ComponentSerialization.CODEC[Furnace]"; }
-    };
+    }
+
+    /**
+     * Paper 의 언어별 코덱. Paper 는 adventure 글 조각(AdventureComponent)만 그 언어로 옮겨 적는다 — Furnace 의 글은 만들 때 이미 바닐라 글로 바뀌어 있어
+     * (접속자 언어로 옮기기는 서버가 보낼 때 한다) 어느 언어든 {@link #CODEC} 과 같다.
+     */
+    public static Codec<Component> localizedCodec(java.util.Locale locale) { return CODEC; }
 
     private static final Set<String> BOOLEAN_KEYS = Set.of("bold", "italic", "underlined", "strikethrough", "obfuscated", "interpret");
 
@@ -102,6 +111,8 @@ class ComponentSerialization {
             if (key != null && BOOLEAN_KEYS.contains(key)) return new JsonPrimitive(n.byteValue() != 0);
             return new JsonPrimitive(n);
         }
+        var bool = ops.getBooleanValue(input);   // JsonOps 의 불리언은 수로 읽히지 않는다
+        if (bool.isSuccess()) return new JsonPrimitive(bool.result().get());
         throw new IllegalArgumentException("Not a component value: " + input);
     }
 }

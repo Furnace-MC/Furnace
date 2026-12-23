@@ -63,16 +63,17 @@ public final class ItemEffects {
             double d0 = p.x() + (r.nextDouble() - 0.5) * 16.0;
             double d1 = Math.clamp(p.y() + (double) (r.nextInt(16) - 8), (double) min, (double) max);
             double d2 = p.z() + (r.nextDouble() - 0.5) * 16.0;
-            if (p.isPassenger()) Entity.stopRidingForced(p);
+            if (p.isPassenger()) org.domi.furnace.server.entity.Entity.stopRidingForced(p, org.domi.furnace.api.event.entity.DismountReason.TELEPORT);
             Vec3 old = new Vec3(p.x(), p.y(), p.z());
             double[] to = randomTeleportTarget(p, level, d0, d1, d2);
             if (to != null) {
-                p.teleportTo(to[0], to[1], to[2]);
+                var at = p.teleportTo(to[0], to[1], to[2], p.yaw(), p.pitch(), "CHORUS_FRUIT");
+                if (at == null) break;   // Paper: 이벤트를 취소하면 더 시도하지 않는다
                 var ev = new EntityEvent(p.entityId(), (byte) 46);   // 순간이동 입자
                 p.send(ev);
                 p.vitals().broadcastToTrackers(ev);
                 level.gameEvent(GameEvent.TELEPORT, old, GameEventContext.of(p));
-                level.playSound(null, to[0], to[1], to[2], "minecraft:item.chorus_fruit.teleport", "players", 1.0F, 1.0F);
+                level.playSound(null, at.x(), at.y(), at.z(), "minecraft:item.chorus_fruit.teleport", "players", 1.0F, 1.0F);
                 p.vitals().resetFallDistance();
                 break;
             }
@@ -133,12 +134,16 @@ public final class ItemEffects {
         if (target instanceof Mob m0 && m0.getLeashHolder() == p) return false;   // Mob.interact: 내가 맨 끈 풀기가 이름표보다 먼저(끈 맺기 lead 는 이름표가 앞선다)
         if (target instanceof Mob && !target.isAlive()) return false;   // Mob.interact: 죽었으면 PASS
         if (target.isAlive()) {
+            org.domi.furnace.api.text.Text name;
             try {
-                target.setCustomName(org.domi.furnace.api.text.serializer.JsonTextSerializer.json().deserialize(json));
+                name = org.domi.furnace.api.text.serializer.JsonTextSerializer.json().deserialize(json);
             } catch (RuntimeException e) {
                 return false;   // 읽을 수 없는 이름은 컴포넌트 자체가 만들어질 수 없다
             }
-            if (target instanceof Mob m) m.setPersistenceRequired();
+            var named = target.level().gameEvents().playerNameEntity(p, target, name);   // Paper PlayerNameEntityEvent
+            if (named == null) return false;
+            named.entity().setCustomName(named.name());
+            if (named.persistent() && named.entity() instanceof Mob m) m.setPersistenceRequired();
             if (!p.vitals().isCreative()) {
                 var inv = p.inventory();
                 inv.set(hand == 0 ? inv.heldWindowSlot() : 45, held.withCount(held.count() - 1));

@@ -8,6 +8,8 @@ import org.domi.furnace.api.entity.Entity;
 public final class CreatureSpawnEvent extends EntitySpawnEvent {
 
     public enum SpawnReason {
+        /** 물고기·아홀로틀·올챙이 양동이를 비움. */
+        BUCKET,
         /** 자연 스폰(몹 상한 안에서 주기적으로 일어나며 고양이, 팬텀, 떠돌이 상인을 포함한다). */
         NATURAL,
         /** 닭 기수·거미 기수처럼 다른 몹을 타고 나타남. */
@@ -61,6 +63,8 @@ public final class CreatureSpawnEvent extends EntitySpawnEvent {
         SPELL,
         /** /summon 명령. */
         COMMAND,
+        /** 물약 효과(점액 분출·벌레 먹힘)가 끝나거나 맞으며 나옴. */
+        POTION_EFFECT,
         /** 플러그인이 월드 핸들로 만듦. */
         CUSTOM,
         /** 위 어디에도 속하지 않음. */

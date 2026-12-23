@@ -233,6 +233,53 @@ class ProtectionEventsTest {
         return l.get(0);
     }
 
+    /**
+     * Paper callEntityKnockbackEvent: Bukkit 이벤트(원인 엔티티가 있으면 ByEntity)는 최종 속도를, Paper 이벤트(때린 엔티티가 없으면 기본)는 더할 벡터를 고친다.
+     * 둘의 고침이 서버의 더할 벡터로 합쳐지고, 어느 쪽이 취소해도 서버가 취소한다.
+     */
+    @Test
+    @SuppressWarnings("removal")
+    void knockbackEventsEditTheVectorAndCancelReachTheServer() throws Exception {
+        try (FurnaceTestServer server = FurnaceTestServer.builder().failFast(false).pluginJar(recorderJar()).start()) {
+            var dana = server.join("Dana").player();
+            server.tick(2);
+            var bus = server.api().events();
+            var pig = (org.domi.furnace.api.entity.LivingEntity) server.await(server.overworld().spawnEntity("minecraft:pig", dana.location()));
+            var pos = new BlockPos((int) Math.floor(pig.location().x()), (int) Math.floor(pig.location().y()), (int) Math.floor(pig.location().z()));
+            RecorderPlugin.ACTIONS.put("EntityKnockbackByEntityEvent", e -> {
+                var k = (org.bukkit.event.entity.EntityKnockbackByEntityEvent) e;
+                k.setFinalKnockback(k.getFinalKnockback().add(new org.bukkit.util.Vector(0, 1, 0)));
+            });
+            RecorderPlugin.ACTIONS.put("EntityKnockbackEvent", e -> {
+                var k = (io.papermc.paper.event.entity.EntityKnockbackEvent) e;
+                var v = k.getKnockback();
+                k.setKnockback(new org.bukkit.util.Vector(5, v.getY(), v.getZ()));
+            });
+            var Cause = org.domi.furnace.api.event.entity.EntityKnockbackEvent.Cause.EXPLOSION;
+            var ev = server.onRegion(pos, () -> bus.call(new org.domi.furnace.api.event.entity.EntityKnockbackEvent(pig, pig, null, Cause, 0.75,
+                    new double[] {1, 2, 3}, new double[] {0.5, 0.25, -0.5})));
+            assertFalse(ev.isCancelled());
+            assertEquals(List.of(5.0, 1.25, -0.5), java.util.Arrays.stream(ev.knockback()).boxed().toList(), "두 고침이 합쳐진다");
+            var bukkit = only(org.bukkit.event.entity.EntityKnockbackByEntityEvent.class);
+            assertEquals(org.bukkit.event.entity.EntityKnockbackEvent.KnockbackCause.EXPLOSION, bukkit.getCause());
+            assertEquals(0.75, bukkit.getForce(), 0.0);
+            assertEquals(pig.uniqueId(), bukkit.getSourceEntity().getUniqueId());
+            // 두 Bukkit 이벤트의 처리기는 한 플러그인 클래스의 메서드 순서(JVM 이 정함)로 이어지므로, Paper 이벤트의 고침(x=5)이 먼저 반영됐는지는 정해져 있지 않다.
+            // 그래서 y·z 만 확인한다(둘 다 고치지 않은 값).
+            assertEquals(0.25, bukkit.getKnockback().getY(), 0.0, "원래 벡터 y");
+            assertEquals(-0.5, bukkit.getKnockback().getZ(), 0.0, "원래 벡터 z");
+            var paper = only(io.papermc.paper.event.entity.EntityKnockbackEvent.class);
+            assertEquals(io.papermc.paper.event.entity.EntityKnockbackEvent.Cause.EXPLOSION, paper.getCause());
+
+            // Paper 이벤트가 취소하면 서버도 취소
+            RecorderPlugin.reset();
+            RecorderPlugin.ACTIONS.put("EntityKnockbackEvent", e -> ((org.bukkit.event.Cancellable) e).setCancelled(true));
+            var cancelled = server.onRegion(pos, () -> bus.call(new org.domi.furnace.api.event.entity.EntityKnockbackEvent(pig, pig, null, Cause, 0.75,
+                    new double[] {1, 2, 3}, new double[] {0.5, 0.25, -0.5})));
+            assertTrue(cancelled.isCancelled());
+        }
+    }
+
     @Test
     void entityExplodeShowsFieldsAndBlockListEditsAndCancelReachTheServer() throws Exception {
         try (FurnaceTestServer server = FurnaceTestServer.builder().failFast(false).pluginJar(recorderJar()).start()) {
@@ -243,13 +290,13 @@ class ProtectionEventsTest {
             var at = new org.domi.furnace.api.world.Location(W, 5.5, 64, 5.5, 0f, 0f);
             var a = new BlockPos(5, 64, 5);
             var b = new BlockPos(6, 64, 5);
-            var air = new BlockPos(7, 64, 5);
             var c = new BlockPos(8, 64, 5);
-            for (String sb : List.of("5 64 5 minecraft:stone", "6 64 5 minecraft:stone", "7 64 5 minecraft:air", "8 64 5 minecraft:stone")) server.execute("setblock " + sb);
+            for (String sb : List.of("5 64 5 minecraft:stone", "6 64 5 minecraft:stone", "8 64 5 minecraft:stone")) server.execute("setblock " + sb);
             server.tick(2);
 
             // 목록의 칸 종류를 읽으므로 폭발 이벤트처럼 그 칸의 region 스레드에서 부른다
-            var ev = server.onRegion(a, () -> bus.call(new org.domi.furnace.api.event.entity.EntityExplodeEvent(pig, at, new ArrayList<>(List.of(a, b, air)),
+            // 서버 폭발이 이미 Paper 꼴(뒤에서부터·공기 뺌)로 만든 목록 — Bukkit 목록은 같은 순서
+            var ev = server.onRegion(a, () -> bus.call(new org.domi.furnace.api.event.entity.EntityExplodeEvent(pig, at, new ArrayList<>(List.of(b, a)),
                     org.domi.furnace.api.event.cause.CauseChain.NONE, 0.25f, "DESTROY_WITH_DECAY")));
             assertFalse(ev.isCancelled());
             var x = only(org.bukkit.event.entity.EntityExplodeEvent.class);
@@ -257,9 +304,9 @@ class ProtectionEventsTest {
             assertEquals(0.25f, x.getYield(), 0f);
             assertEquals(ExplosionResult.DESTROY_WITH_DECAY, x.getExplosionResult());
             assertEquals(5.5, x.getLocation().getX(), 0.0);
-            assertEquals(2, x.blockList().size(), "공기 칸은 Bukkit 목록에서 빠진다(Paper)");
-            assertEquals(b.x(), x.blockList().get(0).getX(), "뒤에서부터(Paper)");
-            assertEquals(List.of(a, b, air), ev.blocks(), "고치지 않았으면 서버 목록은 그대로");
+            assertEquals(2, x.blockList().size());
+            assertEquals(b.x(), x.blockList().get(0).getX(), "서버 목록 순서 그대로");
+            assertEquals(List.of(b, a), ev.blocks(), "고치지 않았으면 서버 목록은 그대로");
 
             // 목록을 고치면(빼기·넣기) 서버가 그 목록을 따른다 — Bukkit 순서로 교체
             RecorderPlugin.reset();
@@ -270,7 +317,7 @@ class ProtectionEventsTest {
             });
             var list = new ArrayList<>(List.of(a, b));
             var after = server.onRegion(a, () -> bus.call(new org.domi.furnace.api.event.entity.EntityExplodeEvent(pig, at, list, org.domi.furnace.api.event.cause.CauseChain.NONE, 1f, "DESTROY")));
-            assertEquals(List.of(a, c), after.blocks());
+            assertEquals(List.of(b, c), after.blocks(), "맨 앞(a)을 빼고 c 를 넣음");
             assertFalse(after.isCancelled());
 
             // 취소(WorldGuard 처럼 터진 자리를 보호) → 서버도 취소

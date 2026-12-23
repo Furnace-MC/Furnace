@@ -56,6 +56,10 @@ public final class FurnacePropertiesFile {
                 commented("worldgen-hooks.overworld", "", "cfg.help.worldgen-hooks.overworld"),
                 commented("worldgen-hooks.the_nether", "", "cfg.help.worldgen-hooks.the_nether"),
                 commented("worldgen-hooks.the_end", "", "cfg.help.worldgen-hooks.the_end"),
+                commented("world-storage.overworld", "", "cfg.help.world-storage.overworld"),
+                commented("world-storage.the_nether", "", "cfg.help.world-storage.the_nether"),
+                commented("world-storage.the_end", "", "cfg.help.world-storage.the_end"),
+                commented("player-storage", "", "cfg.help.player-storage"),
                 commented("world-generator.overworld", "", "cfg.help.world-generator.overworld"),
                 commented("world-generator.the_nether", "", "cfg.help.world-generator.the_nether"),
                 commented("world-generator.the_end", "", "cfg.help.world-generator.the_end"),
@@ -106,6 +110,7 @@ public final class FurnacePropertiesFile {
                     "cfg.help.collisions.skip-unpushable"));
             l.add(opt(EntityHandleSettings.PLAYER_CRAMMING, h.allowPlayerCrammingDamage(),
                     "cfg.help.collisions.allow-player-cramming-damage"));
+            l.add(opt(EntityHandleSettings.WINDOW_HEAL, h.invulnerableWindowHeal(), "cfg.help.damage.invulnerable-window-heal"));
             s.add(new Section(Lang.t("cfg.section.entity-handles"), l));
         }
         {   // 전리품 상자 다시 채우기 — 키 이름은 Paper paper-world-defaults.yml lootables.* 와 같다
@@ -129,6 +134,8 @@ public final class FurnacePropertiesFile {
         s.add(new Section(Lang.t("cfg.section.proxy"), List.of(
                 opt("velocity-secret", d.velocitySecret(), "cfg.help.velocity-secret"),
                 opt("bungeecord", d.bungeecord(), "cfg.help.bungeecord"),
+                commented("proxy-required-message", "", "cfg.help.proxy-required-message"),
+                opt("hide-hashed-seed", false, "cfg.help.hide-hashed-seed"),
                 opt("proxy-protocol", ConnectionLimits.DEFAULT.proxyProtocol(), "cfg.help.proxy-protocol"),
                 commented("proxy-protocol.trusted", "", "cfg.help.proxy-protocol.trusted")
         )));
@@ -199,7 +206,7 @@ public final class FurnacePropertiesFile {
                 commented("plugins.libraries.require-checksum", false, "cfg.help.plugins.libraries.require-checksum"),
                 opt("plugins.libraries.cache", "", "cfg.help.plugins.libraries.cache"),
                 opt("plugins.libraries.timeout-seconds", 30, "cfg.help.plugins.libraries.timeout-seconds"),
-                opt("plugins.libraries.max-size-mb", 64, "cfg.help.plugins.libraries.max-size-mb")
+                commented("plugins.libraries.max-size-mb", 256, "cfg.help.plugins.libraries.max-size-mb")
         )));
         return s;
     }
@@ -220,6 +227,7 @@ public final class FurnacePropertiesFile {
         }
         l.add(opt("limits.chat-length", c.chatLength(), "cfg.help.limits.chat-length"));
         l.add(opt("limits.command-length", c.commandLength(), "cfg.help.limits.command-length"));
+        l.add(opt("limits.use-window-ms", c.useWindowMs(), "cfg.help.limits.use-window-ms"));
         l.add(opt("limits.item.display-name", c.displayNameLength(), "cfg.help.limits.item.display-name"));
         l.add(opt("limits.item.item-name", c.itemNameLength(), "cfg.help.limits.item.item-name"));
         l.add(opt("limits.item.lore-line", c.loreLineLength(), "cfg.help.limits.item.lore-line"));

@@ -58,8 +58,9 @@ public class Witch extends Raider implements RangedAttackMob {
 
     /** Paper Witch.setDrinkingPotion: 주손에 쥐고 사용 시간·소리·느려짐을 시작한다(물약 아니면 비운다). */
     public void setDrinkingPotion(ItemStack stack) {
+        stack = level.gameEvents().witchReadyPotion(this, stack);   // Paper WitchReadyPotionEvent
         setItemSlot(EquipmentSlot.MAINHAND, stack);
-        usingTime = stack.isEmpty() ? 0 : 32;
+        usingTime = getUseDuration(stack);
         setUsingItemFlag(true);
         if (!isSilent()) level.playSound(null, x(), y(), z(), "entity.witch.drink", soundSource(), 1.0F, 0.8F + random.nextFloat() * 0.4F);
         var speed = attributes().get(Attribute.MOVEMENT_SPEED);
@@ -91,7 +92,9 @@ public class Witch extends Raider implements RangedAttackMob {
                     ItemStack held = getItemBySlot(EquipmentSlot.MAINHAND);
                     setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
                     if (ItemTools.itemName(held).equals("minecraft:potion")) {
-                        for (MobEffectInstance e : Consuming.potionEffects(held)) addEffect(e, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
+                        // Paper: 플러그인 WitchConsumePotionEvent — 취소하면 효과 없음, 처리기가 바꾼 물약의 효과를 받는다(구독자 없으면 그대로)
+                        held = level.gameEvents().witchConsumePotion(this, held);
+                        if (held != null) for (MobEffectInstance e : Consuming.potionEffects(held)) addEffect(e, org.domi.furnace.api.event.entity.EntityPotionEffectEvent.Cause.ATTACK);
                     }
                     gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.DRINK);   // ckt:81
                     attributes().get(Attribute.MOVEMENT_SPEED).removeModifier(SPEED_MODIFIER_DRINKING_ID);
@@ -106,13 +109,7 @@ public class Witch extends Raider implements RangedAttackMob {
                 if (potion != null) {
                     ItemStack stack = ItemTools.with(new ItemStack(ItemContext.id("minecraft:item", "potion"), 1), "minecraft:potion_contents",
                             java.util.Map.of("potion", potion));
-                    setItemSlot(EquipmentSlot.MAINHAND, stack);
-                    usingTime = 32;   // 물약 사용 시간
-                    setUsingItemFlag(true);
-                    if (!isSilent()) level.playSound(null, x(), y(), z(), "entity.witch.drink", soundSource(), 1.0F, 0.8F + random.nextFloat() * 0.4F);
-                    var speed = attributes().get(Attribute.MOVEMENT_SPEED);
-                    speed.removeModifier(SPEED_MODIFIER_DRINKING_ID);
-                    speed.addOrReplaceTransientModifier(SPEED_MODIFIER_DRINKING);
+                    setDrinkingPotion(stack);
                 }
             }
             if (random.nextFloat() < 7.5E-4F) broadcastEntityEvent((byte) 15);
@@ -127,10 +124,18 @@ public class Witch extends Raider implements RangedAttackMob {
         return dx * dx + dy * dy + dz * dz;
     }
 
-    /** Witch.getDamageAfterMagicAbsorb: 보호 인챈트까지 거친 뒤 witch_resistant_to 피해는 85% 줄인다(피해 계산의 ENTITY 단계). */
-    @Override protected boolean entityStageApplies(Damage source) { return DamageTypeHelper.isMagic(source); }
+    /**
+     * Witch.getDamageAfterMagicAbsorb: 보호 인챈트까지 거친 뒤 자기가 일으킨 피해(source.getEntity() == this — 제 물약)는 0,
+     * witch_resistant_to 피해는 85% 줄인다(피해 계산의 ENTITY 단계).
+     */
+    @Override protected boolean entityStageApplies(Damage source) { return hurtAttacker() == this || DamageTypeHelper.isMagic(source); }
 
-    @Override protected float entityStage(Damage source, float amount) { return amount * 0.15F; }
+    @Override
+    protected float entityStage(Damage source, float amount) {
+        if (hurtAttacker() == this) amount = 0.0F;
+        if (DamageTypeHelper.isMagic(source)) amount *= 0.15F;
+        return amount;
+    }
 
     private static final class DamageTypeHelper {
         static boolean isMagic(Damage d) { return org.domi.furnace.server.entity.damage.DamageType.keyHasTag(d.type(), "witch_resistant_to"); }
@@ -155,8 +160,11 @@ public class Witch extends Raider implements RangedAttackMob {
         } else if (h <= 3.0 && !hasEffectOn(target, MobEffect.WEAKNESS) && random.nextFloat() < 0.25F) {
             potion = "minecraft:weakness";
         }
+        ItemStack item = ItemTools.with(new ItemStack(ItemContext.id("minecraft:item", "splash_potion"), 1), "minecraft:potion_contents", java.util.Map.of("potion", potion));
+        if (target instanceof Rider r) item = level.gameEvents().witchThrowPotion(this, r, item);   // Paper WitchThrowPotionEvent
+        if (item == null) return;
         ThrownPotion tp = new ThrownPotion(level, level.nextEntityId());
-        tp.setItem(ItemTools.with(new ItemStack(ItemContext.id("minecraft:item", "splash_potion"), 1), "minecraft:potion_contents", java.util.Map.of("potion", potion)));
+        tp.setItem(item);
         tp.startAt(this);
         tp.setXRot(tp.xRot() - -20.0F);
         tp.shoot(dx, dy + h * 0.2, dz, 0.75F, 8.0F);

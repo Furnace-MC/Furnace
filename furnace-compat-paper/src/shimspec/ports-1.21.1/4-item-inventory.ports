@@ -11,8 +11,8 @@ class net.minecraft.world.inventory.AbstractContainerMenu = menu.AbstractContain
 #   setData: dataSlots.get(id).set(value) / suppressRemoteUpdates·resumeRemoteUpdates: suppressRemoteUpdates 플래그 true/false (가정: 바닐라 1.21.1 — 러너 javap 로 확정)
   setData(II)V -> setData check=menu
   broadcastChanges()V -> broadcastChanges check=menu
-  sendAllDataToRemote()V -> sendAllDataToRemote check=menu
-  broadcastFullState()V -> broadcastFullState check=menu
+  sendAllDataToRemote()V -> sendAllDataToRemote check=menu hand
+  broadcastFullState()V -> broadcastFullState check=menu hand
   resetQuickCraft()V -> resetQuickCraft check=menu
   suppressRemoteUpdates()V -> suppressRemoteUpdates check=menu
   resumeRemoteUpdates()V -> resumeRemoteUpdates check=menu
@@ -78,7 +78,7 @@ class net.minecraft.world.item.enchantment.EnchantmentHelper = item.EnchantTools
 class net.minecraft.world.inventory.AbstractContainerMenu = menu.AbstractContainerMenu kind=menu
   removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
 class net.minecraft.world.inventory.LecternMenu = menu.LecternMenu kind=menu
-  clickMenuButton(Lnet/minecraft/world/entity/player/Player;I)Z -> clickMenuButton check=menu
+  clickMenuButton(Lnet/minecraft/world/entity/player/Player;I)Z -> clickMenuButton check=menu hand
 class net.minecraft.world.inventory.LoomMenu = menu.LoomMenu kind=menu
   clickMenuButton(Lnet/minecraft/world/entity/player/Player;I)Z -> clickMenuButton check=menu
 class net.minecraft.world.inventory.StonecutterMenu = menu.StonecutterMenu kind=menu
@@ -86,21 +86,21 @@ class net.minecraft.world.inventory.StonecutterMenu = menu.StonecutterMenu kind=
 class net.minecraft.world.inventory.EnchantmentMenu = menu.EnchantmentMenu kind=menu
   clickMenuButton(Lnet/minecraft/world/entity/player/Player;I)Z -> clickMenuButton check=menu
 class net.minecraft.world.inventory.CraftingMenu = menu.CraftingMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.BeaconMenu = menu.BeaconMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.MerchantMenu = menu.MerchantMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.CartographyTableMenu = menu.CartographyMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.StonecutterMenu = menu.StonecutterMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.GrindstoneMenu = menu.GrindstoneMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.LoomMenu = menu.LoomMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.EnchantmentMenu = menu.EnchantmentMenu kind=menu
-  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu hand
 class net.minecraft.world.inventory.ItemCombinerMenu = menu.ItemCombinerMenu kind=menu
   removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
 class net.minecraft.world.inventory.SmithingMenu = menu.SmithingMenu kind=menu
@@ -127,13 +127,38 @@ class net.minecraft.world.Container = menu.Container kind=container
   setChanged()V -> setChanged check=menu
 # 창 줄의 칸·컨테이너 인자(2026-12-05, kinds/container.md): 받는 창의 칸 번호로 건넌다(같은 창의 것만). canDragTo·canTakeItemForPickAll 은 몸통 복사가 이미 채운다
 class net.minecraft.world.inventory.AbstractContainerMenu = menu.AbstractContainerMenu kind=menu
-  slotsChanged(Lnet/minecraft/world/Container;)V -> slotsChanged check=menu
+  slotsChanged(Lnet/minecraft/world/Container;)V -> slotsChanged check=menu hand
 # 손 shim 창 멤버가 부르는 줄(2026-12-05, 표지 hand — 연결 줄 없음): 서버가 연 창이면 손 AbstractContainerMenu 가 이 스텁을 부르고, 플러그인이 만든 창은 제 필드
 class net.minecraft.world.inventory.AbstractContainerMenu = menu.AbstractContainerMenu kind=menu
   setCarried(Lnet/minecraft/world/item/ItemStack;)V -> setCarried check=menu hand
   getCarried()Lnet/minecraft/world/item/ItemStack; -> getCarried check=menu live=setCarried hand
   incrementStateId()I -> incrementStateId check=menu hand
+  setRemoteSlot(ILnet/minecraft/world/item/ItemStack;)V -> setRemoteSlot check=menu hand
+  setRemoteSlotNoCopy(ILnet/minecraft/world/item/ItemStack;)V -> setRemoteSlotNoCopy check=menu hand
   stillValid(Lnet/minecraft/world/entity/player/Player;)Z -> stillValid check=menu hand
   quickMoveStack(Lnet/minecraft/world/entity/player/Player;I)Lnet/minecraft/world/item/ItemStack; -> quickMoveStack check=menu copy hand
 class net.minecraft.world.inventory.InventoryMenu = menu.InventoryMenu kind=menu
   clearCraftingContent()V -> clearCraftingContent check=menu hand
+
+# 창 묶음 5(2026-12-23): 몸통이 어느 창에서도 안 돌던 것만. 플러그인이 만든 창에서 Paper 몸통이 도는 메서드에는 줄을 넣지 않는다(줄이 그 몸통을 덮는다).
+class net.minecraft.world.inventory.InventoryMenu = menu.InventoryMenu kind=menu
+  removed(Lnet/minecraft/world/entity/player/Player;)V -> removed check=menu
+class net.minecraft.world.inventory.AbstractContainerMenu = menu.AbstractContainerMenu kind=menu
+  broadcastCarriedItem()V -> broadcastCarriedItem check=menu
+  setRemoteCarried(Lnet/minecraft/world/item/ItemStack;)V -> setRemoteCarried check=menu
+class net.minecraft.world.inventory.SmithingMenu = menu.SmithingMenu kind=menu
+  createResult()V -> createResult check=menu
+class net.minecraft.world.inventory.CrafterMenu = menu.CrafterMenu kind=menu
+  #d1ca0c5e1a()V -> refreshRecipeResult check=menu
+# 서버 창 보기의 값 메서드(12-23): 손 조각의 furnaceView$… 가 이 스텁을 부른다(hand — 플러그인이 만든 창의 Paper 몸통은 그대로)
+class net.minecraft.world.inventory.BeaconMenu = menu.BeaconMenu kind=menu
+  furnacePrimaryEffect()Ljava/lang/String; -> primaryEffectName check=menu hand
+  furnaceSecondaryEffect()Ljava/lang/String; -> secondaryEffectName check=menu hand
+  furnaceChooseEffects(Ljava/lang/String;Ljava/lang/String;)V -> chooseEffects check=menu hand
+class net.minecraft.world.inventory.LoomMenu = menu.LoomMenu kind=menu
+  furnacePatternCount()I -> selectablePatternCount check=menu hand
+class net.minecraft.world.inventory.EnchantmentMenu = menu.EnchantmentMenu kind=menu
+  setEnchantmentSeed(I)V -> setEnchantmentSeed check=menu hand
+class net.minecraft.world.inventory.MerchantMenu = menu.MerchantMenu kind=menu
+  tryMoveItems(I)V -> tryMoveItems check=menu hand
+

@@ -79,6 +79,9 @@ public interface HumanEntity extends LivingEntity, AnimalTamer, InventoryHolder 
     /** 다음 레벨까지 필요한 경험치 점수(바닐라 getXpNeededForNextLevel). */
     int getExpToLevel();
 
+    /** Paper 1.21.1 은 아무것도 하지 않고 false 를 돌려준다. */
+    boolean setWindowProperty(org.bukkit.inventory.InventoryView.Property prop, int value);
+
     int getFoodLevel();
 
     void setFoodLevel(int value);
@@ -149,6 +152,13 @@ public interface HumanEntity extends LivingEntity, AnimalTamer, InventoryHolder 
 
     java.util.Set<org.bukkit.NamespacedKey> getDiscoveredRecipes();
 
+    /** 폭죽 로켓을 몸에 붙여 쏜다(겉날개로 날고 있으면 가속). 스폰이 취소되면 null. */
+    @org.jetbrains.annotations.Nullable
+    Firework fireworkBoost(@org.jetbrains.annotations.NotNull org.bukkit.inventory.ItemStack fireworkItemStack);
+
+    /** 급류 회전 공격을 시작한다: duration 틱 동안 돌며 처음 닿은 생물을 attackStrength 로 때린다. */
+    void startRiptideAttack(int duration, float attackStrength, @org.jetbrains.annotations.Nullable org.bukkit.inventory.ItemStack attackItem);
+
     /** @deprecated Paper: openSign(Sign, Side) 를 쓴다. */
     @Deprecated
     default void openSign(org.bukkit.block.Sign sign) {
@@ -181,4 +191,8 @@ public interface HumanEntity extends LivingEntity, AnimalTamer, InventoryHolder 
     org.bukkit.entity.Entity releaseLeftShoulderEntity();
 
     org.bukkit.entity.Entity releaseRightShoulderEntity();
+
+    /** Paper: 이 플레이어가 던져 둔 낚시찌(없으면 null). */
+    @org.jetbrains.annotations.Nullable
+    FishHook getFishHook();
 }

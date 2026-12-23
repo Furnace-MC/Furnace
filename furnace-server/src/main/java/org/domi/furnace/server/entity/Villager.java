@@ -30,14 +30,14 @@ import org.domi.furnace.server.world.poi.PoiType;
 import org.domi.furnace.server.world.poi.PoiTypes;
 
 @org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.npc.Villager")
-public final class Villager extends AgeableMob implements Merchant, InventoryCarrier {
+public final class Villager extends AgeableMob implements AbstractVillager, Merchant, InventoryCarrier {
     /** canBeLeashed(디컴파일 y): AbstractVillager(cmf)는 못 맨다. */
     @Override
     public boolean canBeLeashed() { return false; }
 
 
     /** 바닐라 AbstractVillager 하위(주민·떠돌이 상인)인가. 대상 종류 AbstractVillager.class 대신 쓴다. */
-    public static boolean isAbstractVillager(Targetable t) { return t instanceof Villager || t instanceof WanderingTrader; }
+    public static boolean isAbstractVillager(Targetable t) { return t instanceof AbstractVillager; }
 
     /** AgeableMob 16 아기 여부, AbstractVillager 17 불만 카운터, Villager 18 마을 사람 데이터. */
     public static final int DATA_BABY = EntityDataIds.AgeableMob_DATA_BABY_ID, DATA_UNHAPPY = EntityDataIds.AbstractVillager_DATA_UNHAPPY_COUNTER, DATA_VILLAGER_DATA = EntityDataIds.Villager_DATA_VILLAGER_DATA;
@@ -519,7 +519,7 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
         List<Villager> want = all.stream().filter(v -> v.wantsToSpawnGolem(time)).limit(5L).toList();
         if (want.size() < minVillagers) return;
         IronGolem g = org.domi.furnace.server.entity.spawn.SpawnUtil.trySpawnMob(level, blockPosition(), 10, 8, 6,
-                org.domi.furnace.server.entity.spawn.SpawnUtil.LEGACY_IRON_GOLEM,
+                org.domi.furnace.server.entity.spawn.SpawnUtil.LEGACY_IRON_GOLEM, "minecraft:iron_golem", "VILLAGE_DEFENSE",
                 (l, p) -> {
                     IronGolem ig = new IronGolem(l, l.nextEntityId());
                     ig.spawnReason("VILLAGE_DEFENSE");
@@ -568,6 +568,7 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
     public void thunderHit(org.domi.furnace.server.block.ChunkLevel level, LightningBolt bolt) {
         if (level.difficulty() != 0) {
             Witch witch = new Witch(level, level.nextEntityId());
+            if (!level.gameEvents().entityZap(this, bolt, witch)) return;   // Paper EntityZapEvent: 자리를 잡기 전
             witch.moveTo(x(), y(), z(), yRot(), xRot());
             witch.finalizeSpawn(level.random(), level.getCurrentDifficultyAt(witch.blockPosition()));
             witch.setNoAi(isNoAi());
@@ -576,7 +577,9 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
                 witch.setCustomNameVisible(isCustomNameVisible());
             }
             witch.persistenceRequired = true;
-            level.addFreshEntity(witch.spawnReason("LIGHTNING"));
+            witch.spawnReason("LIGHTNING");
+            if (!level.gameEvents().entityTransform(this, witch, "LIGHTNING")) return;   // CraftBukkit EntityTransformEvent
+            level.addFreshEntity(witch);
             releaseAllPois();
             discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.TRANSFORMATION);
         } else {
@@ -621,9 +624,14 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
 
     @Override public MenuPlayer tradingPlayer() { return tradingPlayer; }
 
+    /** 바닐라 AbstractVillager.changeDimension: 떠나기 전에 stopTrading — 특별 가격을 되돌린 채로 저장 데이터를 뜬다. */
+    @Override protected void beforeDimensionChange() { setTradingPlayer(null); }
+
     /** 바닐라 getOffers: 아직 없으면 직업·레벨의 거래표로 만든다. */
     @Override
     public MerchantOffers offers() {
+        var pull = offersPull;
+        if (pull != null) pull.run();
         if (offers == null) {
             offers = new MerchantOffers();
             updateTrades();
@@ -632,6 +640,15 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
     }
 
     public void setOffers(MerchantOffers o) { offers = o; }
+
+    /** 껍데기(NMS 보기)가 거래 목록을 고쳤을 수 있다 — 목록을 읽기 전에 서버로 되쓰게 하는 갈고리(호환 계층이 건다). */
+    private volatile Runnable offersPull;
+
+    @Override
+    public void setOffersPull(Runnable pull) { offersPull = pull; }
+
+    /** 서버 거래 목록의 지금 값(갈고리를 거치지 않는다 — 갈고리 안에서 부른다). */
+    public MerchantOffers offersRaw() { return offers; }
 
     /**
      * Paper Villager.updateTrades(int): 현재 직업·레벨의 후보에서 amount 개를 더한다. 거래표가 없으면(무직·바보) false.
@@ -673,21 +690,27 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
 
     /** 바닐라 AbstractVillager.addOffersFromItemListings: 후보에서 하나씩 무작위로 뽑아(nextInt(남은 수)) 거래가 만들어지면 더한다. 모두 count 개가 될 때까지. */
     static void addOffersFromItemListings(MerchantOffers target, VillagerTrades.ItemListing[] listings, int count,
-                                          org.domi.furnace.server.block.RandomSource r, VillagerTrades.TradeContext ctx) {
+                                          org.domi.furnace.server.block.RandomSource r, VillagerTrades.TradeContext ctx, Entity merchant) {
         java.util.ArrayList<VillagerTrades.ItemListing> pool = new java.util.ArrayList<>(java.util.Arrays.asList(listings));
         int added = 0;
         while (added < count && !pool.isEmpty()) {
             MerchantOffer offer = pool.remove(r.nextInt(pool.size())).getOffer(ctx, r);
             if (offer != null) {
-                target.add(offer);
-                added++;
+                added++;   // Paper: 이벤트가 취소한 거래도 수에는 든다
+                offer = acquire(merchant, offer);
+                if (offer != null) target.add(offer);
             }
         }
     }
 
+    /** Paper VillagerAcquireTradeEvent — 월드에 있는 상인만. 취소면 null. */
+    static MerchantOffer acquire(Entity merchant, MerchantOffer offer) {
+        return merchant.tracker == null || merchant.level == null ? offer : merchant.level.gameEvents().villagerAcquireTrade(merchant, offer);
+    }
+
     private void addOffersFromItemListings(MerchantOffers target, VillagerTrades.ItemListing[] listings, int count, org.domi.furnace.server.block.RandomSource r) {
         addOffersFromItemListings(target, listings, count, r, new VillagerTrades.TradeContext(TYPES.get(villagerData()[0]), level.lootData(),
-                (int) Math.floor(x()), (int) Math.floor(y()), (int) Math.floor(z()), level.explorerMaps()));
+                (int) Math.floor(x()), (int) Math.floor(y()), (int) Math.floor(z()), level.explorerMaps()), this);
     }
 
     /** 바닐라 increaseMerchantCareer: 레벨을 하나 올리고 그 레벨의 거래를 더한다. */
@@ -715,9 +738,17 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
      */
     public void restock() {
         for (MerchantOffer o : offers()) o.updateDemand();
-        for (MerchantOffer o : offers()) o.resetUses();
+        for (MerchantOffer o : offers()) if (level.gameEvents().villagerReplenishTrade(this, o)) o.resetUses();
+        resendOffersToTradingPlayer();
         lastRestockGameTime = level.gameTime();
         numberOfRestocksToday++;
+    }
+
+    /** 바닐라 resendOffersToTradingPlayer: 거래 화면을 연 플레이어가 있으면 바뀐 거래 목록을 다시 보낸다. */
+    private void resendOffersToTradingPlayer() {
+        Player p = tradingPlayer == null ? null : tradingPlayer.entityPlayer();
+        if (p == null || p.containerMenu() == null || offers().isEmpty()) return;
+        p.send(new org.domi.furnace.server.net.protocol.play.MerchantOffersPacket(p.containerMenu().containerId, offers(), villagerLevel(), villagerXp(), showProgressBar(), canRestock()));
     }
 
     /** allowedToRestock: 오늘 처음이거나, 두 번 미만이고 마지막 보충 뒤 2400틱이 지났다. */
@@ -743,16 +774,21 @@ public final class Villager extends AgeableMob implements Merchant, InventoryCar
     /** resetNumberOfRestocks: catchUpDemand(못 한 보충 수만큼 수요 갱신) 뒤 0. */
     private void resetNumberOfRestocks() {
         int missed = 2 - numberOfRestocksToday;
-        if (missed > 0) for (MerchantOffer o : offers()) o.resetUses();
+        if (missed > 0) for (MerchantOffer o : offers()) if (level.gameEvents().villagerReplenishTrade(this, o)) o.resetUses();
         for (int i = 0; i < missed; i++) for (MerchantOffer o : offers()) o.updateDemand();
+        resendOffersToTradingPlayer();
         numberOfRestocksToday = 0;
     }
 
     /** AbstractVillager.notifyTrade: 사용 횟수 + 주변 소리 시계 되돌림 → rewardTradeXp(경험치·레벨업 대기·구슬 하나). 발전 과제 villager_trade 는 MerchantMenu 가 건다. */
     @Override
-    public void notifyTrade(MerchantOffer offer) {
-        offer.increaseUses();
+    public void notifyTrade(MerchantOffer offer) { processTrade(offer, true, true); }
+
+    @Override
+    public void processTrade(MerchantOffer offer, boolean rewardExp, boolean increaseUses) {
+        if (increaseUses) offer.increaseUses();
         resetAmbientSoundTime();
+        if (!rewardExp) return;
         int xp = 3 + random.nextInt(4);
         villagerXp += offer.xp();
         lastTradedPlayer = tradingPlayer == null ? null : tradingPlayer.entityPlayer();

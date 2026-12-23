@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -246,8 +247,10 @@ class MovementParityTest {
     void playerTeleportResultFollowsTheEventAndDismountsFirst() throws Exception {
         List<double[]> corrections = new ArrayList<>();
         List<float[]> eventTo = new ArrayList<>();
+        List<String> causes = new ArrayList<>();
         boolean[] cancel = {false};
         host.eventsImpl().subscribe(plugin, PlayerTeleportEvent.class, e -> {
+            causes.add(e.cause());
             eventTo.add(new float[] {e.to().yaw(), e.to().pitch()});
             e.setCancelled(cancel[0]);
         });
@@ -259,6 +262,7 @@ class MovementParityTest {
             r.tick();
             var level = r.level();
             boolean ok = h.teleportNow(new Location(OVERWORLD, 12.5, -60, 8.5, 90, 15));
+            h.teleportNow(new Location(OVERWORLD, 12.5, -60, 8.5, 90, 15), "COMMAND");
             int afterOk = corrections.size();
             cancel[0] = true;
             boolean cancelled = h.teleportNow(new Location(OVERWORLD, 20.5, -60, 8.5, 0, 0));
@@ -275,9 +279,11 @@ class MovementParityTest {
             return new Object[] {ok, afterOk, cancelled, afterCancel, otherDim, mounted, fromBoat, p.vehicle(), corrections.get(afterCancel + 0 < corrections.size() ? corrections.size() - 1 : 0)[0]};
         }).get(30, TimeUnit.SECONDS);
         assertEquals(true, out[0]);
-        assertEquals(1, out[1], "보정 텔레포트 한 번");
+        assertEquals(2, out[1], "보정 텔레포트 두 번(원인 없는 것과 COMMAND)");
+        assertEquals("PLUGIN", causes.get(0), "Paper: 원인 없는 teleport 는 PLUGIN");
+        assertEquals("COMMAND", causes.get(1));
         assertEquals(false, out[2], "PlayerTeleportEvent 가 취소되면 false");
-        assertEquals(1, out[3], "취소하면 보정도 보내지 않는다");
+        assertEquals(2, out[3], "취소하면 보정도 보내지 않는다");
         assertEquals(false, out[4], "다른 차원은 false");
         assertEquals(true, out[5]);
         assertEquals(true, out[6]);
@@ -345,5 +351,57 @@ class MovementParityTest {
         assertEquals(1, out[7], "창이 없으면 더 닫지 않는다");
         assertEquals(false, out[8], "죽은 플레이어는 false");
         assertEquals(1, out[9], "죽은 플레이어 텔레포트는 창을 닫지 않는다");
+    }
+
+    // ------------------------------------------------------------------ 서버가 시키는 순간이동 (Paper ServerGamePacketListenerImpl.teleport)
+
+    @Test
+    void serverTeleportGoesWhereTheEventSaysAndSendsBackWhenCancelled() throws Exception {
+        List<double[]> corrections = new ArrayList<>();
+        List<String> causes = new ArrayList<>();
+        java.util.function.Consumer<PlayerTeleportEvent>[] handler = new java.util.function.Consumer[] {e -> { }};
+        host.eventsImpl().subscribe(plugin, PlayerTeleportEvent.class, e -> {
+            causes.add(e.cause());
+            handler[0].accept(e);
+        });
+        Player p = player(corrections);
+        p.vitals().env(core.vitalsEnv());
+        core.world().submitAtChunk(C00, r -> {
+            r.adopt(p);
+            r.tick();
+            p.teleportTo(p.x(), p.y(), p.z(), p.yaw(), p.pitch(), "EXIT_BED");
+            assertEquals(List.of(), causes, "제자리 보정은 이벤트가 없다");
+            assertEquals(1, corrections.size());
+
+            handler[0] = e -> e.to(new Location("minecraft:the_nether", 11.5, -60, 9.5, 45, 10));
+            var at = p.teleportTo(20.5, -60, 8.5, 0, 0, "COMMAND");
+            assertEquals(11.5, at.x());
+            assertArrayEquals(new double[] {11.5, -60, 9.5, 45, 10}, corrections.get(1), 1e-6, "바꾼 자리로, 월드는 못 바꾼다");
+            assertEquals(11.5, p.pearlTeleport(30.5, -60, 8.5) == null ? 11.5 : 0.0, "진주는 월드를 바꿀 수 있지만 없는 월드면 그대로다");
+
+            handler[0] = e -> e.to(new Location(OVERWORLD, 12.5, -60, 9.5, 45, 10));
+            assertEquals(12.5, p.pearlTeleport(30.5, -60, 8.5).x());
+            assertArrayEquals(new double[] {12.5, -60, 9.5, 45, 10}, corrections.get(corrections.size() - 1), 1e-6);
+
+            handler[0] = e -> e.setCancelled(true);
+            int before = corrections.size();
+            assertNull(p.teleportTo(20.5, -60, 8.5, 0, 0, "COMMAND"));
+            assertEquals(before + 1, corrections.size(), "취소하면 지금 자리로 보정");
+            assertEquals(p.x(), corrections.get(before)[0]);
+            assertNull(p.pearlTeleport(30.5, -60, 8.5));
+            assertEquals(before + 1, corrections.size(), "진주는 취소하면 아무것도 보내지 않는다");
+
+            p.teleportRelative(0, 1.5, 0);
+            assertArrayEquals(new double[] {0, 0, 0}, Arrays.copyOfRange(corrections.get(before + 1), 5, 8), "상대 이동을 취소하면 0 을 더한다");
+            double y = p.y();
+            handler[0] = e -> {
+                assertEquals(y + 1.5, e.to().y());
+                e.to(new Location(OVERWORLD, e.to().x() + 2, e.to().y() + 1, e.to().z(), e.to().yaw(), e.to().pitch()));
+            };
+            p.teleportRelative(0, 1.5, 0);
+            assertArrayEquals(new double[] {2, 2.5, 0}, Arrays.copyOfRange(corrections.get(before + 2), 5, 8), 1e-6, "바꾼 자리까지의 차이를 더한다");
+            return null;
+        }).get(30, TimeUnit.SECONDS);
+        assertEquals(List.of("COMMAND", "ENDER_PEARL", "ENDER_PEARL", "COMMAND", "ENDER_PEARL", "UNKNOWN", "UNKNOWN"), causes);
     }
 }

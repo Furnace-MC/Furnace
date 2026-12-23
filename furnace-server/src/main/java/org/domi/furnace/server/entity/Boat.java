@@ -3,6 +3,7 @@
 // 비었거나 몹이 조종하면 서버가 floatBoat(상태별 마찰·부력) 뒤 move 한다. controlBoat(입력으로 회전·가속)는 클라이언트 몫이라 서버에 없다.
 package org.domi.furnace.server.entity;
 
+import org.domi.furnace.api.event.entity.UnleashReason;
 import java.util.List;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockInfo;
@@ -159,13 +160,14 @@ public class Boat extends Entity implements Leashable, HardCollider {
 
     // ------------------------------------------------------------------ 피해(VehicleEntity.hurt)
 
-    @Override
-    public boolean hurt(Damage source, float amount) { return hurtBy(source, amount, null); }
+    @Override protected boolean hurtBody(Damage source, float amount) { return hurtBy(source, amount, null); }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isRemoved()) return true;
         if (isInvulnerableTo(source)) return false;
+        amount = level.gameEvents().vehicleDamage(this, attacker, amount);   // Paper VehicleDamageEvent: 취소(NaN)면 피해 없음
+        if (Float.isNaN(amount)) return false;
         setHurtDir(-getHurtDir());
         setHurtTime(10);
         markHurt();
@@ -173,8 +175,12 @@ public class Boat extends Entity implements Leashable, HardCollider {
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, attacker);   // VehicleEntity.hurt: source.getEntity()
         boolean creative = attacker instanceof Player p && p.vitals().isCreative();
         if ((creative || !(getDamage() > 40.0F))) {
-            if (creative) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
+            if (creative) {
+                if (!level.gameEvents().vehicleDestroy(this, attacker)) { setDamage(40.0F); return true; }   // Paper VehicleDestroyEvent
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
+            }
         } else {
+            if (!level.gameEvents().vehicleDestroy(this, attacker)) { setDamage(40.0F); return true; }
             destroy(attacker);
         }
         return true;
@@ -191,10 +197,13 @@ public class Boat extends Entity implements Leashable, HardCollider {
         if (stack.isEmpty()) return;
         var ie = new ItemEntity(level, level.nextEntityId(), x(), y(), z(), stack);
         ie.setDefaultPickUpDelay();
-        level.addFreshEntity(ie);
+        dropItemEntity(ie);
     }
 
     // ------------------------------------------------------------------ 틱
+
+    /** Paper Boat.lastLocation: 지난 틱 움직임 뒤 위치·방향(구독자가 있을 때만 채운다). */
+    private double[] lastTracked;
 
     @Override
     public void tick() {
@@ -214,6 +223,15 @@ public class Boat extends Entity implements Leashable, HardCollider {
         } else {
             setDeltaMovement(0.0, 0.0, 0.0);
         }
+        var events = level.gameEvents();
+        if (events.vehicleTracked()) {   // Paper: 움직임 뒤 VehicleUpdateEvent, 지난 틱 끝 위치(첫 틱엔 없음)와 달라졌으면 VehicleMoveEvent
+            events.vehicleUpdate(this);
+            if (lastTracked != null && (Double.doubleToLongBits(lastTracked[0]) != Double.doubleToLongBits(x()) || Double.doubleToLongBits(lastTracked[1]) != Double.doubleToLongBits(y())
+                    || Double.doubleToLongBits(lastTracked[2]) != Double.doubleToLongBits(z()) || (float) lastTracked[3] != yRot() || (float) lastTracked[4] != xRot())) {
+                events.vehicleMove(this, lastTracked[0], lastTracked[1], lastTracked[2], (float) lastTracked[3], (float) lastTracked[4]);
+            }
+            lastTracked = new double[] {x(), y(), z(), yRot(), xRot()};
+        }
         tickBubbleColumn();
         for (int i = 0; i <= 1; i++) {
             if (getPaddleState(i)) {
@@ -232,7 +250,7 @@ public class Boat extends Entity implements Leashable, HardCollider {
             }
         }
         checkInsideBlocks();
-        List<Entity> near = level.getEntities(this, boundingBox().inflate(0.2F, -0.01F, 0.2F), e -> !e.isSpectator() && e.isPushable());
+        List<Entity> near = level.getEntities(this, boundingBox().inflate(0.2F, -0.01F, 0.2F), e -> !e.isSpectator() && e.isPushable() && !e.collisionExempt(this));
         if (!near.isEmpty()) {
             boolean canBoard = !(getControllingPassenger() instanceof Player);
             for (Entity e : near) {
@@ -521,17 +539,16 @@ public class Boat extends Entity implements Leashable, HardCollider {
     /** push(entity): 다른 배는 내 꼭대기보다 낮을 때, 나머지는 밑면이 내 밑면 이하일 때만 민다. */
     @Override
     public void push(Entity e) {
-        if (e instanceof Boat) {
-            if (e.boundingBox().minY() < boundingBox().maxY()) super.push(e);
-        } else if (e.boundingBox().minY() <= boundingBox().minY()) {
-            super.push(e);
+        if (e instanceof Boat ? e.boundingBox().minY() < boundingBox().maxY() : e.boundingBox().minY() <= boundingBox().minY()) {
+            // VehicleEntityCollisionEvent: 같은 탈것의 승객이 아닐 때만
+            if (isPassengerOfSameVehicle(e) || level.gameEvents().vehicleEntityCollision(this, e)) super.push(e);
         }
     }
 
     /** 플레이어가 미는 쪽: 플레이어 밑면이 내 밑면 이하일 때만. */
     @Override
     public void pushByPlayer(Player p) {
-        if (p.boundingBox().minY() <= boundingBox().minY()) super.pushByPlayer(p);
+        if (p.boundingBox().minY() <= boundingBox().minY() && (isPassengerOfSameVehicle(p) || level.gameEvents().vehicleEntityCollision(this, p))) super.pushByPlayer(p);
     }
 
     /** interact: 웅크리면 넘기고, 물에 잠긴 지 60 틱 안이면 탄다. TODO(끈): Leashable 상호작용. */
@@ -573,7 +590,7 @@ public class Boat extends Entity implements Leashable, HardCollider {
     @Override
     protected void addAdditionalSaveData(NbtCompound tag) {
         tag.putString("Type", getVariant().name);
-        Object leash = leashHolder instanceof LeashFenceKnotEntity k ? k.pos() : leashHolder != null ? Mob.holderUuid(leashHolder) : leashPending;
+        Object leash = Leashable.holderPluginRemoved(leashHolder) ? null : leashHolder instanceof LeashFenceKnotEntity k ? k.pos() : leashHolder != null ? Mob.holderUuid(leashHolder) : leashPending;
         if (leash instanceof java.util.UUID u) {
             NbtCompound c = new NbtCompound();
             c.putIntArray("UUID", Entity.uuidToInts(u));
@@ -603,6 +620,15 @@ public class Boat extends Entity implements Leashable, HardCollider {
     private boolean holderSeenHere;
 
     @Override public Rider getLeashHolder() { return leashHolder; }
+
+    @Override public Object leashPending() { return leashPending; }
+
+    @Override
+    public void leashData(Rider holder, Object pending) {
+        leashHolder = holder;
+        holderSeenHere = holder instanceof Entity he && level != null && level.entities().contains(he);
+        leashPending = pending;
+    }
 
     @Override public boolean isLeashed() { return leashHolder != null; }
 
@@ -635,7 +661,9 @@ public class Boat extends Entity implements Leashable, HardCollider {
         super.remove(reason, cause);
     }
 
-    @Override protected void removeAfterChangingDimensions() { dropLeash(true, false); }
+    @Override protected void removeAfterChangingDimensions() {
+        if (isLeashed()) unleash(UnleashReason.UNKNOWN, false, false);
+    }
 
     /** Boat.elasticRangeLeashBehaviour(cov.b): 6칸 넘으면 붙잡은 쪽 방향으로 (거리 - 6) 만큼, 가는 방향이 같으면 0.15 아니면 0.2 배로 당긴다. */
     private void elasticRangeLeashBehaviour(Rider holder, float dist) {
@@ -657,17 +685,17 @@ public class Boat extends Entity implements Leashable, HardCollider {
             if (level.entities().contains(he)) {
                 holderSeenHere = true;
             } else {
-                if (holderSeenHere) dropLeash(true, true);
+                if (holderSeenHere) unleashGone();
                 return;
             }
         }
-        if (!isAlive() || !Mob.holderAlive(leashHolder)) dropLeash(true, true);
+        if (!isAlive() || !Mob.holderAlive(leashHolder)) unleashGone();
         Rider holder = leashHolder;
         if (holder == null) return;
         if (holder instanceof Player p && !p.dimensionKey().equals(level.dimension())) return;
         float dist = Mob.distanceTo(this, holder);
         if (dist > 10.0) {
-            dropLeash(true, true);
+            unleash(UnleashReason.DISTANCE, true, true);
         } else if (dist > 6.0) {
             elasticRangeLeashBehaviour(holder, dist);
             if (vy() > -0.5 && fallDistance > 1.0F) fallDistance = 1.0F;   // checkSlowFallDistance
@@ -687,22 +715,5 @@ public class Boat extends Entity implements Leashable, HardCollider {
             spawnAtLocation(new ItemStack(org.domi.furnace.server.item.ItemContext.id("minecraft:item", "lead"), 1));
             leashPending = null;
         }
-    }
-
-    @Override
-    public boolean interactLeash(Player p, int hand, ItemStack held) {
-        if (!isAlive()) return false;
-        if (leashHolder == p) {
-            dropLeash(true, !p.hasInfiniteMaterials());
-            gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_INTERACT, p);
-            return true;
-        }
-        if (!held.isEmpty() && org.domi.furnace.server.item.ItemTools.itemName(held).equals("minecraft:lead") && canHaveALeashAttachedToIt()) {
-            setLeashedTo(p, true);
-            var inv = p.inventory();
-            inv.set(hand == 0 ? inv.heldWindowSlot() : 45, held.withCount(held.count() - 1));
-            return true;
-        }
-        return false;
     }
 }

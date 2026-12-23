@@ -101,8 +101,7 @@ public final class AnvilChunkCodec {
         ChunkSnapshot.Section[] secs = snap.sections();
         NbtList sections = new NbtList(NbtIo.TAG_COMPOUND);
         int minSection = colMinY >> 4;
-        // 빛 배열은 ChunkLight.MIN_SECTION 부터 — 이 차원의 맨 아래 빛 섹션(minSection - 1)의 자리
-        int lightBase = minSection - 1 - org.domi.furnace.server.light.ChunkLight.MIN_SECTION;
+        int lightBase = org.domi.furnace.server.light.ChunkLight.baseIndex(colMinY, colMinY + secs.length * 16);   // 맨 아래 빛 섹션(minSection - 1)의 자리
         boolean skyColumn = hasAnySky(snap.light(), lightBase, secs.length + 2);
         for (int i = 0; i < secs.length; i++) {
             NbtCompound s = new NbtCompound();
@@ -393,9 +392,14 @@ public final class AnvilChunkCodec {
 
     // ------------------------------------------------------------------ read
 
+    /** 완성된 청크인가(Status 가 full 이거나 없음). */
+    public static boolean isFull(NbtCompound root) {
+        return !(root.tags().get("Status") instanceof String status) || status.equals("minecraft:full") || status.equals("full");
+    }
+
     /** 완성되지 않은 청크(Status ≠ full)는 null — 호출 측이 새로 생성한다. */
     public ChunkColumn fromNbt(NbtCompound root) {
-        if (root.tags().get("Status") instanceof String status && !status.equals("minecraft:full") && !status.equals("full")) {
+        if (!isFull(root)) {
             return null;
         }
         ChunkColumn col = new ChunkColumn(defaultBiome, registry.directBits(), ChunkColumn.DEFAULT_BIOME_DIRECT_BITS, minY, sectionCount);
@@ -414,7 +418,8 @@ public final class AnvilChunkCodec {
         }
         readStoredLight(root, sections, col, minSection);
         col.rebuildHeightmapsAfterSurface();
-        adoptStoredHeightmaps(root, col);
+        // 하이트맵 값은 최저 높이부터 센 것이라, 최저 높이가 바뀌었으면 위에서 다시 센 것을 쓴다
+        if (!(root.tags().get("yPos") instanceof Integer yPos) || yPos == minSection) adoptStoredHeightmaps(root, col);
         if (root.contains("block_entities")) {
             for (Object o : root.getList("block_entities").items()) {
                 // 블록 엔티티 하나가 이상해도 청크 전체 로드가 실패하면 안 된다(실패한 청크는 영구 로드 불가가 됐었다).
@@ -475,8 +480,23 @@ public final class AnvilChunkCodec {
         NbtCompound extra = new NbtCompound();
         for (var e : root.tags().entrySet()) if (!KNOWN_KEYS.contains(e.getKey())) extra.put(e.getKey(), e.getValue());
         if (extraStructures != null) extra.put("structures", extraStructures);
+        org.domi.furnace.server.world.ChunkSnapshot.takeCustomBlocks(extra, col);   // 사용자 블록 표시는 컬럼이 따로 든다
         if (!extra.tags().isEmpty()) col.extraNbt(extra);
         return col;
+    }
+
+    /** 저장된 높이가 지금 차원과 같은가(데이터 팩이 월드 높이를 바꾸면 이미 있던 청크는 다르다 — 겹치는 구역만 읽고 나머지는 공기). */
+    private boolean sameHeight(NbtCompound root, NbtList sections, int minSection) {
+        if (root.tags().get("yPos") instanceof Integer yPos && yPos != minSection) return false;
+        int blocks = 0;
+        for (Object o : sections.items()) {
+            NbtCompound s = (NbtCompound) o;
+            if (!s.contains("block_states")) continue;
+            int i = s.getByte("Y") - minSection;
+            if (i < 0 || i >= sectionCount) return false;
+            blocks++;
+        }
+        return blocks == sectionCount;
     }
 
     /**
@@ -487,14 +507,15 @@ public final class AnvilChunkCodec {
         if (!(root.tags().get(LIGHT_VERSION_KEY) instanceof Integer v) || v != LIGHT_VERSION) return;
         if (!(root.tags().get("isLightOn") instanceof Byte on) || on != 1) return;
         if (!(root.tags().get("DataVersion") instanceof Integer dv) || dv != DATA_VERSION) return;
-        if (root.tags().get("yPos") instanceof Integer yPos && yPos != minSection) return;
-        int n = org.domi.furnace.server.light.ChunkLight.SECTIONS;
+        if (!sameHeight(root, sections, minSection)) return;
+        int minY = minSection * 16, maxY = minY + sectionCount * 16;
+        int first = org.domi.furnace.server.light.ChunkLight.frameMinSection(minY, maxY), n = org.domi.furnace.server.light.ChunkLight.frameSections(minY, maxY);
         byte[][] sky = new byte[n][], block = new byte[n][];
         for (Object o : sections.items()) {
             NbtCompound s = (NbtCompound) o;
             int y = s.getByte("Y");
             if (y < minSection - 1 || y > minSection + sectionCount) continue;   // 이 차원의 빛 섹션(위·아래 한 칸 포함)만
-            int idx = y - org.domi.furnace.server.light.ChunkLight.MIN_SECTION;
+            int idx = y - first;
             if (idx < 0 || idx >= n) continue;
             if (s.tags().get("SkyLight") instanceof byte[] a) {
                 if (a.length != org.domi.furnace.server.light.ChunkLight.LAYER_BYTES) return;
@@ -505,7 +526,7 @@ public final class AnvilChunkCodec {
                 block[idx] = a;
             }
         }
-        col.light(org.domi.furnace.server.light.ChunkLight.fromLayers(sky, block));
+        col.light(org.domi.furnace.server.light.ChunkLight.fromLayers(minY, maxY, sky, block));
         col.lightStored(true);
     }
 

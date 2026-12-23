@@ -2,7 +2,6 @@
 // (정박기 충전을 쓰고) 하므로 그 차원 region 스레드에서 계산한다. 리스폰 블록이 없으면 오버월드 월드 스폰(no_respawn_block_available).
 package org.domi.furnace.server.world;
 
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.ChunkLevel;
@@ -23,13 +22,23 @@ public final class RespawnFinder {
     private RespawnFinder() {}
 
     /** ServerPlayer.RespawnPosAngle: 설 자리와 바라볼 방향. */
-    public record Spot(double x, double y, double z, float yaw) {}
+    public record Spot(double x, double y, double z, float yaw, int kind) {
+        /** 강제 지점(침대도 정박기도 아님). */
+        public Spot(double x, double y, double z, float yaw) { this(x, y, z, yaw, KIND_FORCED); }
+    }
+
+    /** RespawnPosAngle 의 (isBedSpawn, isAnchorSpawn) 짝: 강제 지점 (false,false), 침대 (true,false), 정박기 (false,true). */
+    public static final int KIND_FORCED = 0, KIND_BED = 1, KIND_ANCHOR = 2;
 
     /**
      * 첫 단계의 결과. transition 이 있으면 그 차원 그 자리(level 은 그 차원 region 레벨). 없으면 오버월드 월드 스폰으로 가고,
      * missing 이면 리스폰 블록이 없다는 알림(리스폰 지점은 이어받지 않는다). depleteSoundSeed 는 리스폰 자리 칸이 정박기면 그 소리 씨앗.
      */
-    public record Outcome(World world, DimensionTransition transition, boolean missing, Long depleteSoundSeed) {}
+    public record Outcome(World world, DimensionTransition transition, boolean missing, Long depleteSoundSeed, int kind) {
+        public Outcome(World world, DimensionTransition transition, boolean missing, Long depleteSoundSeed) {
+            this(world, transition, missing, depleteSoundSeed, KIND_FORCED);
+        }
+    }
 
     /** 이 월드 무리의 그 차원 월드(서버 getLevel). 없으면 null. */
     static World worldFor(World any, String dimension) {
@@ -47,7 +56,10 @@ public final class RespawnFinder {
      * findRespawnPositionAndUseSpawnBlock(keepAllPlayerData) 의 첫 단계: 리스폰 지점과 그 차원이 있으면 그 차원 region 에서 블록을 보고
      * done(결과) — 리스폰 지점이 없거나 차원이 없으면 바로 done(월드 스폰, 알림 없음). done 은 아무 스레드에서나 불린다.
      */
-    public static void find(World src, Player p, boolean keepAllPlayerData, Consumer<Outcome> done) {
+    public static void find(World src, Player p, boolean keepAllPlayerData, Consumer<Outcome> done) { find(src, p, keepAllPlayerData, false, done); }
+
+    /** here: 부른 스레드에서 바로 계산하고 done 까지 부른 뒤 돌아온다({@link #readyHere} 가 참이었을 때만). */
+    public static void find(World src, Player p, boolean keepAllPlayerData, boolean here, Consumer<Outcome> done) {
         var v = p.vitals();
         int[] rp = v.respawnPos();
         float angle = v.respawnAngle();
@@ -59,16 +71,18 @@ public final class RespawnFinder {
         }
         Pos pos = new Pos(rp[0], rp[1], rp[2]);
         Long[] seed = new Long[1];
+        int[] kind = new int[1];
         target.completeTravel(new PortalTravel(target.dimension(), rp[0], rp[2], 0, 2, level -> {
             Spot s = findRespawnAndUseSpawnBlock(level, pos, angle, forced, keepAllPlayerData);
             if (s == null) return null;
+            kind[0] = s.kind();
             // PlayerList.respawn: keepAllPlayerData 가 아니면 리스폰 자리 칸이 정박기일 때 deplete 소리(씨앗 = 레벨 난수)
             if (!keepAllPlayerData && B.is(level.getBlockState(new Pos((int) Math.floor(s.x()), (int) Math.floor(s.y()), (int) Math.floor(s.z()))),
                     "minecraft:respawn_anchor")) {
                 seed[0] = level.random().nextLong();
             }
             return new DimensionTransition(level, s.x(), s.y(), s.z(), 0, 0, 0, s.yaw(), 0.0F);
-        }), (level, t) -> done.accept(t == null ? new Outcome(null, null, true, null) : new Outcome(target, t, false, seed[0])));
+        }), here, (level, t) -> done.accept(t == null ? new Outcome(null, null, true, null) : new Outcome(target, t, false, seed[0], kind[0])));
     }
 
     /** 월드 스폰 흩뿌리기에서 미리 올릴 최대 반경(블록). 이보다 큰 spawnRadius 는 올라와 있는 청크 안에서만 고른다(바닐라는 필요할 때 불러온다). */
@@ -82,6 +96,11 @@ public final class RespawnFinder {
      */
     public static void worldSpawn(World over, int spawnRadius, boolean worldAdventure, org.domi.furnace.server.block.CollisionContext self,
                                   double selfX, double selfZ, Consumer<Spot> done) {
+        worldSpawn(over, spawnRadius, worldAdventure, self, selfX, selfZ, false, done);
+    }
+
+    public static void worldSpawn(World over, int spawnRadius, boolean worldAdventure, org.domi.furnace.server.block.CollisionContext self,
+                                  double selfX, double selfZ, boolean here, Consumer<Spot> done) {
         SpawnPoint spawn = over.defaultSpawn();
         Spot fallback = new Spot(spawn.playerX(), spawn.playerY(), spawn.playerZ(), 0.0F);
         Spot[] out = new Spot[1];
@@ -91,19 +110,34 @@ public final class RespawnFinder {
             Spot s = new Spot(p.x() + 0.5, p.y(), p.z() + 0.5, 0.0F);
             out[0] = s;
             return new DimensionTransition(level, s.x(), s.y(), s.z(), 0, 0, 0, 0.0F, 0.0F);
-        }), (level, t) -> done.accept(out[0] != null ? out[0] : fallback));
+        }), here, (level, t) -> done.accept(out[0] != null ? out[0] : fallback));
     }
 
     /**
-     * find 뒤 월드 스폰까지 이어 목적지를 정한다(엔드 귀환·크레딧 뒤 리스폰): arrive(목적 레벨, 목적지)를 목적 region 스레드에서.
-     * 못 정하면 arrive(null, null).
+     * 전역 스레드의 빌림 구간에서: 이 플레이어의 리스폰 지점 둘레와 오버월드 월드 스폰 둘레를 이 스레드가 바로 볼 수 있게 올리고 빌린다. 거짓이면
+     * (빌릴 수 없거나 청크가 아직 한 region 에 모이지 않았다) 아무 부작용도 없다 — 비동기 길로 한다.
      */
-    public static void travel(World src, Player p, boolean keepAllPlayerData, BiConsumer<ChunkLevel, DimensionTransition> arrive) {
+    public static boolean readyHere(World src, Player p) {
+        World over = overworld(src);
+        SpawnPoint spawn = over.defaultSpawn();
+        int pre = Math.min(Math.max(0, over.levelServices().gameRuleInt("spawnRadius")), MAX_SPAWN_PRELOAD);
+        if (!over.travelReadyHere(spawn.x(), spawn.z(), pre)) return false;
+        int[] rp = p.vitals().respawnPos();
+        World target = rp == null ? null : worldFor(src, p.vitals().respawnDimension());
+        return target == null || target.travelReadyHere(rp[0], rp[2], 2);
+    }
+
+    /** {@link #travel} 의 도착: 목적 레벨과 목적지(못 정하면 둘 다 null), 월드 스폰인가, 자리 종류({@code KIND_*}). */
+    @FunctionalInterface
+    public interface Arrival { void at(ChunkLevel level, DimensionTransition t, boolean worldSpawn, int kind); }
+
+    /** find 뒤 월드 스폰까지 이어 목적지를 정한다(엔드 귀환): arrive 를 목적 region 스레드에서. */
+    public static void travel(World src, Player p, boolean keepAllPlayerData, Arrival arrive) {
         final double selfX = p.x(), selfZ = p.z();   // adjustSpawnLocation 의 보더 판정·블록 문맥은 떠나기 전 플레이어로
         final var self = org.domi.furnace.server.block.CollisionContext.of(p).snapshot();
         find(src, p, keepAllPlayerData, o -> {
             if (o.transition() != null) {
-                arrive.accept(o.transition().newLevel(), o.transition());
+                arrive.at(o.transition().newLevel(), o.transition(), false, o.kind());
                 return;
             }
             World over = overworld(src);
@@ -113,7 +147,7 @@ public final class RespawnFinder {
             over.completeTravel(new PortalTravel(over.dimension(), spawn.x(), spawn.z(), 0, Math.min(Math.max(0, radius), MAX_SPAWN_PRELOAD), level -> {
                 Pos at = org.domi.furnace.server.block.SpawnLocation.adjust(level, new Pos(spawn.x(), spawn.y(), spawn.z()), radius, adventure, self, selfX, selfZ);
                 return new DimensionTransition(level, at.x() + 0.5, at.y(), at.z() + 0.5, 0, 0, 0, 0.0F, 0.0F, false, null, o.missing());
-            }), arrive);
+            }), (level, t) -> arrive.at(level, t, true, KIND_FORCED));
         });
     }
 
@@ -128,11 +162,11 @@ public final class RespawnFinder {
         if (behavior instanceof RespawnAnchorBlock && (forced || RespawnAnchorBlock.charge(st) > 0) && RespawnAnchorBlock.canSetSpawn(level)) {
             Vec3 v = RespawnAnchorBlock.findStandUpPosition(level, pos);
             if (!forced && !keepAllPlayerData && v != null) level.setBlock(pos, RespawnAnchorBlock.withCharge(st, RespawnAnchorBlock.charge(st) - 1), 3);
-            return v == null ? null : new Spot(v.x(), v.y(), v.z(), lookAtYaw(v, pos));
+            return v == null ? null : new Spot(v.x(), v.y(), v.z(), lookAtYaw(v, pos), KIND_ANCHOR);
         } else if (behavior instanceof BedBlock && BedBlock.canSetSpawn(level)) {
             int facing = Dir.byName(B.prop("facing").valueName(st));
             Vec3 v = DismountHelper.playerBedStandUpPosition(level, pos, facing, angle);
-            return v == null ? null : new Spot(v.x(), v.y(), v.z(), lookAtYaw(v, pos));
+            return v == null ? null : new Spot(v.x(), v.y(), v.z(), lookAtYaw(v, pos), KIND_BED);
         } else if (!forced) {
             return null;
         }

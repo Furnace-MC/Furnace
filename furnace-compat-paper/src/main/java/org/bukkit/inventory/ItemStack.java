@@ -26,9 +26,13 @@ public class ItemStack implements Cloneable, ConfigurationSerializable, org.bukk
 
     private final ItemSlot slot;
     private volatile io.papermc.paper.persistence.PersistentDataContainerView pdcView;
+    private org.bukkit.material.MaterialData data = null;
 
     /** 호환 모듈 전용 — 칸에 붙은 스택. */
     public ItemStack(ItemSlot slot) { this.slot = Objects.requireNonNull(slot, "slot"); }
+
+    /** 호환 모듈 전용 — 이 스택이 읽고 쓰는 칸. */
+    public final ItemSlot furnaceSlot() { return slot; }
 
     /** 하위 클래스용(Paper 와 같은 protected 생성자) — 공기, 개수 0. */
     protected ItemStack() { this(CompatItems.plainSlot(Material.AIR, 0)); }
@@ -76,6 +80,7 @@ public class ItemStack implements Cloneable, ConfigurationSerializable, org.bukk
 
     public ItemStack(ItemStack stack) {
         this(CompatItems.copySlot(Objects.requireNonNull(stack, "Cannot copy null stack")));
+        this.data = stack.data;   // Paper: this.data = stack.getData() — 이미 정해진 값만 옮기고, 아니면 읽을 때 같은 값으로 만든다
     }
 
     /** 호환 모듈 전용 — 지금 값(Furnace 쪽 불변 스택). */
@@ -148,6 +153,33 @@ public class ItemStack implements Cloneable, ConfigurationSerializable, org.bukk
     public ItemStack subtract(int qty) {
         setAmount(Math.max(0, getAmount() - qty));
         return this;
+    }
+
+    /**
+     * Paper: 이 스택의 MaterialData. 옛 상수가 있는 종류면 처음 읽을 때 {@code toLegacy(type).getNewData(durability)} 로 만든다.
+     */
+    @Deprecated(forRemoval = true, since = "1.13")
+    public org.bukkit.material.MaterialData getData() {
+        Material mat = org.bukkit.Bukkit.getUnsafe().toLegacy(getType());
+        if (data == null && mat != null && mat.getData() != null) {
+            data = mat.getNewData((byte) this.getDurability());
+        }
+        return data;
+    }
+
+    /** Paper: 이 종류의 MaterialData 클래스(또는 MaterialData 자체)만 받는다. */
+    @Deprecated(forRemoval = true, since = "1.13")
+    public void setData(org.bukkit.material.MaterialData data) {
+        if (data == null) {
+            this.data = null;
+        } else {
+            Material mat = org.bukkit.Bukkit.getUnsafe().toLegacy(getType());
+            if ((data.getClass() == mat.getData()) || (data.getClass() == org.bukkit.material.MaterialData.class)) {
+                this.data = data;
+            } else {
+                throw new IllegalArgumentException("Provided data is not of type " + mat.getData().getName() + ", found " + data.getClass().getName());
+            }
+        }
     }
 
     public short getDurability() { return (short) slot.get().damage(); }
@@ -284,6 +316,8 @@ public class ItemStack implements Cloneable, ConfigurationSerializable, org.bukk
     @Deprecated
     public String getI18NDisplayName() { return org.bukkit.Bukkit.getServer().getItemFactory().getI18NDisplayName(this); }
 
+    public ItemStack damage(int amount, org.bukkit.entity.LivingEntity livingEntity) { return livingEntity.damageItemStack(this, amount); }
+
     /** 서버가 읽을 때 하는 변환을 거친 사본(Paper: ItemFactory#ensureServerConversions). */
     public ItemStack ensureServerConversions() { return org.bukkit.Bukkit.getServer().getItemFactory().ensureServerConversions(this); }
 
@@ -366,6 +400,12 @@ public class ItemStack implements Cloneable, ConfigurationSerializable, org.bukk
 
     // ------------------------------------------------------------------ 직렬화
 
+    /** Paper: 이 아이템을 NBT(gzip, DataVersion 포함) 바이트로. 빈 아이템이면 IllegalArgumentException. */
+    public byte[] serializeAsBytes() { return org.bukkit.Bukkit.getUnsafe().serializeItem(this); }
+
+    /** Paper: {@link #serializeAsBytes} 의 반대. */
+    public static ItemStack deserializeBytes(byte[] bytes) { return org.bukkit.Bukkit.getUnsafe().deserializeItem(bytes); }
+
     /**
      * 설정·객체 스트림용 맵(Paper 1.21.1 과 같은 모양): v(데이터 버전 3955), type(Material 이름), amount(1 이 아닐 때만), meta(내용이 있을 때만).
      * ConfigurationSerialization 이 {@code ==: org.bukkit.inventory.ItemStack} 와 함께 저장한다.
@@ -425,6 +465,12 @@ public class ItemStack implements Cloneable, ConfigurationSerializable, org.bukk
     public int hashCode() {
         var s = slot.get();
         return Objects.hash(s.type(), getAmount(), s.components(), s.removedComponents());
+    }
+
+    /** Paper: 이 아이템의 설명 줄(Bukkit.getUnsafe().computeTooltipLines). */
+    public java.util.List<net.kyori.adventure.text.Component> computeTooltipLines(final io.papermc.paper.inventory.tooltip.TooltipContext tooltipContext,
+                                                                                 final org.bukkit.entity.Player player) {
+        return org.bukkit.Bukkit.getUnsafe().computeTooltipLines(this, tooltipContext, player);
     }
 
     @Override

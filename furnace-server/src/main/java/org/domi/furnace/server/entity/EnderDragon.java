@@ -105,6 +105,10 @@ public class EnderDragon extends Mob implements Enemy {
 
     @Override public String getAmbientSound() { return "entity.ender_dragon.ambient"; }
 
+    @Override protected float getSoundVolume() { return 5.0F; }
+
+    @Override public String soundSource() { return "hostile"; }
+
     @Override protected String getHurtSound(Damage source) { return "entity.ender_dragon.hurt"; }
 
     @Override public boolean removeWhenFarAway(double distSqr) { return false; }
@@ -293,7 +297,7 @@ public class EnderDragon extends Mob implements Enemy {
             LivingEntity le = (LivingEntity) e;
             double dx = e.x() - cx, dz = e.z() - cz;
             double d = Math.max(dx * dx + dz * dz, 0.1);
-            e.push(dx / d * 4.0, 0.2F, dz / d * 4.0);
+            e.pushBy(dx / d * 4.0, 0.2F, dz / d * 4.0, this);
             if (!phaseManager.getCurrentPhase().isSitting() && le.getLastHurtByMobTimestamp() < e.tickCount - 2) {
                 le.hurtByMob(new Damage("mob_attack", false, false, false), 5.0F, this);
                 EnchantEffects.thorns(level, le, this);   // doPostAttackEffects
@@ -304,7 +308,7 @@ public class EnderDragon extends Mob implements Enemy {
         for (Player p : players) {
             double dx = p.x() - cx, dz = p.z() - cz;
             double d = Math.max(dx * dx + dz * dz, 0.1);
-            p.addDeltaMovement(dx / d * 4.0, 0.2F, dz / d * 4.0);
+            p.pushBy(dx / d * 4.0, 0.2F, dz / d * 4.0, this);
             // 바닐라는 플레이어도 같은 목록이라 마지막으로 맞은 틱 검사를 똑같이 받는다
             if (!phaseManager.getCurrentPhase().isSitting() && p.getLastHurtByMobTimestamp() < p.combatTicks() - 2) {
                 p.hurtByMob(new Damage("mob_attack", false, false, false), 5.0F, this);
@@ -327,11 +331,22 @@ public class EnderDragon extends Mob implements Enemy {
         }
     }
 
-    /** checkWalls: 상자 안 블록 — 몹 그리핑이면 dragon_immune 아닌 것을 지우고(지웠으면 무작위 칸에 2008), 못 지운 것이 있으면 벽 안. */
-    private boolean checkWalls(AABB box) {
+    /** Paper EnderDragon.explosionSource: 벽을 부술 때 이벤트·TNT 점화에 싣는 폭발(실제로 터지지는 않는다). */
+    private org.domi.furnace.server.block.Explosion wallExplosion() {
+        var e = new org.domi.furnace.server.block.Explosion(level, this, x(), y(), z(), Float.NaN, true, org.domi.furnace.server.block.Explosion.BlockInteraction.DESTROY);
+        e.setYield(0.0F);   // CraftBukkit: 기본은 전리품 없음
+        return e;
+    }
+
+    /**
+     * checkWalls: 상자 안 블록 — 몹 그리핑이면 dragon_immune 아닌 것을 지우고(지웠으면 무작위 칸에 2008), 못 지운 것이 있으면 벽 안.
+     * CraftBukkit 처럼 지울 칸을 먼저 모아 EntityExplodeEvent(yield 0)를 묻는다 — 막으면 아무것도 안 부수고, yield 를 올리면 그 비율로 전리품이 떨어진다.
+     */
+    public boolean checkWalls(AABB box) {
         int i = (int) Math.floor(box.minX()), j = (int) Math.floor(box.minY()), k = (int) Math.floor(box.minZ());
         int l = (int) Math.floor(box.maxX()), i1 = (int) Math.floor(box.maxY()), j1 = (int) Math.floor(box.maxZ());
-        boolean blocked = false, removed = false;
+        boolean blocked = false;
+        java.util.List<Pos> doomed = new java.util.ArrayList<>();
         boolean griefing = level.gameRule("mobGriefing");
         for (int x = i; x <= l; x++) {
             for (int y = j; y <= i1; y++) {
@@ -339,13 +354,28 @@ public class EnderDragon extends Mob implements Enemy {
                     Pos p = new Pos(x, y, z);
                     int s = level.getBlockState(p);
                     if (!B.isAir(s) && !B.isTag(s, "minecraft:dragon_transparent")) {
-                        if (griefing && !B.isTag(s, "minecraft:dragon_immune")) removed = level.removeBlock(p, false) || removed;
+                        if (griefing && !B.isTag(s, "minecraft:dragon_immune")) doomed.add(p);
                         else blocked = true;
                     }
                 }
             }
         }
-        if (removed) {
+        if (!doomed.isEmpty()) {
+            var explosion = wallExplosion();
+            if (!level.gameEvents().explode(level.dimension(), this, null, x(), y(), z(), 0, doomed, explosion)) return blocked;
+            for (Pos p : doomed) {
+                if (explosion.yield() != 0.0F) {
+                    int s = level.getBlockState(p);
+                    if (B.isAir(s)) continue;
+                    var b = org.domi.furnace.server.block.BlockBehaviors.at(level, p, s);
+                    if (b.dropFromExplosion()) {
+                        for (ItemStack drop : b.getDrops(s, level, p, level.getBlockEntity(p), null, ItemStack.EMPTY, 1.0F / explosion.yield())) level.popResource(p, drop);
+                        b.spawnAfterBreak(s, level, p, ItemStack.EMPTY, false);
+                    }
+                    b.wasExploded(level, p, explosion);
+                }
+                level.removeBlock(p, false);
+            }
             Pos p = new Pos(i + random.nextInt(l - i + 1), j + random.nextInt(i1 - j + 1), k + random.nextInt(j1 - k + 1));
             level.levelEvent(null, 2008, p, 0);
         }
@@ -510,7 +540,7 @@ public class EnderDragon extends Mob implements Enemy {
     // ------------------------------------------------------------------ 피해·죽음
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         // 바닐라 EnderDragon.hurt: 무적 검사 없이 몸통으로 넘긴다(무적은 reallyHurt 의 LivingEntity.hurt 가 본다).
         // 파트에서 온 피해(hurtPart)면 그 파트로
         return hurt(pendingPart != null ? pendingPart : body, source, amount, attacker);
@@ -557,7 +587,7 @@ public class EnderDragon extends Mob implements Enemy {
         return source.explosion() || org.domi.furnace.server.entity.damage.DamageType.keyHasTag(source.type(), "always_hurts_ender_dragons");
     }
 
-    protected boolean reallyHurt(Damage source, float amount, Targetable attacker) { return super.hurtBy(source, amount, attacker); }
+    protected boolean reallyHurt(Damage source, float amount, Targetable attacker) { return super.hurtByBody(source, amount, attacker); }
 
     /** 엔드 수정이 부서졌다: 연결된 것이면 머리에 10 폭발 피해, 그리고 단계에 알린다. */
     public void onCrystalDestroyed(EndCrystal crystal, Pos pos, Damage source, Targetable destroyer) {
@@ -568,6 +598,7 @@ public class EnderDragon extends Mob implements Enemy {
 
     @Override
     public void kill() {
+        if (killEvent(Damage.GENERIC_KILL, null, java.util.List.of(), true).cancelled()) return;   // Paper: 소리는 꺼진 채로
         remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DIE);
         if (dragonFight != null) {
@@ -631,7 +662,15 @@ public class EnderDragon extends Mob implements Enemy {
 
         public void setPhase(int id) {
             if (current != null && id == current.id()) return;
-            if (current != null) current.end();
+            if (current != null) {
+                current.end();
+                // Paper: 끝낸 뒤에 이벤트(취소면 새 단계를 시작하지 않는다, 플러그인이 새 단계를 바꿀 수 있다). 처음 단계 지정(생성자)에는 내지 않는다.
+                if (level() != null) {
+                    int chosen = level().gameEvents().dragonChangePhase(EnderDragon.this, current.id(), id);
+                    if (chosen < 0) return;
+                    id = chosen >= DragonPhase.COUNT ? DragonPhase.HOLDING_PATTERN : chosen;
+                }
+            }
             current = getPhase(id);
             entityData.set(DATA_PHASE, id);
             current.begin();

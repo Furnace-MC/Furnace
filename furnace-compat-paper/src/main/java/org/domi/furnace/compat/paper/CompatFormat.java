@@ -29,6 +29,8 @@ public final class CompatFormat implements PluginFormat {
 
     private static final Logger LOG = LoggerFactory.getLogger("Furnace");
 
+    static { org.domi.furnace.compat.log.Log4jServerBridge.prepare(); }   // 플러그인이 log4j 를 처음 켤 때 Furnace 설정·문맥 하나를 쓰게(글자만 정한다)
+
     /** 이 호환 어댑터가 받아 주는 가장 높은 Bukkit API 버전(마인크래프트 1.21.1). */
     static final int SUPPORTED_MINOR = 21;
     static final int SUPPORTED_PATCH = 1;
@@ -87,7 +89,13 @@ public final class CompatFormat implements PluginFormat {
 
     /** 플러그인 onLoad·STARTUP onEnable 동안 Bukkit 에 월드를 감춘다(Paper 는 그때 월드를 아직 만들지 않았다). */
     @Override
-    public void beforePluginsLoad(org.domi.furnace.api.Furnace server) { Compat.hideWorldsForStartup(server); }
+    public void beforePluginsLoad(org.domi.furnace.api.Furnace server) {
+        org.domi.furnace.compat.log.Log4jServerBridge.ensure();   // 플러그인이 log4j-core 를 쓰면 onLoad 전에 서버 로그를 log4j 루트에 잇는다
+        Compat.hideWorldsForStartup(server);
+        // Paper 처럼 어떤 플러그인 클래스가 올라오기 전에 서버를 정한다. 서버는 메인 클래스를 초기화하며 올리므로(create 보다 앞),
+        // 정적 초기화에서 Bukkit 을 부르는 플러그인(WorldEdit PaperLib)이 첫 Bukkit 플러그인이면 여기서 정해 둬야 한다.
+        Bukkit.setServer(org.bukkit.craftbukkit.CraftServer.INSTANCE);
+    }
 
     /** STARTUP 플러그인을 다 켠 뒤, 스폰 청크 전에 Paper initWorld 순서로 월드를 드러내며 WorldInitEvent 를 보낸다. */
     @Override
@@ -95,7 +103,11 @@ public final class CompatFormat implements PluginFormat {
 
     /** 스폰 청크를 만든 뒤 WorldLoadEvent 를 보낸다(worldsInit 이 아직이면 먼저). */
     @Override
-    public void worldsReady(org.domi.furnace.api.Furnace server) { Compat.revealWorldsAfterStartup(server); }
+    public void worldsReady(org.domi.furnace.api.Furnace server) {
+        try (var primary = org.domi.furnace.compat.thread.PrimaryThread.enter()) {   // Paper: 월드 Init·Load 이벤트는 주 스레드에서
+            Compat.revealWorldsAfterStartup(server);
+        }
+    }
 
     /** Paper CraftServer.enablePlugins(STARTUP): 설정이 켜져 있으면(기본) 플러그인을 켜기 전에 서버 권한 파일을 읽는다. */
     @Override
@@ -138,6 +150,7 @@ public final class CompatFormat implements PluginFormat {
             // Paper: 부트스트랩 주인은 데이터 읽기(ReloadableServerResources.loadResources) 때, 일반 플러그인은 켠 뒤. Furnace 는 명령을 플러그인에 묶어 올리므로
             // 플러그인이 만들어진 뒤 같은 자리에서 부트스트랩 주인 → 일반 플러그인 순으로 부른다
             if (bootstrapped) org.domi.furnace.compat.lifecycle.LifecycleRunner.callReloadableRegistrarEvent(type, commands, io.papermc.paper.plugin.bootstrap.BootstrapContext.class, cause);
+            commands.setValid();   // 사건이 끝나면 등록기가 무효가 된다 — 다음 주인 몫에 다시 켠다(Paper 도 사건마다 켠다)
             org.domi.furnace.compat.lifecycle.LifecycleRunner.callReloadableRegistrarEvent(type, commands, org.bukkit.plugin.Plugin.class, cause);
         }
     }
@@ -358,6 +371,8 @@ public final class CompatFormat implements PluginFormat {
         PluginInit.expect(new PluginInit(adapter, pdf, context.logger(), context.dataFolder().toFile(), context.file().toFile(), context.classLoader()));
         try {
             io.papermc.paper.plugin.bootstrap.PluginBootstrap boot = bootstraps.bootstrapOf(d.name());
+            // 다시 읽은 플러그인: 시작 때의 부트스트래퍼는 옛 클래스로더의 것이라 옛 클래스로 플러그인을 만든다 — 쓰지 않고 메인 클래스로 만든다(가정: Paper 도 다시 읽기 때 부트스트래퍼를 다시 돌리지 않는다)
+            if (boot != null && boot.getClass().getClassLoader() != context.classLoader()) boot = null;
             if (boot != null) {
                 // Paper PaperServerPluginProvider.createInstance: 부트스트래퍼가 플러그인을 만든다(안 만들면 기본은 메인 클래스)
                 JavaPlugin made = boot.createPlugin(bootstraps.providerContext(pdf, context.configFolder().getParent(), context.file(), context.logger()));

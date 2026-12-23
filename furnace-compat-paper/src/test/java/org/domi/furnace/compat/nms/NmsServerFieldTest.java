@@ -138,8 +138,56 @@ class NmsServerFieldTest {
         int before = NmsServerFields.ticksUntilAutosave(mc);
         server.tick(5);
         int after = NmsServerFields.ticksUntilAutosave(mc);
-        assertTrue(before >= 0 && after >= 0 && after <= before, "남은 틱은 줄어들기만 한다(주기가 끝나면 다시 채워짐): " + before + " -> " + after);
+        assertEquals(before - 5, after, "Paper 처럼 틱마다 1씩 준다");
         assertFalse(NmsServerFields.isSaving(mc), "저장이 없는 동안은 거짓");
+    }
+
+    @Test
+    void playerCreditsFieldsFollowTheServerPlayer() {
+        var handle = ((org.bukkit.craftbukkit.entity.CraftPlayer) Compat.player(tp.player())).getHandle();
+        assertFalse(NmsServerFields.seenCredits(handle));
+        assertFalse(NmsServerFields.wonGame(handle));
+        NmsServerFields.seenCredits(handle, true);
+        assertTrue(NmsServerFields.seenCredits(handle));
+        assertTrue(Compat.player(tp.player()).hasSeenWinScreen(), "Bukkit 쪽도 같은 서버 값");
+        NmsServerFields.seenCredits(handle, false);
+        assertFalse(NmsServerFields.seenCredits(handle));
+    }
+
+    @Test
+    void tickRateManagerIsTheServersTickState() {
+        var m = MinecraftServer.getServer().tickRateManager();
+        assertSame(m, MinecraftServer.getServer().tickRateManager(), "서버 안에 하나");
+        var ts = org.domi.furnace.api.internal.Internals.get();
+        assertEquals(20.0F, m.tickrate());
+        assertEquals(50_000_000L, m.nanosecondsPerTick());
+        assertTrue(m.runsNormally());
+        assertFalse(m.stepGameIfPaused(3), "바닐라: 정지 중이 아니면 step 은 거짓");
+        try {
+            m.setFrozen(true);
+            assertTrue(m.isFrozen());
+            assertTrue(ts.tickFrozen(), "/tick freeze 와 같은 서버 상태");
+            assertFalse(m.runsNormally());
+            assertTrue(m.stepGameIfPaused(5));
+            assertEquals(5, m.frozenTicksToRun());
+            assertTrue(m.isSteppingForward());
+            assertTrue(m.stopStepping());
+            assertEquals(0, m.frozenTicksToRun());
+            assertFalse(m.stopStepping());
+        } finally {
+            m.setFrozen(false);
+        }
+        assertFalse(m.isFrozen());
+        m.setTickRate(10.0F);
+        try {
+            assertEquals(10.0F, ts.tickRate());
+            assertEquals(100_000_000L, m.nanosecondsPerTick());
+            assertEquals(100.0F, m.millisecondsPerTick());
+        } finally {
+            m.setTickRate(20.0F);
+        }
+        assertFalse(m.isSprinting());
+        assertFalse(m.stopSprinting());
     }
 
     @Test

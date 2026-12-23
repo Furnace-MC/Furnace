@@ -108,7 +108,9 @@ public class Sniffer extends Animal {
     public State getState() { return State.byId((Integer) entityData.get(DATA_STATE)); }
 
     private Sniffer setState(State state) {
+        State old = getState();
         entityData.set(DATA_STATE, state.id());   // 훅이 크기를 다시 잰다
+        if (old != state && level != null) level.gameEvents().snifferStateChange(this, old, state);
         return this;
     }
 
@@ -207,7 +209,7 @@ public class Sniffer extends Animal {
             for (ItemStack s : level.giftLoot("minecraft:gameplay/sniffer_digging", lootEntity(), head[0], head[1], head[2])) {
                 ItemEntity item = new ItemEntity(level, level.nextEntityId(), headBlock.x(), headBlock.y(), headBlock.z(), s);
                 item.setDefaultPickUpDelay();
-                level.addFreshEntity(item);
+                dropItemEntity(item);
             }
             playSound("entity.sniffer.drop_seed", 1.0F, 1.0F);
         }
@@ -236,12 +238,15 @@ public class Sniffer extends Animal {
 
     @Override
     public void spawnChildFromBreeding(ChunkLevel level, Animal partner) {
+        Integer xp = fertilizeEgg(partner);
+        if (xp != null && xp < 0) return;
         ItemStack egg = new ItemStack(ItemContext.id("minecraft:item", "sniffer_egg"), 1);
         ItemEntity item = new ItemEntity(level, level.nextEntityId(), x(), y(), z(), egg);
         item.setDefaultPickUpDelay();
-        finalizeBreeding(level, partner, null);
+        if (xp == null) finalizeBreeding(level, partner, null);
+        else finalizeBreeding(level, partner, null, null, xp);
         playSound("block.sniffer_egg.plop", 1.0F, (random.nextFloat() - random.nextFloat()) * 0.2F + 0.5F);
-        level.addFreshEntity(item);
+        dropItemEntity(item);
     }
 
     @Override

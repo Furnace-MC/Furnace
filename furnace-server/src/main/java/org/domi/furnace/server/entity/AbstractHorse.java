@@ -39,6 +39,8 @@ public abstract class AbstractHorse extends Animal {
     private int temper;
     /** 뒷발로 선 애니메이션(standAnim·standAnimO)과 점프 중 서기 미끄러짐(allowStandSliding) — 승객 위치에 쓴다. */
     protected float standAnim, standAnimO;
+    /** 먹기·입 벌리기 동작의 정도(0~1)와 지난 틱 값. 서버도 바닐라처럼 틱마다 셈한다(플러그인이 getEatAnim·getMouthAnim 으로 읽는다). */
+    private float eatAnim, eatAnimO, mouthAnim, mouthAnimO;
     protected boolean allowStandSliding;
     private UUID ownerUUID;
 
@@ -228,6 +230,7 @@ public abstract class AbstractHorse extends Animal {
 
     /** handleStartJump(power): 점프 시작 — 뒷발 서기·점프 소리(점프 자체는 클라이언트가 한다). */
     public void handleStartJump(int power) {
+        if (!level.gameEvents().horseJump(this, power >= 90 ? 1.0F : 0.4F + 0.4F * power / 90.0F)) return;   // HorseJumpEvent(바꾼 힘은 Paper 도 쓰지 않는다)
         allowStandSliding = true;
         standIfPossible();
         playSound("entity.horse.jump", 0.4F, 1.0F);
@@ -517,8 +520,18 @@ public abstract class AbstractHorse extends Animal {
             sprintCounter++;
             if (sprintCounter > 300) sprintCounter = 0;
         }
+        eatAnimO = eatAnim;
+        if (isEating()) {
+            eatAnim += (1.0F - eatAnim) * 0.4F + 0.05F;
+            if (eatAnim > 1.0F) eatAnim = 1.0F;
+        } else {
+            eatAnim += (0.0F - eatAnim) * 0.4F - 0.05F;
+            if (eatAnim < 0.0F) eatAnim = 0.0F;
+        }
         standAnimO = standAnim;
         if (isStanding()) {
+            eatAnim = 0.0F;
+            eatAnimO = eatAnim;
             standAnim += (1.0F - standAnim) * 0.4F + 0.05F;
             if (standAnim > 1.0F) standAnim = 1.0F;
         } else {
@@ -526,11 +539,19 @@ public abstract class AbstractHorse extends Animal {
             standAnim += (0.8F * standAnim * standAnim * standAnim - standAnim) * 0.6F - 0.05F;
             if (standAnim < 0.0F) standAnim = 0.0F;
         }
+        mouthAnimO = mouthAnim;
+        if (isMouthOpen()) {
+            mouthAnim += (1.0F - mouthAnim) * 0.7F + 0.05F;
+            if (mouthAnim > 1.0F) mouthAnim = 1.0F;
+        } else {
+            mouthAnim += (0.0F - mouthAnim) * 0.7F - 0.05F;
+            if (mouthAnim < 0.0F) mouthAnim = 0.0F;
+        }
     }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
-        boolean hurt = super.hurtBy(source, amount, attacker);
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
+        boolean hurt = super.hurtByBody(source, amount, attacker);
         if (hurt && random.nextInt(3) == 0) standIfPossible();
         return hurt;
     }

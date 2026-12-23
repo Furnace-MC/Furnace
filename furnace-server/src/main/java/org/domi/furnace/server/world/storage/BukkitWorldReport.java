@@ -1,5 +1,5 @@
 // Paper/Spigot 월드 가져오기 보고서. 가져온 것은 BukkitWorldImport 가 하고, 이 클래스는
-//  - 가져오지 않은 것(Bukkit 월드별 게임 규칙·날씨, 월드별 paper-world.yml, 모르는 파일)과
+//  - 가져오지 않은 것(월드별 paper-world.yml, 모르는 파일, 차원 폴더가 이미 있어 건너뛴 월드의 게임 규칙·날씨)과
 //  - 서버 폴더에 있는 추가 Bukkit 월드(Multiverse 등이 만든 <이름>/)와 어떻게 올리는지를
 // 첫 기동 때 한 번 furnace-world-import-report.txt 로 남기고 로그에 요약한다. 월드 파일은 읽기만 하고 바꾸지 않는다.
 package org.domi.furnace.server.world.storage;
@@ -71,8 +71,13 @@ public final class BukkitWorldReport {
         for (String f : new String[] {"bukkit.yml", "spigot.yml", "config/paper-global.yml", "paper.yml"}) {
             if (Files.isRegularFile(serverDir.resolve(f))) return true;
         }
-        return Files.isDirectory(universe.resolve(levelName + BukkitWorldImport.Dim.NETHER.worldSuffix))
-                || Files.isDirectory(universe.resolve(levelName + BukkitWorldImport.Dim.END.worldSuffix));
+        // 폴더가 있다는 것만으로는 모른다 — Furnace 도 같은 배치를 쓴다
+        for (BukkitWorldImport.Dim dim : BukkitWorldImport.Dim.values()) {
+            Path dat = universe.resolve(levelName + dim.worldSuffix).resolve(LevelStorage.LEVEL_DAT);
+            NbtCompound data = Files.isRegularFile(dat) ? readData(dat) : null;
+            if (data != null && !DimensionLevelDat.writtenByFurnace(data)) return true;
+        }
+        return false;
     }
 
     /** 파일을 쓰지 않는 분석(시험용으로 따로 둠). */
@@ -83,7 +88,11 @@ public final class BukkitWorldReport {
             if (!Files.isDirectory(bukkitWorld, LinkOption.NOFOLLOW_LINKS)) continue;
             String label = levelName + dim.worldSuffix;
             NbtCompound data = readData(bukkitWorld.resolve(LevelStorage.LEVEL_DAT));
-            if (data != null) {
+            if (data != null && DimensionLevelDat.writtenByFurnace(data)) continue;   // Furnace 가 쓰던 폴더
+            // 이번이나 전에 가져왔으면 규칙·시간·날씨도 함께 왔다(BukkitWorldImport.importState)
+            boolean taken = (dim == BukkitWorldImport.Dim.NETHER ? imported.nether() : imported.end()) == BukkitWorldImport.Outcome.IMPORTED
+                    || main.dimensionState.containsKey(dim.levelKey);
+            if (data != null && !taken) {
                 diffGameRules(label, data, main, lines);
                 if (data.getBoolean("raining") != main.raining || data.getBoolean("thundering") != main.thundering) {
                     lines.add(Lang.t("bukkitreport.weather", label, data.getBoolean("raining"), data.getBoolean("thundering")));
@@ -139,7 +148,7 @@ public final class BukkitWorldReport {
                 out.add(new ExtraWorld(name, null, Lang.t("bukkitreport.level-dat-unreadable")));
                 continue;
             }
-            if (data.contains(LevelData.FURNACE_WORLD)) continue;   // Furnace 가 만든 월드
+            if (data.contains(LevelData.FURNACE_WORLD) || DimensionLevelDat.writtenByFurnace(data)) continue;   // Furnace 가 만든 월드
             if (!WorldCreator.isValidName(name)) {   // 예외 문구를 읽지 않고 이름 규칙을 먼저 본다
                 out.add(new ExtraWorld(name, null, Lang.t("bukkitreport.bad-name")));
                 continue;

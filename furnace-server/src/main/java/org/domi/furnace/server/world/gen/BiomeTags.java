@@ -21,7 +21,11 @@ public final class BiomeTags {
     private BiomeTags() { }
 
     /** biome(예 "minecraft:desert") 가 tag(예 "minecraft:snow_golem_melts")에 속하나. */
-    public static boolean is(String biome, String tag) { return biome != null && CACHE.computeIfAbsent(tag, BiomeTags::load).contains(biome); }
+    public static boolean is(String biome, String tag) {
+        if (biome == null) return false;
+        java.util.List<String> packed = WorldgenPacks.current().biomeTag(tag);   // 데이터 팩을 겹친 태그(/reload 로 바뀐다)
+        return packed != null ? packed.contains(biome) : CACHE.computeIfAbsent(tag, BiomeTags::load).contains(biome);
+    }
 
     private static Set<String> load(String tag) {
         Set<String> out = new HashSet<>();
@@ -31,7 +35,7 @@ public final class BiomeTags {
 
     private static void add(Set<String> out, String tag) {
         String path = "worldgen/" + GameVersion.RESOURCE_TAG + "/tags/worldgen/biome/" + tag.substring("minecraft:".length()) + ".json";
-        try (InputStream in = BiomeTags.class.getClassLoader().getResourceAsStream(path)) {
+        try (InputStream in = org.domi.furnace.server.data.BuiltinResources.stream(path)) {
             if (in == null) throw new IllegalArgumentException("no such biome tag: " + tag);
             JsonObject j = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject();
             for (JsonElement v : j.getAsJsonArray("values")) {

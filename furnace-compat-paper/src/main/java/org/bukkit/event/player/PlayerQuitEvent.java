@@ -1,5 +1,7 @@
 package org.bukkit.event.player;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.bukkit.entity.Player;
@@ -9,14 +11,34 @@ public class PlayerQuitEvent extends PlayerEvent {
 
     private String quitMessage;
 
+    private final QuitReason reason;
+
     public PlayerQuitEvent(Player who, String quitMessage) {
+        this(who, quitMessage, QuitReason.DISCONNECTED);
+    }
+
+    public PlayerQuitEvent(Player who, String quitMessage, QuitReason reason) {
         super(who);
         this.quitMessage = quitMessage;
+        this.reason = reason == null ? QuitReason.DISCONNECTED : reason;
     }
+
+    /** Paper: 같은 메시지의 Component 형 생성자. */
+    public PlayerQuitEvent(Player who, @Nullable Component quitMessage, QuitReason reason) {
+        this(who, quitMessage == null ? null : LegacyComponentSerializer.legacySection().serialize(quitMessage), reason);
+    }
+
+    /** Paper: 연결이 끊긴 이유. */
+    public QuitReason getReason() { return reason; }
 
     public String getQuitMessage() { return quitMessage; }
 
     public void setQuitMessage(String quitMessage) { this.quitMessage = quitMessage; }
+
+    /** Paper: 같은 메시지의 Component 형(없으면 null). */
+    public @Nullable Component quitMessage() { return quitMessage == null ? null : LegacyComponentSerializer.legacySection().deserialize(quitMessage); }
+
+    public void quitMessage(@Nullable Component message) { quitMessage = message == null ? null : LegacyComponentSerializer.legacySection().serialize(message); }
 
     private static final HandlerList handlers = new HandlerList();
 

@@ -38,7 +38,7 @@ import org.domi.furnace.server.world.poi.PoiManager;
 import org.domi.furnace.server.world.poi.PoiTypes;
 
 @org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.animal.Bee")
-public class Bee extends Animal implements NeutralMob {
+public class Bee extends Animal implements NeutralMob, FlyingAnimal {
     public static final int DATA_FLAGS_ID = EntityDataIds.Bee_DATA_FLAGS_ID, DATA_REMAINING_ANGER_TIME = EntityDataIds.Bee_DATA_REMAINING_ANGER_TIME;
     public static final int TICKS_PER_FLAP = 2;   // Mth.ceil(1.4959966F)
     private static final int FLAG_ROLL = 2, FLAG_HAS_STUNG = 4, FLAG_HAS_NECTAR = 8;
@@ -174,10 +174,10 @@ public class Bee extends Animal implements NeutralMob {
     }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isInvulnerableTo(source)) return false;
         beePollinateGoal.stopPollinating();
-        return super.hurtBy(source, amount, attacker);
+        return super.hurtByBody(source, amount, attacker);
     }
 
     // ------------------------------------------------------------------ 틱
@@ -316,7 +316,8 @@ public class Bee extends Animal implements NeutralMob {
         setRolling(isRolling());
     }
 
-    private void setRolling(boolean v) { setFlag(FLAG_ROLL, rollingOverride != null ? rollingOverride : v); }
+    /** Paper Bee.setRolling: 구르기 표시(고정 값이 있으면 그 값). */
+    public void setRolling(boolean v) { setFlag(FLAG_ROLL, rollingOverride != null ? rollingOverride : v); }
 
     boolean isTooFarAway(Pos p) { return !closerThan(p, TOO_FAR_DISTANCE); }
 

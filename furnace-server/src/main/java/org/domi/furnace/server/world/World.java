@@ -60,7 +60,8 @@ public final class World {
     private volatile DimensionType dimensionType;
     private volatile Dimensions dimensions;
     /** 이 차원의 보더(바닐라 Level.worldBorder) — 네더는 중심을 좌표 비로 나눈다. 어느 스레드든 읽는다(보더 자체가 직렬화). */
-    private final WorldBorder border;
+    private volatile WorldBorder border;
+    private volatile boolean ownBorder;
     /** 오버월드 보더를 따라가는 고리(오버월드가 아니고 서버에 붙었을 때). 떼어 낼 때 쓴다. */
     private volatile WorldBorder.Delegate borderFollow;
 
@@ -76,6 +77,8 @@ public final class World {
     public static final class Subscription {
         /** 소유 region 스레드가 쓴다. 이웃 region 의 빛 가장자리 판정이 읽으므로 volatile. */
         volatile boolean ready;
+        /** 이 플레이어가 이 청크를 받았다고 플러그인에게 알릴 때가 지났다(PlayerChunkLoadEvent 는 청크마다 한 번 — 다시 보내기는 이 값을 물려받는다). */
+        volatile boolean received;
         final List<Packet> pending = new ArrayList<>();
     }
 
@@ -124,7 +127,26 @@ public final class World {
         this.border = new WorldBorder(type.coordinateScale());
         this.worldSource = worldSource;
         var noise = org.domi.furnace.server.world.gen.NoiseWorldSource.of(worldSource);
-        if (noise != null) noise.bindLevelServices(this::levelServices);   // 구조물 몹 finalizeSpawn 의 난이도·시간(T-221)
+        if (noise != null) {
+            noise.bindLevelServices(this::levelServices);   // 구조물 몹 finalizeSpawn 의 난이도·시간(T-221)
+            noise.structureEngine().startGate(new org.domi.furnace.server.world.gen.structure.StructureEngine.StartGate() {
+                @Override public boolean active() { return levelServices().gameEvents().wantsStructureStart(); }
+
+                @Override public boolean allow(org.domi.furnace.server.world.gen.structure.StructureStart start) {
+                    return levelServices().gameEvents().structureStart(dimension(), start);
+                }
+            });
+            noise.structureEngine().placeGate(new org.domi.furnace.server.world.gen.structure.StructureEngine.PlaceGate() {
+                @Override public boolean active() { return levelServices().gameEvents().wantsStructureGenerate(); }
+
+                @Override
+                public org.domi.furnace.server.world.gen.structure.template.PlaceHook open(org.domi.furnace.server.world.gen.feature.FeatureWorldView view,
+                        org.domi.furnace.server.world.gen.structure.StructureStart start, org.domi.furnace.api.event.world.StructureGenerateEvent.Cause cause,
+                        org.domi.furnace.server.world.gen.structure.BoundingBox box, int cx, int cz) {
+                    return levelServices().gameEvents().structureGenerate(dimension(), view, start, cause, box, cx, cz);
+                }
+            });
+        }
         this.ioPool = ioPool;
         this.ioLanes = ioPool == null ? null : new org.domi.furnace.server.world.anvil.IoLanes(ioPool, IO_LANES);
         this.genPool = genPool;
@@ -142,7 +164,7 @@ public final class World {
                 : new Regionizer(this, pool, sectionShift, mergeRadius, tickNanos);
         this.closeHook = regionizer::close;
         if (scheduler instanceof org.domi.furnace.server.sched.FurnaceSchedulerImpl impl) {
-            if (type == DimensionType.OVERWORLD) impl.installRouter((cx, cz) -> chunkScheduler(cx, cz), closeHook);
+            if (type.sameLevel(DimensionType.OVERWORLD)) impl.installRouter((cx, cz) -> chunkScheduler(cx, cz), closeHook);
             else impl.addCloseHook(closeHook);
         }
     }
@@ -212,6 +234,13 @@ public final class World {
     /** 내렸는가(다시 쓰지 않는다). */
     public boolean isUnloaded() { return unloaded; }
 
+    /** 플러그인 틱 구역(API TickZones)의 이 차원 몫 — 바꾸는 쪽은 통째로 갈아 끼우고, region 틱은 머리에서 한 번 읽는다. */
+    private volatile TickZoneSet tickZones = TickZoneSet.EMPTY;
+
+    public TickZoneSet tickZones() { return tickZones; }
+
+    public void tickZones(TickZoneSet zones) { this.tickZones = zones == null ? TickZoneSet.EMPTY : zones; }
+
     /**
      * 추가 월드 내리기의 마지막 단계: 게임 틱을 끄고 region 작업 스레드를 닫고 스케줄러 종료 훅에서 뗀다. 저장은 부르는 쪽이 먼저 끝낸다.
      * 이 뒤 이 월드에 넣는 작업은 받아들여지지 않는다.
@@ -280,6 +309,17 @@ public final class World {
     /** 이 차원의 보더(바닐라 ServerLevel.getWorldBorder). */
     public WorldBorder border() { return border; }
 
+    /** 자기 보더를 갖는 추가 월드인가(Paper). 아니면 바닐라처럼 오버월드 보더를 따라간다. */
+    public boolean hasOwnBorder() { return ownBorder; }
+
+    /** 추가 월드에 저장된 자기 보더를 단다 — 서버에 붙이기(attachWorld) 전에. */
+    public void ownBorder(WorldBorder.Settings saved) {
+        WorldBorder b = WorldBorder.standalone(dimensionType.coordinateScale());
+        b.applySettings(saved);
+        this.border = b;
+        this.ownBorder = true;
+    }
+
     /** 오버월드 보더를 따라가는 고리(없으면 null). ServerCore 가 붙이고 뗀다. */
     public WorldBorder.Delegate borderFollow() { return borderFollow; }
 
@@ -298,11 +338,11 @@ public final class World {
 
     /**
      * 다른 차원과 서버 상태를 공유한다(Dimensions.register): 접속자 목록(탭 목록은 차원과 무관), 월드 시계(바닐라 DerivedLevelData —
-     * 네더·엔드의 시간·날씨 데이터는 오버월드 것), 엔티티 id 공간.
+     * 네더·엔드의 시간·날씨 데이터는 오버월드 것. 자기 시계를 받은 추가 월드는 빼고), 엔티티 id 공간.
      */
     void shareServerState(World overworld) {
         this.online = overworld.online;
-        this.clock = overworld.clock;
+        if (!ownClock) this.clock = overworld.clock;
         this.entityIds = overworld.entityIds;
     }
 
@@ -317,6 +357,7 @@ public final class World {
         for (long k : f.sortedKeys()) {
             ChunkPos cp = new ChunkPos(ForcedChunks.xOf(k), ForcedChunks.zOf(k));
             runAtChunk(cp, r -> r.loadChunk(cp));
+            loadLevel31Ring(cp.x(), cp.z(), cp.x(), cp.z());
         }
     }
 
@@ -358,9 +399,18 @@ public final class World {
         return c == null ? null : c.loadToken();
     }
 
-    void putChunk(int cx, int cz, ChunkColumn c) { chunks.put(mapKey(Regionizer.chunkKey(cx, cz)), c); }
+    void putChunk(int cx, int cz, ChunkColumn c) {
+        chunks.put(mapKey(Regionizer.chunkKey(cx, cz)), c);
+        chunkSetVersion.incrementAndGet();
+    }
 
-    void removeChunk(int cx, int cz) { chunks.remove(mapKey(Regionizer.chunkKey(cx, cz))); }
+    /** 로드된 청크 집합이 바뀔 때마다 는다(Region.readyLevel 기억을 버리는 신호). 여러 region 스레드가 올리므로 원자적으로. */
+    final java.util.concurrent.atomic.AtomicLong chunkSetVersion = new java.util.concurrent.atomic.AtomicLong();
+
+    void removeChunk(int cx, int cz) {
+        chunks.remove(mapKey(Regionizer.chunkKey(cx, cz)));
+        chunkSetVersion.incrementAndGet();
+    }
 
     CompletableFuture<ChunkColumn> loadingChunk(long key) { return loading.get(mapKey(key)); }
 
@@ -549,6 +599,11 @@ public final class World {
         return regionizer.forEachRegion(task);
     }
 
+    /** {@link #forEachRegion} 과 같되 이 스레드가 이미 가진 region 은 그 자리에서 돌린다(부른 쪽이 기다려야 하는 읽기). */
+    public List<CompletableFuture<Void>> forEachRegionOwnedNow(java.util.function.Consumer<Region> task) {
+        return regionizer.forEachRegionOwnedNow(task);
+    }
+
     /** 그 청크 주인 region 에서 도는 스케줄러(플러그인 region 스케줄러). */
     public org.domi.furnace.api.sched.TaskScheduler chunkScheduler(int cx, int cz) { return new ChunkScheduler(cx, cz); }
 
@@ -679,6 +734,18 @@ public final class World {
         return all;
     }
 
+    // 플러그인이 저장하지 말라고 한 청크(World#setChunkSaving). 비어 있는 동안은 저장 길에 값 하나 읽기만 더해진다. 디스크에 남기지 않는다.
+    private final java.util.Set<ChunkPos> unsavedChunks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    public boolean chunkSaving(int cx, int cz) { return unsavedChunks.isEmpty() || !unsavedChunks.contains(new ChunkPos(cx, cz)); }
+
+    /** 끄면 그 청크의 블록·엔티티·POI 를 디스크에 쓰지 않는다. 다시 켜면 지금 상태가 다음 저장에 실린다. 아무 스레드. */
+    public void chunkSaving(int cx, int cz, boolean save) {
+        ChunkPos cp = new ChunkPos(cx, cz);
+        if (!save) unsavedChunks.add(cp);
+        else if (unsavedChunks.remove(cp)) runAtChunk(cp, r -> r.markForSave(cp));
+    }
+
     /** owner 스레드서 스냅샷 뜬 뒤 IO 레인서 .mca write. worldSource가 AnvilWorldSource일 때만. */
     public void saveChunkAsync(ChunkSnapshot snap) {
         saveChunkAsync(snap, null);
@@ -690,6 +757,7 @@ public final class World {
      */
     public void saveChunkAsync(ChunkSnapshot snap, ChunkColumn col) {
         if (!(worldSource instanceof AnvilWorldSource anvil)) return;
+        if (!chunkSaving(snap.chunkX(), snap.chunkZ())) return;
         if (snap.light() != null && virtualLights.affects(snap.chunkX(), snap.chunkZ())) snap = snap.withoutLight();   // 가짜 빛은 디스크에 남기지 않는다
         final ChunkSnapshot snapF = snap;
         int cx = snap.chunkX(), cz = snap.chunkZ();
@@ -704,7 +772,7 @@ public final class World {
             boolean ok;
             try {
                 byte[] bytes = NbtIo.toBytes(anvil.codec().toNbt(snapF), "");
-                ok = runWithRetry(() -> anvil.store().writeChunk(cx, cz, bytes), Lang.t("world.what-chunk-save", cx, cz));
+                ok = runWithRetry(() -> anvil.store().writeChunk(cx, cz, bytes), Lang.t("world.what-chunk-save", cx, cz), e -> reportSaveError("chunk", cx, cz, e));
             } catch (Exception e) {
                 org.slf4j.LoggerFactory.getLogger(World.class).error(Lang.t("world.chunk-serialize-failed", cx, cz), e);
                 ok = false;
@@ -861,6 +929,7 @@ public final class World {
         if (prev != Long.MIN_VALUE && now - prev < Math.max(1, autosaveTicks / 2)) return;
         if (!lastDiskLog.compareAndSet(prev, now)) return;
         if (!(worldSource instanceof AnvilWorldSource anvil) || ioPool == null) return;
+        if (anvil.store().backend() != null) return;   // 플러그인 저장 백엔드 — 디스크 크기가 뜻이 없다
         long[] lane = ioLanes == null ? new long[2] : ioLanes.drainStats();
         java.nio.file.Path dir = anvil.store().regionDir();
         ioPool.execute(() -> {
@@ -888,11 +957,19 @@ public final class World {
         return ioLanes == null ? Runnable::run : ioLanes.lane(chunkX, chunkZ);
     }
 
+    /** 끝내 못 쓴 저장을 플러그인에 알린다(Paper RegionFileStorage.write 자리). 파일 스레드에서 부른다. */
+    private void reportSaveError(String what, int chunkX, int chunkZ, Exception error) {
+        levelServices.gameEvents().internalError("Failed to save " + what + " " + chunkX + "," + chunkZ + " in " + dimension(), error, true);
+    }
+
     @FunctionalInterface
     interface IoAction { void run() throws Exception; }
 
     /** 실패하면 saveRetryBackoffMs 만큼 기다리며 재시도. 끝내 실패하면 false. 같은 레인에서 기다리므로 뒤 작업이 앞지르지 않는다. */
-    static boolean runWithRetry(IoAction action, String what) {
+    static boolean runWithRetry(IoAction action, String what) { return runWithRetry(action, what, null); }
+
+    /** gaveUp 은 끝내 실패했을 때 마지막 오류를 받는다(없으면 null). */
+    static boolean runWithRetry(IoAction action, String what, java.util.function.Consumer<Exception> gaveUp) {
         long[] backoff = saveRetryBackoffMs;
         for (int attempt = 0; ; attempt++) {
             try {
@@ -902,6 +979,7 @@ public final class World {
                 var log = org.slf4j.LoggerFactory.getLogger(World.class);
                 if (attempt >= backoff.length) {
                     log.error(Lang.t("world.save-gave-up", what, attempt + 1), e);
+                    if (gaveUp != null) gaveUp.accept(e);
                     return false;
                 }
                 log.warn(Lang.t("world.save-retry", what, attempt + 1, backoff[attempt], e.toString()));
@@ -948,25 +1026,131 @@ public final class World {
      * 예외로 끝난다(바닐라처럼 실패한 future). 아무 스레드.
      */
     public CompletableFuture<NbtCompound> readStoredAsync(int kind, int chunkX, int chunkZ) {
+        return readStoredBytesAsync(kind, chunkX, chunkZ).thenApply(b -> {
+            try {
+                return b == null ? null : NbtIo.read(b);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+    }
+
+    /** {@link #readStoredAsync} 와 같고 NBT 로 풀지 않은 바이트(NMS shim — 월드 지역 파일의 청크 스트림). */
+    public CompletableFuture<byte[]> readStoredBytesAsync(int kind, int chunkX, int chunkZ) {
         if (!(worldSource instanceof AnvilWorldSource anvil)) return CompletableFuture.completedFuture(null);
-        org.domi.furnace.server.world.anvil.RegionFileStore store = switch (kind) {
+        org.domi.furnace.server.world.anvil.RegionFileStore store = storedStore(anvil, kind);
+        if (store == null) return CompletableFuture.completedFuture(null);
+        Object lock = storedLock(anvil, kind, chunkX, chunkZ);
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                checkStoredOpen();
+                if (lock == null) return store.readChunk(chunkX, chunkZ);
+                synchronized (lock) { return store.readChunk(chunkX, chunkZ); }
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }, ioLane(chunkX, chunkZ));
+    }
+
+    /** 그 저장소의 디스크에 지금 이 청크가 있는가(바닐라 RegionFile#hasChunk — IO 레인에 선 저장은 세지 않는다). 아무 스레드. */
+    public boolean hasStored(int kind, int chunkX, int chunkZ) throws java.io.IOException {
+        if (!(worldSource instanceof AnvilWorldSource anvil)) return false;
+        checkStoredOpen();
+        org.domi.furnace.server.world.anvil.RegionFileStore store = storedStore(anvil, kind);
+        return store != null && store.hasChunk(chunkX, chunkZ);
+    }
+
+    /** 그 저장소에서 이 청크가 드는 지역 파일의 자리(파일이 아직 없어도). 디스크에 저장하지 않거나 내린 월드면 null. 아무 스레드. */
+    public java.nio.file.Path storedRegionFile(int kind, int chunkX, int chunkZ) {
+        if (unloaded || !(worldSource instanceof AnvilWorldSource anvil)) return null;
+        org.domi.furnace.server.world.anvil.RegionFileStore store = storedStore(anvil, kind);
+        return store == null ? null : store.regionFile(chunkX, chunkZ);
+    }
+
+    /**
+     * 내린 월드의 저장소는 닫혀 있다 — 다시 열면 같은 폴더를 다시 불러온 월드와 파일을 따로 쥐어 섹터 표가 어긋나므로 거절한다. IO 레인 안에서 부른다: 내리기는 표시를 세운 뒤
+     * 레인을 비우고 저장소를 닫으므로, 표시 전에 지난 작업은 닫기 전에 끝난다.
+     */
+    private void checkStoredOpen() throws java.io.IOException {
+        if (unloaded) throw new java.io.IOException("unloaded world: " + dimension());
+    }
+
+    private static org.domi.furnace.server.world.anvil.RegionFileStore storedStore(AnvilWorldSource anvil, int kind) {
+        return switch (kind) {
             case STORED_CHUNK -> anvil.store();
             case STORED_POI -> anvil.poiStore();
             case STORED_ENTITIES -> anvil.entityStore();
             default -> throw new IllegalArgumentException("stored kind " + kind);
         };
+    }
+
+    /** 덧붙이기(읽고·쓰기)와 엇갈리지 않게 쥐는 잠금(청크 저장소는 레인만으로 충분해 null). */
+    private static Object storedLock(AnvilWorldSource anvil, int kind, int chunkX, int chunkZ) {
+        return kind == STORED_POI ? anvil.poiLock(chunkX, chunkZ) : kind == STORED_ENTITIES ? anvil.entityLock(chunkX, chunkZ) : null;
+    }
+
+    /**
+     * 바닐라 RegionFileStorage#write(NMS shim — 플러그인이 월드 저장 파일을 직접 고친다): 그 청크의 저장된 NBT 바이트를 통째로 바꾼다. null 이면 지운다. 그 파일의
+     * IO 레인에서 앞선 저장 뒤에 쓰고, 뒤에 넣은 저장·읽기는 이 뒤에 선다. 올라와 있는 청크는 바뀌지 않으며 다음 저장이 다시 덮는다(바닐라와 같다). 저장소가 없는
+     * 월드면 아무것도 하지 않고, 쓰기 실패는 예외로 끝난다. 아무 스레드.
+     */
+    public CompletableFuture<Void> writeStoredAsync(int kind, int chunkX, int chunkZ, byte[] bytes) {
+        if (!(worldSource instanceof AnvilWorldSource anvil)) return CompletableFuture.completedFuture(null);
+        org.domi.furnace.server.world.anvil.RegionFileStore store = storedStore(anvil, kind);
         if (store == null) return CompletableFuture.completedFuture(null);
-        Object lock = kind == STORED_POI ? anvil.poiLock(chunkX, chunkZ) : kind == STORED_ENTITIES ? anvil.entityLock(chunkX, chunkZ) : null;
-        return CompletableFuture.supplyAsync(() -> {
+        Object lock = storedLock(anvil, kind, chunkX, chunkZ);
+        return CompletableFuture.runAsync(() -> {
             try {
-                byte[] bytes;
-                if (lock == null) bytes = store.readChunk(chunkX, chunkZ);
-                else synchronized (lock) { bytes = store.readChunk(chunkX, chunkZ); }
-                return bytes == null ? null : NbtIo.read(bytes);
+                checkStoredOpen();
+                if (lock == null) putStored(store, chunkX, chunkZ, bytes);
+                else synchronized (lock) { putStored(store, chunkX, chunkZ, bytes); }
             } catch (java.io.IOException e) {
                 throw new java.io.UncheckedIOException(e);
             }
         }, ioLane(chunkX, chunkZ));
+    }
+
+    private static void putStored(org.domi.furnace.server.world.anvil.RegionFileStore store, int chunkX, int chunkZ, byte[] bytes) throws java.io.IOException {
+        if (bytes == null) store.clearChunk(chunkX, chunkZ);
+        else store.writeChunk(chunkX, chunkZ, bytes);
+    }
+
+    /** 바닐라 RegionFileStorage#flush: 지금까지 레인에 넣은 저장이 끝난 뒤 그 저장소의 열린 파일을 디스크에 내린다. 아무 스레드. */
+    public CompletableFuture<Void> flushStoredAsync(int kind) {
+        if (!(worldSource instanceof AnvilWorldSource anvil)) return CompletableFuture.completedFuture(null);
+        org.domi.furnace.server.world.anvil.RegionFileStore store = storedStore(anvil, kind);
+        if (store == null) return CompletableFuture.completedFuture(null);
+        return ioBarrier().thenRunAsync(() -> {
+            try {
+                checkStoredOpen();
+                store.flush();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }, ioDecodeExecutor());
+    }
+
+    /** {@link #readStoredViewAsync} 의 결과. loaded 면 월드에 올라와 있다(view 는 null). */
+    public record StoredView(boolean loaded, ChunkReadView view) {}
+
+    /**
+     * 저장된 다 만든 청크의 내용을 월드에 올리지 않고 읽는다(region·티켓·이벤트·엔티티 없음). 주인 region 이 있으면 그 작업 안에서 로드 여부를 본다 — 내리는 중인 청크는
+     * 같은 region 작업이 저장을 레인에 넣은 뒤에야 "없음"으로 보이므로 그 뒤에 선 읽기가 옛 내용을 읽지 않는다. 아무 스레드.
+     */
+    public CompletableFuture<StoredView> readStoredViewAsync(int chunkX, int chunkZ) {
+        ChunkPos cp = new ChunkPos(chunkX, chunkZ);
+        CompletableFuture<Boolean> loaded = submitAtOwnedChunk(cp, r -> r.chunkLoaded(cp));
+        if (loaded == null) return readStoredColumn(chunkX, chunkZ);
+        return loaded.thenCompose(on -> on ? CompletableFuture.completedFuture(new StoredView(true, null)) : readStoredColumn(chunkX, chunkZ));
+    }
+
+    private CompletableFuture<StoredView> readStoredColumn(int chunkX, int chunkZ) {
+        if (!(worldSource instanceof AnvilWorldSource anvil)) return CompletableFuture.completedFuture(new StoredView(false, null));
+        return anvil.readStoredColumnAsync(chunkX, chunkZ, ioLane(chunkX, chunkZ), ioDecodeExecutor()).thenApply(col -> {
+            if (col == null) return new StoredView(false, null);
+            col.promotePendingBlockEntities(chunkX, chunkZ, true);   // 블록 엔티티 칸(불러오기 길의 설치 앞 단계와 같다)
+            return new StoredView(false, col.publishReadView(chunkX, chunkZ));   // 이 컬럼은 아무도 쥐지 않는다 — 이 스레드가 주인
+        });
     }
 
     /** 그 청크의 엔티티 묶음을 IO 레인에서 읽는다(없거나 저장소가 없으면 null 로 끝난다). */
@@ -977,6 +1161,8 @@ public final class World {
                 synchronized (anvil.entityLock(chunkX, chunkZ)) {
                     return anvil.readEntities(chunkX, chunkZ);
                 }
+            } catch (org.domi.furnace.server.world.anvil.StorageBackendException e) {
+                throw e;   // 플러그인 백엔드: 빈 엔티티로 올려 덮어쓰지 않게 실패로 넘긴다(Region.loadEntities)
             } catch (Exception e) {
                 org.slf4j.LoggerFactory.getLogger(World.class).error(Lang.t("world.entity-read-failed", chunkX, chunkZ), e);
                 return null;
@@ -986,13 +1172,13 @@ public final class World {
 
     /** owner 스레드서 만든 엔티티 묶음을 IO 레인서 entities/ 에 쓴다. 엔티티는 자동 저장마다 다시 쓰므로 되돌리기 없이 재시도만. */
     public void saveEntitiesAsync(int chunkX, int chunkZ, NbtCompound root) {
-        if (!(worldSource instanceof AnvilWorldSource anvil) || anvil.entityStore() == null) return;
+        if (!(worldSource instanceof AnvilWorldSource anvil) || anvil.entityStore() == null || !chunkSaving(chunkX, chunkZ)) return;
         ioLane(chunkX, chunkZ).execute(() -> {
             boolean ok = runWithRetry(() -> {
                 synchronized (anvil.entityLock(chunkX, chunkZ)) {   // 덧붙이기(읽고·쓰기)와 엇갈리지 않게
                     anvil.writeEntities(chunkX, chunkZ, root);
                 }
-            }, Lang.t("world.what-entity-save", chunkX, chunkZ));
+            }, Lang.t("world.what-entity-save", chunkX, chunkZ), e -> reportSaveError("entities of chunk", chunkX, chunkZ, e));
             if (!ok) saveFailures.incrementAndGet();
         });
     }
@@ -1001,7 +1187,7 @@ public final class World {
     public void savePoiAsync(int chunkX, int chunkZ, NbtCompound root) {
         if (!(worldSource instanceof AnvilWorldSource anvil) || anvil.poiStore() == null) return;
         ioLane(chunkX, chunkZ).execute(() -> {
-            boolean ok = runWithRetry(() -> anvil.writePoi(chunkX, chunkZ, root), Lang.t("world.what-poi-save", chunkX, chunkZ));
+            boolean ok = runWithRetry(() -> anvil.writePoi(chunkX, chunkZ, root), Lang.t("world.what-poi-save", chunkX, chunkZ), e -> reportSaveError("poi of chunk", chunkX, chunkZ, e));
             if (!ok) saveFailures.incrementAndGet();
         });
     }
@@ -1060,15 +1246,21 @@ public final class World {
     public boolean autosaveEnabled() { return autosaveEnabled; }
 
     public void autosaveEnabled(boolean v) { autosaveEnabled = v; }
-    public void worldDir(java.nio.file.Path dir) { this.worldDir = dir; }
+    public void worldDir(java.nio.file.Path dir) {
+        this.worldDir = dir;
+        // 구조물 생성도 이 월드의 템플릿 저장소를 쓴다(바닐라 StructureTemplateManager 하나를 구조물 블록·/place·생성기가 함께 본다)
+        var gen = org.domi.furnace.server.world.gen.NoiseWorldSource.of(worldSource);
+        if (dir != null && gen != null) gen.structureEngine().templateManager(
+                org.domi.furnace.server.world.gen.structure.template.TemplateManager.forWorld(dir, gen.structureEngine().blocks()));
+    }
 
-    // 이 차원의 저장 뿌리(region·data 의 기준 폴더). 기본 세 차원은 주 월드 폴더(worldDir)와 같고, 추가 월드는 <이름>/ 이다.
+    // 이 차원의 저장 뿌리(region·data 의 기준 폴더). 오버월드는 주 월드 폴더(worldDir), 네더·엔드는 <level>_nether/·<level>_the_end/, 추가 월드는 <이름>/ 이다.
     // worldDir 는 서버 공용 데이터(playerdata·stats·advancements·generated 구조물) 자리라 추가 월드도 주 월드 폴더를 가리킨다.
     private volatile java.nio.file.Path levelRoot;
 
     public void levelRoot(java.nio.file.Path dir) { this.levelRoot = dir; }
 
-    /** 이 차원의 저장 뿌리 — 추가 월드는 <이름>/, 기본 차원은 worldDir. */
+    /** 이 차원의 저장 뿌리 — 오버월드가 아니면 그 월드 이름의 폴더. 안 정했으면 worldDir. */
     public java.nio.file.Path levelRoot() { var r = levelRoot; return r != null ? r : worldDir; }
 
     private final org.domi.furnace.server.light.VirtualLights virtualLights = new org.domi.furnace.server.light.VirtualLights();
@@ -1116,6 +1308,17 @@ public final class World {
     public void defaultSpawn(SpawnPoint spawn) {
         this.defaultSpawn = spawn;
         if (spawnChunks) refreshSpawnTicket();   // 바닐라 setDefaultSpawnPos: 옛 START 티켓을 놓고 새 자리에 다시 건다
+    }
+
+    private volatile boolean ownSpawn;
+
+    /** 주 월드의 네더·엔드가 오버월드 스폰을 따라가지 않고 자기 스폰을 가졌는가(플러그인이 이 월드 스폰을 바꿨을 때). */
+    public boolean hasOwnSpawn() { return ownSpawn; }
+
+    /** 이 월드만의 스폰을 단다(오버월드 스폰을 바꿔도 따라가지 않는다). */
+    public void ownSpawn(SpawnPoint spawn) {
+        ownSpawn = true;
+        defaultSpawn(spawn);
     }
 
     // ------------------------------------------------------------------ 스폰 청크(바닐라 ServerLevel.setDefaultSpawnPos 의 START 티켓)
@@ -1213,6 +1416,25 @@ public final class World {
     private volatile WorldClock clock = new WorldClock();
 
     public WorldClock clock() { return clock; }
+
+    private volatile boolean ownClock;
+
+    /** 이 월드가 오버월드와 따로 흐르는 시계를 가졌는가(추가 월드, 플러그인이 시간·날씨를 바꾼 네더·엔드). */
+    public boolean hasOwnClock() { return ownClock; }
+
+    /** 이 월드만의 시계를 단다. */
+    public void ownClock(WorldClock c) {
+        ownClock = true;
+        clock = c;
+    }
+
+    // 게임 규칙(월드마다 — Paper ServerLevel.getGameRules). 추가 월드는 WorldManager 가, 기본 세 차원은 ServerCore 가 단다.
+    private volatile GameRules gameRules;
+
+    /** 이 월드의 게임 규칙(서버에 아직 안 붙었으면 null). */
+    public GameRules gameRules() { return gameRules; }
+
+    public void gameRules(GameRules r) { this.gameRules = r; }
 
     /** 바닐라 Level.skyDarken 칸 — {@link #updateSkyBrightness}가 매 전역 틱 정한다(첫 틱 전은 바닐라 초기값 0). 아무 스레드가 읽는다. */
     private volatile int skyDarken = 0;
@@ -1365,7 +1587,23 @@ public final class World {
     @org.domi.furnace.server.port.PortAnyThread
     public org.domi.furnace.server.block.LevelServices levelServices() { return levelServices; }
 
+    /** Paper ServerLevel.save 맨 앞의 WorldSaveEvent. 부른 스레드에서 부른다(전역·플러그인 스레드). */
+    public void fireWorldSave() { levelServices.gameEvents().worldSave(dimension()); }
+
     public void levelServices(org.domi.furnace.server.block.LevelServices s) { this.levelServices = s; }
+
+    private final org.domi.furnace.server.net.io.nbt.NbtCompound memoryValues = new org.domi.furnace.server.net.io.nbt.NbtCompound();
+    private volatile org.domi.furnace.server.world.storage.LevelData valuesOwner;
+
+    /** 이 월드 PDC 가 저장될 level.dat(Paper: PrimaryLevelData 가 있는 월드만 — 오버월드·추가 월드). 없으면 메모리에만 둔다. */
+    public void bukkitValuesOwner(org.domi.furnace.server.world.storage.LevelData d) { this.valuesOwner = d; }
+
+    /** 월드 PDC 를 어느 스레드에서든 고친다(Paper CraftWorld 의 PDC 는 보통 맵). */
+    public void editBukkitValues(java.util.function.Consumer<org.domi.furnace.server.net.io.nbt.NbtCompound> edit) {
+        var o = valuesOwner;
+        var tag = o != null ? o.bukkitValues() : memoryValues;
+        synchronized (tag) { edit.accept(tag); }
+    }
 
     private volatile WorldDifficulty difficultyState;
 
@@ -1664,11 +1902,12 @@ public final class World {
      */
     private CompletableFuture<byte[]> startBodySerialization(ChunkPos cp, ChunkColumn col, boolean speculative, boolean prefetchPath) {
         // 스냅샷(약 390KB)은 본문 직렬화에만 쓰므로 컬럼에 붙들어 두지 않는다 — 본문 캐시가 그 뒤를 대신한다.
-        ChunkSnapshot snapshot = ChunkSnapshot.of(cp.x(), cp.z(), col);
+        ChunkSnapshot snapshot = ChunkSnapshot.forClient(cp.x(), cp.z(), col);
         bodySnapshots.incrementAndGet();
         // 스냅샷과 같은 동기 구간에서 수정 카운터를 잡는다 — 풀 직렬화가 도는 동안 편집이 끼면
-        // 카운터가 달라져 낡은 본문을 캐시에 넣지 않는다.
+        // 카운터가 달라져 낡은 본문을 캐시에 넣지 않는다. 사용자 블록 모양 세대도 같이(등록이 바뀌면 넣지 않는다).
         long version = col.modCount();
+        int looks = org.domi.furnace.server.block.CustomBlockHooks.epoch();
         BodyJob f = new BodyJob(speculative);
         col.inflightSerializedBody(f);
         // 결과(성공·실패)는 주인 스레드 태스크 안에서 진행 표시를 내린 뒤 완료한다 — 그 뒤 요청이 끝난(실패한)
@@ -1694,7 +1933,7 @@ public final class World {
             return submitAtChunk(cp, r2 -> {
                 if (ChunkTrace.ON && traceSer[1] != 0L) ChunkTrace.nanos("hop.ser", System.nanoTime() - traceSer[1]);
                 if (col.inflightSerializedBody() == f) col.inflightSerializedBody(null);
-                if (ex == null && col.modCount() == version) col.cachedSerializedBody(body);
+                if (ex == null && col.modCount() == version && org.domi.furnace.server.block.CustomBlockHooks.epoch() == looks) col.cachedSerializedBody(body, looks);
                 return body;
             }).whenComplete((body2, ex2) -> {
                 if (ex != null) f.completeExceptionally(ex);
@@ -1776,7 +2015,8 @@ public final class World {
             col.lightWaits(0);
             try {
                 bodySnapshots.incrementAndGet();
-                col.cachedSerializedBody(serializeChunkBody(ChunkSnapshot.of(cp.x(), cp.z(), col)));
+                int looks = org.domi.furnace.server.block.CustomBlockHooks.epoch();
+                col.cachedSerializedBody(serializeChunkBody(ChunkSnapshot.forClient(cp.x(), cp.z(), col)), looks);
             } catch (RuntimeException e) {
                 // 실패하면 캐시 없이 보낸다 — 배치 안의 예전 경로(serializedChunkBody)가 다시 해 보고 실패를 기록한다
                 org.slf4j.LoggerFactory.getLogger(World.class).warn(Lang.t("world.chunk-body-serialize-failed", cp), e);
@@ -1904,7 +2144,9 @@ public final class World {
         Subscription sub = new Subscription();
         boolean[] done = new boolean[1];
         chunkSubscribers.computeIfPresent(cp, (k, m) -> {
-            if (m.containsKey(p)) {
+            Subscription old = m.get(p);
+            if (old != null) {
+                sub.received = old.received;
                 m.put(p, sub);
                 done[0] = true;
             }
@@ -1947,7 +2189,16 @@ public final class World {
             sub.ready = true;
             for (Packet u : sub.pending) p.send(u);
             sub.pending.clear();
+            if (sub.received) return;
+            sub.received = true;
+            levelServices().gameEvents().playerChunkLoad(p, dimension(), cp.x(), cp.z());
         });
+    }
+
+    /** 그 플레이어가 그 청크를 받았는가({@link #chunkDelivered} 까지 끝났는가). 아무 스레드. */
+    public boolean chunkReceived(ChunkPos cp, Player p) {
+        Subscription s = subscriptionOf(cp, p);
+        return s != null && s.received;
     }
 
     /** 청크 소유 region 스레드서 호출 — 전달 완료(ready)된 구독자에겐 즉시, 아닌 구독자에겐 청크 뒤로 보류. */
@@ -2097,7 +2348,31 @@ public final class World {
     public void tickState(TickState state) { this.tickState = state; }
 
     /** /tick rate: 이 월드 모든 region 의 틱 주기(ns). */
-    public void setTickNanos(long nanos) { regionizer.setTickNanos(nanos); }
+    public void setTickNanos(long nanos) {
+        synchronized (tickRateLock) {
+            if (tickRateOverride == 0) regionizer.setTickNanos(nanos);
+            else serverTickNanos = nanos;   // 따로 정한 월드는 서버 속도가 바뀌어도 그대로, 되돌릴 때 새 값을 쓴다
+        }
+    }
+
+    private final Object tickRateLock = new Object();
+    private volatile float tickRateOverride;   // 0 = 서버 속도(/tick rate)
+    private long serverTickNanos;
+
+    /** 이 월드가 도는 틱 속도. */
+    public float effectiveTickRate() {
+        float r = tickRateOverride;
+        return r == 0 ? tickState.rate() : r;
+    }
+
+    /** 이 월드만 다른 속도로(0 = 서버 속도로 되돌림). region 틱 주기만 바꾼다 — 시간·날씨를 돌리는 전역 틱은 서버 속도. */
+    public void tickRateOverride(float rate) {
+        synchronized (tickRateLock) {
+            if (tickRateOverride == 0) serverTickNanos = regionizer.tickNanos();
+            tickRateOverride = rate;
+            regionizer.setTickNanos(rate == 0 ? serverTickNanos : (long) (1.0E9F / rate));
+        }
+    }
 
     public long tickNanos() { return regionizer.tickNanos(); }
 
@@ -2142,6 +2417,7 @@ public final class World {
         if (changed && forced) {
             ChunkPos cp = new ChunkPos(cx, cz);
             runAtChunk(cp, r -> r.loadChunk(cp));
+            loadLevel31Ring(cx, cz, cx, cz);   // 레벨 31: 둘레 2 까지 FULL
         }
         return changed;
     }
@@ -2208,6 +2484,7 @@ public final class World {
                 }
             }
         }
+        if (ticking) loadLevel31Ring(minCx, minCz, maxCx, maxCz);
         return CompletableFuture.allOf(loads.toArray(new CompletableFuture[0]));
     }
 
@@ -2231,6 +2508,29 @@ public final class World {
 
     /** 플러그인 티켓이 그 청크에 엔티티·블록 엔티티 틱을 주는가. */
     boolean pluginTicking(int cx, int cz) { return !pluginTicking.isEmpty() && pluginTicking.containsKey(Regionizer.chunkKey(cx, cz)); }
+
+    /** 엔티티 틱 단계를 주는 플러그인 티켓이 하나라도 있는가. */
+    boolean anyPluginTicking() { return !pluginTicking.isEmpty(); }
+
+    /**
+     * 레벨 31 티켓(/forceload·플러그인 ticking 티켓)이 FULL 로 올리는 둘레(바닐라: 레벨이 청크마다 +1 씩 번져 거리 2 가 33 = FULL)를 올린다.
+     * 그래야 그 청크가 블록 틱(둘레 1)·엔티티 틱(둘레 2) 단계에 오른다(Region.readyLevel). 안 내리는 것은 Region 퇴출 판정(ticking31Within)이 맡는다.
+     * 기다리지 않는다 — 플러그인이 받는 Future 는 티켓 칸 자체만 기다린다(Paper addPluginChunkTicket 도 둘레를 기다리지 않는다).
+     */
+    private void loadLevel31Ring(int minCx, int minCz, int maxCx, int maxCz) {
+        if (unloaded) return;
+        for (int cz = minCz - 2; cz <= maxCz + 2; cz++) {
+            for (int cx = minCx - 2; cx <= maxCx + 2; cx++) {
+                if (cx >= minCx && cx <= maxCx && cz >= minCz && cz <= maxCz) continue;
+                ChunkPos cp = new ChunkPos(cx, cz);
+                try {
+                    runAtChunk(cp, r -> r.loadChunk(cp));
+                } catch (RuntimeException e) {   // 닫히는 중
+                    log.debug("loading ticket ring chunk {} failed", cp, e);
+                }
+            }
+        }
+    }
 
     /** Entity.placePortalTicket: 그 칸 청크에 포털 티켓(거리 3, 300틱). */
     public void placePortalTicket(int blockX, int blockZ) { addTicket(blockX >> 4, blockZ >> 4, 3, 300); }
@@ -2268,7 +2568,15 @@ public final class World {
     }
 
     /** 이 월드(엔드)에 드래곤 전투를 단다 — 저장된 EndDragonFight.Data 로 시작. */
-    public void enableDragonFight(NbtCompound data) { this.dragonFightData = data == null ? new NbtCompound() : data; }
+    public void enableDragonFight(NbtCompound data) {
+        this.dragonFightData = data == null ? new NbtCompound() : data;
+        this.savedDragonFight = this.dragonFightData;
+    }
+
+    private volatile NbtCompound savedDragonFight;
+
+    /** 마지막으로 읽거나 저장한 전투 상태(바닐라 PrimaryLevelData.endDragonFightData). 고치지 않는다. 전투가 없는 월드면 null. */
+    public NbtCompound savedDragonFight() { return savedDragonFight; }
 
     /** 드래곤 전투(없거나 아직 중앙 청크 주인이 만들지 않았으면 null). */
     public org.domi.furnace.server.entity.EndDragonFight dragonFight() { return dragonFight; }
@@ -2315,7 +2623,9 @@ public final class World {
     void snapshotDragonFight(Region r, java.util.function.Consumer<NbtCompound> out) {
         var f = dragonFight;
         if (f == null || !regionizer.owns(r, 0, 0)) return;
-        out.accept(f.save());
+        NbtCompound now = f.save();
+        savedDragonFight = now;
+        out.accept(now);
     }
 
     private volatile java.util.function.Consumer<NbtCompound> dragonFightSaver;
@@ -2452,6 +2762,36 @@ public final class World {
             }
             arrive.accept(t == null ? null : lvl, t);
         });
+    }
+
+    /** {@link #completeTravel} 과 같되 here 면 부른 스레드에서 곧바로 계산하고 arrive 까지 부른다(전역 빌림 구간 — {@link #travelReadyHere}). 못 하면 arrive(null, null). */
+    public void completeTravel(org.domi.furnace.server.entity.PortalTravel plan, boolean here,
+                        java.util.function.BiConsumer<org.domi.furnace.server.block.ChunkLevel, org.domi.furnace.server.entity.DimensionTransition> arrive) {
+        if (!here) {
+            completeTravel(plan, arrive);
+            return;
+        }
+        if (!travelReadyHere(plan.centerX(), plan.centerZ(), plan.createRadius())) {
+            arrive.accept(null, null);
+            return;
+        }
+        var lvl = regionizer.ownerOf(plan.centerX() >> 4, plan.centerZ() >> 4).level();
+        var t = plan.complete().apply(lvl);
+        arrive.accept(t == null ? null : lvl, t);
+    }
+
+    /** 전역 스레드의 빌림 구간에서: (x, z) 둘레 radius 블록의 청크를 올리고 한 region 으로 빌렸는가. */
+    boolean travelReadyHere(int x, int z, int radius) {
+        int ccx = x >> 4, ccz = z >> 4, r = radius <= 0 ? 0 : (radius + 15) >> 4;
+        for (int dz = -r; dz <= r; dz++) {
+            for (int dx = -r; dx <= r; dx++) if (!RegionBorrow.loadChunkForPrimary(this, ccx + dx, ccz + dz)) return false;
+        }
+        if (!RegionBorrow.claimChunk(this, ccx, ccz)) return false;
+        Region owner = regionizer.ownerOf(ccx, ccz);
+        for (int dz = -r; dz <= r; dz++) {
+            for (int dx = -r; dx <= r; dx++) if (!regionizer.owns(owner, ccx + dx, ccz + dz) || loadedChunk(ccx + dx, ccz + dz) == null) return false;
+        }
+        return true;
     }
 
     /**

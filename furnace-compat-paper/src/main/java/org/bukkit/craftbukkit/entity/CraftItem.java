@@ -12,15 +12,24 @@ public class CraftItem extends CraftEntity implements Item {
 
     public CraftItem(org.domi.furnace.api.entity.Entity handle) { super(handle); }
 
+    /** Paper {@code CraftItem(server, entity)}: NMS 몸통이 아이템 엔티티의 Bukkit 쪽을 새로 감쌀 때(화살을 주울 때의 줍기 이벤트). 같은 엔티티를 가리킨다. */
+    public CraftItem(org.bukkit.craftbukkit.CraftServer server, net.minecraft.world.entity.item.ItemEntity entity) {
+        this(((CraftEntity) entity.getBukkitEntity()).furnaceHandle());
+    }
+
     @Override
     public org.bukkit.inventory.ItemStack getItemStack() {
         if (!EntityStates.live(furnaceHandle())) {   // 소유 스레드가 아니면 핸들을 만든 순간의 스냅숏(옛 동작 그대로 — 이벤트 처리 스레드가 읽는다)
             var snap = furnaceHandle().droppedItem();
             return snap == null ? new org.bukkit.inventory.ItemStack(org.bukkit.Material.AIR) : org.domi.furnace.compat.paper.CompatItems.copyOf(snap);
         }
-        org.domi.furnace.api.item.ItemStack now = EntityStates.read(furnaceHandle(), O, org.domi.furnace.api.entity.ObjectState::itemStack, org.domi.furnace.api.item.ItemStack.EMPTY, "Item#getItemStack");
-        var nms = net.minecraft.world.item.ItemStack.liveContainerSlot((expect, next) -> EntityStates.read(furnaceHandle(), O, s -> s.replaceItemStack(expect, next), false, "Item#getItemStack"), now);
-        return org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(nms);
+        return org.bukkit.craftbukkit.inventory.CraftItemStack.asCraftMirror(furnaceLiveStack(furnaceHandle()));
+    }
+
+    /** 호환 모듈 전용: 주인 스레드에서 이 아이템 엔티티의 살아 있는 스택(고치면 엔티티가 바뀐다). NMS {@code ItemEntity#getItem} 도 이것을 준다. */
+    public static net.minecraft.world.item.ItemStack furnaceLiveStack(org.domi.furnace.api.entity.Entity handle) {
+        org.domi.furnace.api.item.ItemStack now = EntityStates.read(handle, O, org.domi.furnace.api.entity.ObjectState::itemStack, org.domi.furnace.api.item.ItemStack.EMPTY, "Item#getItemStack");
+        return net.minecraft.world.item.ItemStack.liveContainerSlot((expect, next) -> EntityStates.read(handle, O, s -> s.replaceItemStack(expect, next), false, "Item#getItemStack"), now);
     }
 
     @Override

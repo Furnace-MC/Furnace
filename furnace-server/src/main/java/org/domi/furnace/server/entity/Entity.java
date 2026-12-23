@@ -122,12 +122,19 @@ public abstract non-sealed class Entity implements Rider {
     /** 엔티티 활성 범위: 설정과 상관없이 늘 도는 종류인가(생성 때 한 번 — 매 틱 instanceof 열네 번을 피한다). */
     final boolean alwaysActiveKind = EntityActivation.alwaysActiveKind(this);
     long activatedTick = Integer.MIN_VALUE, activatedImmunityTick = Integer.MIN_VALUE;
+    /** 플러그인이 활성 범위에서 뺀 엔티티(API Entity#setAlwaysTickActive, 저장 안 함). 주인 region 스레드만 쓴다. */
+    public boolean pluginAlwaysActive;
+    /** 플러그인이 정한 추적 거리(블록, -1 = 종류·설정 기본, 0 = 추적 안 함)와 갱신 간격(틱, 0 = 종류 기본). 저장 안 함, 주인 region 스레드만 쓴다. */
+    public int pluginTrackingRange = -1;
+    public int pluginTrackingInterval;
     /** Paper Cap Entity Collisions(T-122): 밀었거나 밀린 횟수. 상한이 꺼져 있으면(-1, 바닐라) 읽지도 쓰지도 않는다. 저장하지 않는다. */
     public int numCollisions;
     /** 비활성인데 20틱 면역 검사로 이번 틱만 돈다 — 제 속도로 움직이는 이동(move SELF)은 건너뛴다(Paper). */
     boolean isTemporarilyActive;
     private boolean invulnerable;
     private RemovalReason removalReason;
+    /** Paper pluginRemoved: 플러그인이 Entity#remove 로 지웠다. */
+    public boolean pluginRemoved;
     /** mainSupportingBlockPos 와 onGroundNoBlocks(바닐라 checkSupportingBlock). */
     private Pos supportingBlock;
     private boolean onGroundNoBlocks;
@@ -140,8 +147,11 @@ public abstract non-sealed class Entity implements Rider {
     long storedSection;
     /** 이 엔티티를 가진 EntityStore(없으면 null) — contains 를 해시 없이(EntityStore.holds). */
     EntityStore store;
+    /** 저장소 구역 목록과 그 안의 자리(EntityStore.Section 이 쓴다). 어느 구역에도 없으면 null. */
+    EntityStore.Section section;
+    int sectionSlot;
     // 탑승(바닐라 Entity.vehicle/passengers/boardingCooldown). 승객이 없으면 공유 빈 목록이라 틱 비용이 없다.
-    private Entity vehicle;
+    private Rider vehicle;
     private java.util.List<Rider> passengers = java.util.List.of();
     private int boardingCooldown;
 
@@ -280,7 +290,16 @@ public abstract non-sealed class Entity implements Rider {
     /** 머리 방향(살아 있는 것만 따로 — 나머지는 0). */
     public float yHeadRot() { return 0.0F; }
 
-    public AABB boundingBox() { return bb; }
+    public final AABB boundingBox() { return bb; }
+
+    /** 경계 상자를 바꾸는 유일한 길 — 구역이 나란히 든 상자도 같이 고친다. */
+    private void boundingBox(AABB b) {
+        bb = b;
+        if (section != null) section.box(sectionSlot, b);
+    }
+
+    /** 바닐라 {@code setBoundingBox}: 경계 상자만 바꾼다(다음 자리 옮김이 다시 만든다). */
+    public void setBoundingBox(AABB box) { bb = java.util.Objects.requireNonNull(box); }
 
     public boolean onGround() { return onGround; }
 
@@ -292,7 +311,17 @@ public abstract non-sealed class Entity implements Rider {
     protected float dimW, dimH, dimEye;
 
     /** 지금 위치로 경계 상자를 다시 만든다(상자 모양이 상태에 따라 바뀌는 몹용). */
-    protected final void refreshBoundingBox() { bb = makeBb(x, y, z); }
+    protected final void refreshBoundingBox() { boundingBox(makeBb(x, y, z)); }
+
+    /** Paper {@code Entity#setPosRaw(x, y, z, force)}: 자리를 바꾸고, 자리가 달라졌거나 force 면 충돌 상자도 다시 잰다(걸린 엔티티는 빼고). */
+    public final void setPosRaw(double nx, double ny, double nz, boolean force) {
+        boolean moved = x != nx || y != ny || z != nz;
+        setPosRaw(nx, ny, nz);
+        if ((moved || force) && !(this instanceof HangingEntity)) refreshBoundingBox();
+    }
+
+    /** Paper {@code Entity.lastDamageCancelled}: 마지막 피해 이벤트가 취소됐나. 폭발이 피해를 주기 전에 지우고 준 뒤에 봐서, 취소됐으면 밀지 않는다. */
+    public boolean lastDamageCancelled;
 
     protected AABB makeBb(double px, double py, double pz) {
         double hw = dimW / 2.0F;
@@ -308,7 +337,7 @@ public abstract non-sealed class Entity implements Rider {
         dimW = w;
         dimH = h;
         dimEye = eye;
-        bb = makeBb(x, y, z);
+        boundingBox(makeBb(x, y, z));
         if (!firstTick && !noPhysics && w <= 4.0F && h <= 4.0F && (w > ow || h > oh)) fudgePositionAfterSizeChange(ow, oh);
     }
 
@@ -316,7 +345,7 @@ public abstract non-sealed class Entity implements Rider {
      * 바닐라 fudgePositionAfterSizeChange(옛 크기): 옛 몸 가운데에서 커진 만큼(+1e-6)의 상자로 새 몸이 들어갈 빈 곳을 찾아 옮긴다. 못 찾고 너비·높이가
      * 둘 다 커졌으면 높이는 옛 높이로 한 번 더(높이 1e-6 상자, 발은 1e-6 위로). 빈 곳 찾기는 이 엔티티의 블록 충돌 문맥.
      */
-    private boolean fudgePositionAfterSizeChange(float ow, float oh) {
+    boolean fudgePositionAfterSizeChange(float ow, float oh) {
         float nw = dimW, nh = dimH;
         double cx = x, cy = y + (double) oh / 2.0, cz = z;
         double dw = (double) Math.max(0.0F, nw - ow) + 1.0E-6, dh = (double) Math.max(0.0F, nh - oh) + 1.0E-6;
@@ -366,7 +395,10 @@ public abstract non-sealed class Entity implements Rider {
     public float getViewYRot(float partialTick) { return partialTick == 1.0F ? yRot : yRotO + partialTick * (yRot - yRotO); }
 
     /** calculateViewVector(xRot, yRot). */
-    public final Vec3 calculateViewVector(float xRot, float yRot) {
+    public final Vec3 calculateViewVector(float xRot, float yRot) { return rotationVector(xRot, yRot); }
+
+    /** 바닐라 Entity.calculateViewVector — 서버 플레이어(Entity 가 아니다)도 같은 식을 쓴다. */
+    public static Vec3 rotationVector(float xRot, float yRot) {
         float f = xRot * (float) (Math.PI / 180.0), g = -yRot * (float) (Math.PI / 180.0);
         float h = org.domi.furnace.server.block.Dir.cos(g), i = org.domi.furnace.server.block.Dir.sin(g);
         float j = org.domi.furnace.server.block.Dir.cos(f), k = org.domi.furnace.server.block.Dir.sin(f);
@@ -469,6 +501,7 @@ public abstract non-sealed class Entity implements Rider {
         x = nx;
         y = ny;
         z = nz;
+        if (section != null) section.position(sectionSlot, nx, ny, nz);
         int bx = floor(nx), by = floor(ny), bz = floor(nz);
         if (bx != blockX || by != blockY || bz != blockZ) {
             blockX = bx;
@@ -485,11 +518,16 @@ public abstract non-sealed class Entity implements Rider {
 
     public void setPos(double nx, double ny, double nz) {
         setPosRaw(nx, ny, nz);
-        bb = makeBb(nx, ny, nz);
+        boundingBox(makeBb(nx, ny, nz));
     }
 
-    /** moveTo(x, y, z, yRot, xRot): 이전 위치까지 맞춘다. */
+    /** Paper {@code Entity.preserveMotion}: 참이면 다음 {@link #moveTo} 한 번은 속도를 남긴다(처음 자리를 잡을 때 — 저장하지 않는다). */
+    public boolean preserveMotion = true;
+
+    /** moveTo(x, y, z, yRot, xRot): 이전 위치까지 맞춘다. Paper 처럼 처음 한 번이 아니면 속도를 지운다(순간이동하면 멈춘다). */
     public void moveTo(double nx, double ny, double nz, float yr, float xr) {
+        if (preserveMotion) preserveMotion = false;
+        else setDeltaMovement(0.0, 0.0, 0.0);
         setPosRaw(nx, ny, nz);
         setYRot(yr);
         setXRot(xr);
@@ -526,10 +564,12 @@ public abstract non-sealed class Entity implements Rider {
     }
 
     /** Entity.reapplyPosition: 나와 내 승객 사슬 전체의 승객을 탈것 위치에 다시 놓는다. */
-    public void reapplyPosition() {
-        for (Rider r : passengers) {
-            positionRider(r);
-            if (r instanceof Entity e) e.reapplyPosition();
+    public void reapplyPosition() { reapplyPosition(this); }
+
+    public static void reapplyPosition(Rider v) {
+        for (Rider r : v.passengers()) {
+            v.positionRider(r);
+            reapplyPosition(r);
         }
     }
 
@@ -550,6 +590,85 @@ public abstract non-sealed class Entity implements Rider {
 
     public void tick() { baseTick(); }
 
+    /**
+     * 플러그인 NMS 하위 클래스의 재정의 걸개(T-237): 호환 계층이 그 엔티티를 넣을 때 주인 스레드에서 단다. 공개 API 사용자 엔티티 종류(CustomEntities)도
+     * 여기 단다(종류 키는 영속 데이터에 저장돼 불러올 때 다시 단다). 없으면 null(보통 엔티티는 입구마다 null 검사 하나). 주인 region 스레드에서만 읽고 쓴다.
+     */
+    public EntityHooks overrides;
+
+    /**
+     * 레벨 목록에 들어간 직후·스폰 이벤트 전에 한 번 부를 일(호환 계층이 넣기 전에 부른 이식 줄 설정자 재생). 넣는 주인 스레드에서 쓰고 읽는다. 저장하지 않는다.
+     */
+    public Runnable afterInsert;
+
+    /** 바닐라가 {@code tick()} 을 가상 호출하는 자리(틱 고리·{@link #rideTick})의 입구: 플러그인이 재정의했으면 그것, 아니면 {@link #tick}. */
+    public final void tickEntry() {
+        var o = overrides;
+        if (o != null && o.has(EntityHooks.TICK)) o.tick();
+        else tick();
+    }
+
+    /** 바닐라가 {@code rideTick()} 을 가상 호출하는 자리({@code ServerLevel#tickPassenger})의 입구. */
+    public final void rideTickEntry() {
+        var o = overrides;
+        if (o != null && o.has(EntityHooks.RIDE_TICK)) o.rideTick();
+        else rideTick();
+    }
+
+    /** 바닐라가 {@code handlePortal()} 을 가상 호출하는 자리(baseTick·떨어지는 블록·수레 틱)의 입구. */
+    protected final void handlePortalEntry() {
+        var o = overrides;
+        if (o != null && o.has(EntityHooks.HANDLE_PORTAL)) o.handlePortal();
+        else handlePortal();
+    }
+
+    /** 바닐라가 탈것의 {@code dismountsUnderwater()} 를 묻는 자리(LivingEntity.baseTick — 눈이 물에 잠긴 승객)의 입구. */
+    public final boolean dismountsUnderwaterEntry() {
+        var o = overrides;
+        return o != null && o.has(EntityHooks.DISMOUNTS_UNDERWATER) ? o.dismountsUnderwater() : dismountsUnderwater();
+    }
+
+    /**
+     * 걸개 메서드의 서버 기본 몸통 한 번(T-237 — 플러그인 재정의 안의 {@code super.x()}): 그 메서드의 걸개를 거치지 않는다. 주인 region 스레드.
+     * 하위 클래스가 자기 걸개를 더한다({@link LivingEntity#isAffectedByFluids}).
+     */
+    public Object defaultCall(int hook, java.util.List<Object> args) {
+        switch (hook) {
+            case EntityHooks.TICK -> { noArgs(hook, args); tick(); return null; }
+            case EntityHooks.RIDE_TICK -> { noArgs(hook, args); rideTick(); return null; }
+            case EntityHooks.HANDLE_PORTAL -> { noArgs(hook, args); handlePortal(); return null; }
+            case EntityHooks.DISMOUNTS_UNDERWATER -> { noArgs(hook, args); return dismountsUnderwater(); }
+            case EntityHooks.MOVE -> {
+                if (args.size() != 4) throw new IllegalArgumentException("move takes a mover and dx, dy, dz: " + args);
+                int mover = (Integer) args.get(0);
+                if (mover < MOVER_SELF || mover > MOVER_SHULKER) throw new IllegalArgumentException("mover " + mover);
+                moveBody(mover, (Double) args.get(1), (Double) args.get(2), (Double) args.get(3));
+                return null;
+            }
+            default -> throw new IllegalArgumentException("hook " + hook + " is not a hook of " + type.name());
+        }
+    }
+
+    /** 호환 계층({@code EntityEdit.VirtualCall}): 인자 없는 바닐라 가상 메서드 한 번. 소유 region 스레드에서만. */
+    public void virtualCall(String method) {
+        if (method.equals("baseTick")) baseTick();
+        else throw new IllegalArgumentException(type.name() + " has no " + method + "()");
+    }
+
+    /** 호환 계층({@code EntityEdit.SaveAdditional}): 종류가 적는 저장 키만(바닐라 {@code addAdditionalSaveData}). */
+    public final NbtCompound additionalSaveData() {
+        NbtCompound tag = new NbtCompound();
+        addAdditionalSaveData(tag);
+        return tag;
+    }
+
+    /** 호환 계층({@code EntityEdit.ReadAdditional}): 종류가 읽는 저장 키만(바닐라 {@code readAdditionalSaveData}). */
+    public final void additionalSaveData(NbtCompound tag) { readAdditionalSaveData(tag); }
+
+    protected static void noArgs(int hook, java.util.List<Object> args) {
+        if (!args.isEmpty()) throw new IllegalArgumentException("hook " + hook + " takes no arguments: " + args);
+    }
+
     /** 활성 범위 밖이라 tick 대신 도는 틱(Spigot inactiveTick). 기본은 아무것도 안 한다. */
     public void inactiveTick() {}
 
@@ -562,7 +681,7 @@ public abstract non-sealed class Entity implements Rider {
         if (boardingCooldown > 0) boardingCooldown--;
         xRotO = xRot;
         yRotO = yRot;
-        handlePortal();
+        handlePortalEntry();
         wasInPowderSnow = isInPowderSnow;
         isInPowderSnow = false;
         updateInWaterStateAndDoFluidPushing();
@@ -584,6 +703,8 @@ public abstract non-sealed class Entity implements Rider {
         if (isInLava()) {
             lavaHurt();
             fallDistance *= 0.5F;
+        } else {
+            lastLavaContact = null;   // Paper
         }
         checkBelowWorld();
         setSharedFlagOnFire(remainingFireTicks > 0);
@@ -601,6 +722,9 @@ public abstract non-sealed class Entity implements Rider {
     protected PortalProcessor portalProcess;
 
     public PortalProcessor portalProcess() { return portalProcess; }
+
+    /** 플러그인(NMS {@code portalProcess} 쓰기)이 처리기를 바꾼다(null 은 없앰). 주인 스레드에서. */
+    public void portalProcess(PortalProcessor p) { this.portalProcess = p; }
 
     /**
      * Paper changeDimension 의 관문 판정(portalProcess.isSamePortal(END_GATEWAY) 이고 들어간 칸이 TheEndGatewayBlockEntity): 그 관문 칸, 아니면 null.
@@ -662,12 +786,26 @@ public abstract non-sealed class Entity implements Rider {
                 return;
             }
             if (travel != null) {
-                PortalTravel plan = portalProcess.prepareTravel(level, Traveler.of(this));
-                if (plan != null && !plan.targetDimension().equals(level.dimension()) && travel.isLevelEnabled(plan.targetDimension())
-                        && canChangeDimensions(level.dimension(), plan.targetDimension())
-                        && level.gameEvents().entityPortal(this, plan.targetDimension(), cause)) {   // 플러그인 EntityPortalEvent 취소
-                    travelAcross(plan, travel);
+                boolean[] cancelled = {false};
+                PortalTravel plan = portalProcess.prepareTravel(level, Traveler.of(this), this, cancelled);
+                if (cancelled[0]) portalProcess = null;
+                if (plan == null || plan.targetDimension().equals(level.dimension()) || !travel.isLevelEnabled(plan.targetDimension())) return;
+                if (plan.exit() == null && level.gameEvents().listensEntityPortal()) {
+                    // 엔드에서 나가는 문: 도착 높이는 목적 차원만 안다 — 거기서 정해 돌아온 뒤 묻는다(다음 틱에 떠난다)
+                    final String sourceDim = level.dimension();
+                    final EntityTasks q = apiTasks();
+                    final int why = cause;
+                    travel.travel(plan, (target, t) -> {
+                        if (t == null) return;
+                        var exit = new PortalTravel.Exit(t.newLevel().dimension(), t.x(), t.y(), t.z(), t.yRot(), t.xRot(), 0, true, 0);
+                        q.schedule(() -> {
+                            if (isRemoved() || level == null || !level.dimension().equals(sourceDim)) return;
+                            askThenTravel(org.domi.furnace.server.block.types.EndPortalBlock.redirected(Traveler.of(this), exit), travel, why);
+                        }, null, 0, 0);
+                    });
+                    return;
                 }
+                askThenTravel(plan, travel, cause);
                 return;
             }
             DimensionTransition t = portalProcess.getPortalDestination(level, this);
@@ -678,6 +816,20 @@ public abstract non-sealed class Entity implements Rider {
         } else if (portalProcess.hasExpired()) {
             portalProcess = null;
         }
+    }
+
+    /** EntityPortalEvent(취소·바뀐 도착 자리·반경)를 묻고 떠난다. */
+    private void askThenTravel(PortalTravel plan, org.domi.furnace.server.block.LevelServices.DimensionTravel travel, int cause) {
+        if (plan.exit() == null) {
+            if (canChangeDimensions(level.dimension(), plan.targetDimension()) && level.gameEvents().entityPortal(this, plan.targetDimension(), cause)) travelAcross(plan, travel);
+            return;
+        }
+        PortalTravel.Exit to = level.gameEvents().entityPortal(this, plan.exit(), cause);
+        // Paper 는 엔드로 가는 문의 단상을 이벤트 앞에서 만든다 — 취소하거나 다른 곳으로 돌려도 단상은 새로 깔린다
+        if (plan.createRadius() > 0 && cause == org.domi.furnace.server.plugin.GameEvents.PORTAL_END && !plan.exit().equals(to)) travel.travel(plan, (target, t) -> { });
+        if (to == null || !isAlive() || isRemoved() || !travel.isLevelEnabled(to.dimension())) return;
+        PortalTravel go = to.equals(plan.exit()) ? plan : plan.redirect().apply(to);
+        if (go.targetDimension().equals(level.dimension()) || canChangeDimensions(level.dimension(), go.targetDimension())) travelAcross(go, travel);
     }
 
     /**
@@ -799,6 +951,15 @@ public abstract non-sealed class Entity implements Rider {
     /** changeDimension 이 끝난 뒤 옛 쪽에서 부르는 훅(바닐라 FallingBlockEntity.changeDimension 의 재정의 자리). 기본은 아무것도 안 한다. */
     protected void afterChangedDimension(String from, String to) {}
 
+    /** changeDimension 맨 앞(원천 region 스레드, 저장 데이터를 뜨기 전): 바닐라 AbstractVillager.changeDimension 의 stopTrading 자리. 기본은 아무것도 안 한다. */
+    protected void beforeDimensionChange() {}
+
+    /**
+     * changeDimension 이 다 끝난 뒤(닿은 region 스레드, 도착한 엔티티에): 바닐라 ItemEntity(둘레 아이템과 합치기)·PrimedTnt(usedPortal)의 재정의가 super 뒤에
+     * 하는 일. 명령 텔레포트(teleportToDimension)는 바닐라처럼 부르지 않는다. 기본은 아무것도 안 한다.
+     */
+    protected void afterDimensionArrival() {}
+
     /** 탈것과 함께 건너가는 것 하나(떠난 쪽에서 뜬 상태). 엔티티는 저장 데이터로, 플레이어는 원천 region 에서 떼어 낸 그대로 옮긴다. */
     private sealed interface Carried permits CarriedEntity, CarriedPlayer { }
 
@@ -814,9 +975,10 @@ public abstract non-sealed class Entity implements Rider {
      * 내려놓기만 한다). 그다음 나를 떠서 CHANGED_DIMENSION 으로 뺀다.
      */
     private CarriedEntity depart(org.domi.furnace.server.block.LevelServices.DimensionTravel travel, String targetDimension, boolean carry) {
+        if (targetDimension != null) beforeDimensionChange();
         java.util.List<Rider> riders = carry ? passengers : java.util.List.of();
-        stopRidingForced(this);
-        ejectPassengers();
+        stopRidingForced(this, org.domi.furnace.api.event.entity.DismountReason.DIMENSION_CHANGE);
+        ejectPassengers(org.domi.furnace.api.event.entity.DismountReason.DIMENSION_CHANGE);
         java.util.List<Carried> carried = new java.util.ArrayList<>(riders.size());
         try {
             for (Rider r : riders) {
@@ -928,10 +1090,12 @@ public abstract non-sealed class Entity implements Rider {
                 made.portalCooldown = c.cooldown();
                 made.portalProcess = c.process();
                 place.accept(made, t);
-                if (!target.addFreshEntity(made) && c.tasks() != null) c.tasks().retire();   // 넣지 못했다(UUID 겹침 등) — 대기열도 끝낸다
+                boolean added = target.addFreshEntity(made);
+                if (!added && c.tasks() != null) c.tasks().retire();   // 넣지 못했다(UUID 겹침 등) — 대기열도 끝낸다
                 e = made;
                 for (Entity r : riders) r.startRiding(made, true);
                 target.afterDimensionTransition(t);
+                if (added && place == PORTAL_PLACE) made.afterDimensionArrival();
             }
             return e;
         } finally {
@@ -996,10 +1160,11 @@ public abstract non-sealed class Entity implements Rider {
      */
     public Entity changeDimension(DimensionTransition t) {
         if (isRemoved()) return null;
+        beforeDimensionChange();
         ChunkLevel target = t.newLevel();
         java.util.List<Rider> riders = passengers;
-        stopRidingForced(this);
-        ejectPassengers();
+        stopRidingForced(this, org.domi.furnace.api.event.entity.DismountReason.DIMENSION_CHANGE);
+        ejectPassengers(org.domi.furnace.api.event.entity.DismountReason.DIMENSION_CHANGE);
         java.util.List<Entity> moved = new java.util.ArrayList<>(riders.size());
         for (Rider r : riders) {
             if (r instanceof Entity pe) {
@@ -1024,6 +1189,7 @@ public abstract non-sealed class Entity implements Rider {
         if (level != null) level.resetEmptyTime();   // 바닐라: serverLevel.resetEmptyTime(); serverLevel2.resetEmptyTime()
         target.resetEmptyTime();
         target.afterDimensionTransition(t);
+        e.afterDimensionArrival();
         return e;
     }
 
@@ -1043,18 +1209,51 @@ public abstract non-sealed class Entity implements Rider {
 
     protected void onBelowWorld() { discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.OUT_OF_WORLD); }
 
+    /** Paper Entity.lastLavaContact: 마지막 유체 훑기에서 닿은 용암 칸(훑는 순서로 마지막), 용암 밖이면 null. 용암 피해의 블록이다. */
+    private Pos lastLavaContact;
+
+    /** 플러그인(NMS shim)용 lastLavaContact 읽기·쓰기. 소유 region 스레드만. */
+    public Pos lastLavaContactPos() { return lastLavaContact; }
+
+    public void setLastLavaContactPos(Pos p) { lastLavaContact = p; }
+
     public void lavaHurt() {
         if (!fireImmune()) {
-            igniteForSeconds(15.0F);
-            if (hurt(Damage.LAVA, 4.0F)) playSound("minecraft:entity.generic.burn", 0.4F, 2.0F + random.nextFloat() * 0.4F);
+            // Paper: 생물이 아직 불붙지 않았으면 EntityCombustByBlockEvent(용암 칸, 15초), 아니면 이벤트 없이 15초
+            if (this instanceof LivingEntity && remainingFireTicks <= 0) {
+                float d = Combust.event(level, this, 15.0F, null, lastLavaContact, true);
+                if (!Float.isNaN(d)) igniteForSeconds(d, false);
+            } else {
+                igniteForSeconds(15.0F, false);
+            }
+            // Paper: lava().directBlock(level, lastLavaContact) — 칸을 모르면(용암 가마솥) 블록 없는 EntityDamageByBlockEvent
+            boolean hurt = lastLavaContact == null ? hurt(Damage.LAVA, 4.0F)
+                    : org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.block(lastLavaContact), () -> hurt(Damage.LAVA, 4.0F));
+            if (hurt) playSound("minecraft:entity.generic.burn", 0.4F, 2.0F + random.nextFloat() * 0.4F);
         }
     }
 
-    public final void igniteForSeconds(float seconds) { igniteForTicks(floor(seconds * 20.0F)); }
+    /** Paper igniteForSeconds(초): EntityCombustEvent(블록·엔티티 없는 것)를 부르고, 취소가 아니면 그 시간만큼 붙인다. */
+    public final void igniteForSeconds(float seconds) { igniteForSeconds(seconds, true); }
+
+    /** Paper igniteForSeconds(초, callEvent): callEvent 가 거짓이면 이미 이벤트를 부른 자리다. */
+    public final void igniteForSeconds(float seconds, boolean callEvent) {
+        if (callEvent) {
+            seconds = Combust.event(level, this, seconds, null, null, false);
+            if (Float.isNaN(seconds)) return;
+        }
+        igniteForTicks(floor(seconds * 20.0F));
+    }
 
     public void igniteForTicks(int ticks) { if (remainingFireTicks < ticks) setRemainingFireTicks(ticks); }
 
-    public void setRemainingFireTicks(int t) { remainingFireTicks = t; }
+    public void setRemainingFireTicks(int t) { remainingFireTicks = fireTicksChange(this, level == null ? null : level.gameEvents(), remainingFireTicks, t, fireImmune()); }
+
+    /** 저절로 줄어드는 것(-1, 불 면역이면 -4)과 안 타는 값끼리의 변화는 빼고 플러그인 EntityFireTicksChangeEvent 를 거친다. */
+    static int fireTicksChange(Object holder, org.domi.furnace.server.plugin.GameEvents events, int old, int t, boolean immune) {
+        if (events == null || t == old || t == old - 1 || (immune && t == old - 4) || (t <= 0 && old <= 0)) return t;
+        return events.fireTicksChange(holder, old, t);
+    }
 
     public int remainingFireTicks() { return remainingFireTicks; }
 
@@ -1115,7 +1314,11 @@ public abstract non-sealed class Entity implements Rider {
 
     public boolean isSwimming() { return ((Byte) entityData.get(DATA_SHARED_FLAGS) & 1 << FLAG_SWIMMING) != 0; }
 
-    public void setSwimming(boolean v) { setSharedFlag(FLAG_SWIMMING, v); }
+    public void setSwimming(boolean v) {
+        // Paper Entity.setSwimming: 살아 있는 개체의 값이 바뀔 때만 EntityToggleSwimEvent, 취소하면 그대로
+        if (level != null && this instanceof LivingEntity && isSwimming() != v && !level.gameEvents().entityToggleSwim(this, v)) return;
+        setSharedFlag(FLAG_SWIMMING, v);
+    }
 
     private static final int FLAG_FALL_FLYING = 7;
 
@@ -1173,9 +1376,42 @@ public abstract non-sealed class Entity implements Rider {
         entityData.set(DATA_SHARED_FLAGS, (byte) (on ? b | 1 << flag : b & ~(1 << flag)));
     }
 
-    /** hurt(source, amount): 피해를 받았는가. 기본 엔티티는 무적 검사만 하고 받지 않는다. */
-    public boolean hurt(Damage source, float amount) {
+    /**
+     * hurt(source, amount): 피해를 받았는가. 바닐라 {@code Entity#hurt} 가상 호출 자리의 입구 — 플러그인 하위 클래스가 재정의했으면(T-237) 그것을,
+     * 아니면 {@link #hurtBody}. 하위 클래스는 몸통({@code hurtBody}·{@link #hurtByBody}·{@link #hurtByViaBody})을 덮는다.
+     */
+    public final boolean hurt(Damage source, float amount) {
+        return hurtHooked() ? overrides.hurt(source, amount, null, null, null) : hurtBody(source, amount);
+    }
+
+    /** 기본 엔티티는 무적 검사만 하고 받지 않는다. */
+    protected boolean hurtBody(Damage source, float amount) {
         return !isInvulnerableTo(source) && false;
+    }
+
+    /** 서버 기본 피해 몸통을 걸개 없이 도는 중(플러그인 재정의 안의 {@code super.hurt}) — 몸통 안의 입구 호출이 걸개로 되돌아가지 않게. */
+    private int hurtDefaultDepth;
+
+    /** 이 피해 입구가 플러그인 재정의로 가는가(T-237). */
+    protected final boolean hurtHooked() {
+        var o = overrides;
+        return o != null && hurtDefaultDepth == 0 && o.has(EntityHooks.HURT);
+    }
+
+    /**
+     * 플러그인 재정의 안의 {@code super.hurt(source, amount)}(T-237): 걸개 없이 서버 피해를 한 번 돈다. 위치가 있으면 생물은 {@code hurtBySource}(바닐라 /damage 와 같은 길),
+     * 그 밖에는 직접 엔티티가 있으면 {@link #hurtByVia}, 때린 쪽이 있으면 {@link #hurtBy}, 없으면 {@link #hurt}. 주인 region 스레드.
+     */
+    public final boolean hurtDefault(Damage source, float amount, Targetable attacker, Entity direct, org.domi.furnace.server.entity.damage.DamageSource positioned) {
+        hurtDefaultDepth++;
+        try {
+            if (positioned != null && positioned.position() != null && this instanceof LivingEntity le) return le.hurtBySource(positioned, amount);
+            if (direct != null) return hurtByVia(source, amount, attacker, direct);
+            if (attacker != null) return hurtBy(source, amount, attacker);
+            return hurt(source, amount);
+        } finally {
+            hurtDefaultDepth--;
+        }
     }
 
     /** Entity.isInvulnerableTo(bsr.b): 빠졌거나, 무적(우회 태그·창조 모드 플레이어의 직접 공격이 아님)이거나, 불 피해에 불 면역이거나, 낙하(#is_fall) 피해에 #fall_damage_immune 종류. */
@@ -1187,11 +1423,35 @@ public abstract non-sealed class Entity implements Rider {
     /** markHurt: 다음 추적 갱신에서 속도를 바로 보낸다. */
     public void markHurt() { hurtMarked = true; }
 
-    /** 때린 쪽이 있는 피해(플레이어가 액자·그림을 칠 때). 기본은 hurt. */
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) { return hurt(source, amount); }
+    /** 때린 쪽이 있는 피해(플레이어가 액자·그림을 칠 때)의 입구 — 걸개는 {@link #hurt} 와 같다. */
+    public final boolean hurtBy(Damage source, float amount, Targetable attacker) {
+        return hurtHooked() ? overrides.hurt(source, amount, attacker, null, null) : hurtByBody(source, amount, attacker);
+    }
 
-    /** 직접 원인 엔티티(투사체)가 있는 피해. 기본은 hurtBy(직접 원인을 보는 엔티티가 재정의). */
-    public boolean hurtByVia(Damage source, float amount, Targetable attacker, Entity direct) { return hurtBy(source, amount, attacker); }
+    /** 기본은 hurt. */
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) { return hurt(source, amount); }
+
+    /**
+     * Paper CraftEventFactory.handleNonLivingEntityDamageEvent: 생물이 아닌 엔티티 피해 이벤트(BASE 하나)를 부르고, 취소됐거나
+     * (cancelOnZero 이고 처리기 뒤 피해가 0)이면 true. startCancelled 면 처음부터 취소된 채로 부른다(Paper 보이지 않는 갑옷 거치대).
+     * 직접 엔티티는 부른 쪽이 DamageContext 로 건 것, 없으면 원인 엔티티.
+     */
+    protected final boolean nonLivingDamageCancelled(Damage source, float amount, Targetable attacker, boolean cancelOnZero, boolean startCancelled) {
+        if (level == null) return startCancelled;
+        Rider causing = attacker instanceof Rider r ? r : null;
+        Rider direct = this instanceof LivingEntity le && le.directCause() != null ? le.directCause() : causing;
+        float d = level.gameEvents().nonLivingDamage(this, source.type(), amount, causing, direct, startCancelled);
+        if (Float.isNaN(d)) lastDamageCancelled = true;
+        return Float.isNaN(d) || cancelOnZero && d == 0.0F;
+    }
+
+    /** 직접 원인 엔티티(투사체)가 있는 피해의 입구 — 걸개는 {@link #hurt} 와 같다. */
+    public final boolean hurtByVia(Damage source, float amount, Targetable attacker, Entity direct) {
+        return hurtHooked() ? overrides.hurt(source, amount, attacker, direct, null) : hurtByViaBody(source, amount, attacker, direct);
+    }
+
+    /** 기본은 hurtBy(직접 원인을 보는 엔티티가 재정의). */
+    protected boolean hurtByViaBody(Damage source, float amount, Targetable attacker, Entity direct) { return hurtBy(source, amount, attacker); }
 
     /**
      * Entity.isAttackable: 플레이어 공격(Player.attack)이 먼저 이것을 보고, 거짓이면 쿨다운·소리·소모 없이 그대로 끝난다.
@@ -1210,8 +1470,13 @@ public abstract non-sealed class Entity implements Rider {
     /** Entity.thunderHit: 번개에 맞으면 불이 붙고(이미 붙었으면 시간 연장) 5 피해. */
     public void thunderHit(ChunkLevel level, LightningBolt bolt) {
         remainingFireTicks++;
-        if (remainingFireTicks == 0) igniteForSeconds(8.0F);
-        hurt(new Damage("lightning_bolt", false, false, false), 5.0F);
+        if (remainingFireTicks == 0) {
+            // Paper EntityCombustByEntityEvent(번개, 8초): 취소면 +1 을 되돌린다
+            float d = Combust.event(level, this, 8.0F, bolt, null, false);
+            if (Float.isNaN(d)) setRemainingFireTicks(remainingFireTicks - 1);
+            else igniteForSeconds(d, false);
+        }
+        org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.damager(bolt), () -> hurt(new Damage("lightning_bolt", false, false, false), 5.0F));   // Paper customEventDamager(번개)
     }
 
     /** causeFallDamage: 기본 엔티티는 낙하 피해를 받지 않고, 승객에게 넘긴다(fall_damage_immune 종류는 넘기지 않는다). */
@@ -1244,10 +1509,26 @@ public abstract non-sealed class Entity implements Rider {
     /** canCollideWith 가 상대의 canBeCollidedWith 가 참일 때만 참일 수 있는가(배·수레만 아니다) — 충돌 후보를 HardCollider 만 훑는다. */
     public boolean collidesOnlyWithHardColliders() { return true; }
 
+    /** 월드에 들어왔다고 알렸는가(EntityAddToWorldEvent·EntityRemoveFromWorldEvent 를 짝 맞춘다). region 을 넘어도 그대로. */
+    public boolean worldKnown;
+
+    /** Paper spawnAtLocation(ItemEntity): EntityDropItemEvent 를 거쳐 넣는다. 취소면 null. */
+    public ItemEntity dropItemEntity(ItemEntity item) {
+        if (!level.gameEvents().entityDropItem(this, item)) return null;
+        level.addFreshEntity(item);
+        return item;
+    }
+
     /** push(dx, dy, dz): 속도에 더하고 이번 갱신을 앞당긴다. */
     public void push(double dx, double dy, double dz) {
         setDeltaMovement(vx + dx, vy + dy, vz + dz);
         hasImpulse = true;
+    }
+
+    /** Paper push(dx, dy, dz, pusher): 때려서 미는 것 — 앞에서 EntityPushedByEntityAttackEvent(벡터를 바꾸거나 취소할 수 있다). */
+    public void pushBy(double dx, double dy, double dz, Rider pusher) {
+        double[] k = level.gameEvents().entityPushedByAttack(this, pusher, new double[] {dx, dy, dz});
+        if (k != null) push(k[0], k[1], k[2]);
     }
 
     /** push(entity): 같은 탈것이 아니고 둘 다 물리가 있으면 가로로 서로 민다(가까울수록 세게, 0.05 배). */
@@ -1345,9 +1626,11 @@ public abstract non-sealed class Entity implements Rider {
         // 새로 만든 엔티티가 대기열을 이어 받는다(inheritApiTasks). 이어 받지 못하면 그 길이 retire 한다
         if (tasks != null && removalReason != RemovalReason.CHANGED_DIMENSION) tasks.retire();
         if (removalReason == RemovalReason.CHANGED_DIMENSION) removeAfterChangingDimensions();
-        if (removalReason.shouldDestroy()) stopRidingForced(this);
-        if (!passengers.isEmpty()) for (Rider r : passengers) stopRidingForced(r);
+        if (removalReason.shouldDestroy()) stopRidingForced(this, org.domi.furnace.api.event.entity.DismountReason.REMOVED);
+        if (!passengers.isEmpty()) for (Rider r : passengers) stopRidingForced(r, org.domi.furnace.api.event.entity.DismountReason.VEHICLE_REMOVED);
         if (level != null) level.entityRemoved(this);
+        var hooks = overrides;
+        if (hooks != null) hooks.removed(this);
         entityData().unwatch();   // 플러그인 칸 보기(D5): 빠진 엔티티의 사본 갱신을 멈춘다
     }
 
@@ -1355,12 +1638,26 @@ public abstract non-sealed class Entity implements Rider {
 
     public static final int MOVER_SELF = 0, MOVER_PLAYER = 1, MOVER_PISTON = 2, MOVER_SHULKER_BOX = 3, MOVER_SHULKER = 4;
 
-    public void move(int mover, double dx, double dy, double dz) {
+    /**
+     * 바닐라 {@code move(MoverType, Vec3)} 의 입구: 플러그인 하위 클래스가 재정의했으면 그것(T-237), 아니면 {@link #moveBody}. 서버의 모든 이동 자리(자기 이동·피스톤·
+     * 셜커 상자·셜커·탄 플레이어)가 이 이름으로 부른다. 종류별 차이는 {@link #moveBody} 를 재정의한다.
+     */
+    public final void move(int mover, double dx, double dy, double dz) {
+        var o = overrides;
+        if (o != null && o.has(EntityHooks.MOVE)) o.move(mover, dx, dy, dz);
+        else moveBody(mover, dx, dy, dz);
+    }
+
+    /** 바닐라 wasOnFire: 마지막 move 가 시작할 때 불타고 있었는가. */
+    public boolean wasOnFire;
+
+    /** 바닐라 {@code Entity#move} 몸통(종류별 재정의는 이것을). */
+    protected void moveBody(int mover, double dx, double dy, double dz) {
         if (noPhysics) {
             setPos(x + dx, y + dy, z + dz);
             return;
         }
-        boolean wasOnFire = isOnFire();
+        wasOnFire = isOnFire();
         // Paper EAR: 이동 값이 제 속도 그대로인가(바닐라 코드의 movement == getDeltaMovement() — 호출부가 move(SELF, vx(), vy(), vz()) 를 넘긴다)
         boolean ownVelocity = isTemporarilyActive && mover == MOVER_SELF && dx == vx && dy == vy && dz == vz;
         if (mover == MOVER_PISTON) {
@@ -1402,9 +1699,13 @@ public abstract non-sealed class Entity implements Rider {
         checkFallDamage(my, onGround, onState, onPos);
         if (isRemoved()) return;
         if (horizontalCollision) setDeltaMovement(collX ? 0.0 : vx, vy, collZ ? 0.0 : vz);
-        var behavior = BlockBehaviors.of(onState);
+        var behavior = BlockBehaviors.at(level, onPos, onState);
         if (dy != my) behavior.updateEntityAfterFallOn(level, this);
-        if (onGround) behavior.stepOn(level, onPos, onState, this);
+        if (horizontalCollision && level.gameEvents().listensVehicleBlockCollision() && isBukkitVehicle()) vehicleHitBlock(dx, dy, dz, mx, mz);
+        if (onGround) {
+            var hook = org.domi.furnace.server.block.VanillaBlockHooks.of(behavior, onState);
+            if (hook == null || !hook.stepOn(level, onPos, onState, this)) behavior.stepOn(level, onPos, onState, this);
+        }
         applyMovementEmission(onPos, onState, mx, my, mz, dx, dy, dz);
         if (isRemoved()) return;
         checkInsideBlocks();
@@ -1729,7 +2030,14 @@ public abstract non-sealed class Entity implements Rider {
     }
 
     /** 다음 이동에 걸린 stuckSpeedMultiplier(시험용, 0 이면 없음). */
-    double[] stuckSpeedMultiplier() { return new double[] {stuckX, stuckY, stuckZ}; }
+    public double[] stuckSpeedMultiplier() { return new double[] {stuckX, stuckY, stuckZ}; }
+
+    /** 바닐라 stuckSpeedMultiplier 필드 대입(값만). */
+    public void stuckSpeedMultiplier(double[] v) {
+        stuckX = v[0];
+        stuckY = v[1];
+        stuckZ = v[2];
+    }
 
     /** Entity.maxUpStep: 걸어 오를 수 있는 높이. 기본 0, LivingEntity 는 step_height 속성. */
     public float maxUpStep() { return 0.0F; }
@@ -1895,17 +2203,34 @@ public abstract non-sealed class Entity implements Rider {
         }
     }
 
+    /** Bukkit Vehicle: 보트·광산 수레·말 무리·돼지·스트라이더. */
+    private boolean isBukkitVehicle() {
+        return this instanceof Boat || this instanceof AbstractMinecart || this instanceof AbstractHorse || this instanceof Pig || this instanceof Strider;
+    }
+
+    /** CraftBukkit Entity.move 의 VehicleBlockCollisionEvent: 막힌 쪽 이웃 칸이 공기가 아니면. */
+    private void vehicleHitBlock(double dx, double dy, double dz, double mx, double mz) {
+        Pos at = new Pos(floor(x), floor(y), floor(z));
+        if (dx > mx) at = at.offset(1, 0, 0);
+        else if (dx < mx) at = at.offset(-1, 0, 0);
+        else if (dz > mz) at = at.offset(0, 0, 1);
+        else if (dz < mz) at = at.offset(0, 0, -1);
+        if (!B.isAir(level.getBlockState(at))) level.gameEvents().vehicleBlockCollision(this, at, dx, dy, dz);
+    }
+
     /** checkInsideBlocks: 몸통(1e-7 안쪽)이 걸친 칸마다 entityInside(로드된 경우만). */
     protected void checkInsideBlocks() {
         int x0 = floor(bb.minX() + 1.0E-7), y0 = floor(bb.minY() + 1.0E-7), z0 = floor(bb.minZ() + 1.0E-7);
         int x1 = floor(bb.maxX() - 1.0E-7), y1 = floor(bb.maxY() - 1.0E-7), z1 = floor(bb.maxZ() - 1.0E-7);
         if (!level.hasChunksAt(x0, z0, x1, z1)) return;
+        boolean heard = level.gameEvents().listensInsideBlock();
         for (int bx = x0; bx <= x1; bx++) {
             for (int by = y0; by <= y1; by++) {
                 for (int bz = z0; bz <= z1; bz++) {
                     if (!isAlive()) return;
                     Pos p = new Pos(bx, by, bz);
                     int s = level.getBlockState(p);
+                    if (heard && org.domi.furnace.server.block.InsideBlocks.reacts(s) && !level.gameEvents().entityInsideBlock(this, p)) continue;   // Paper EntityInsideBlockEvent
                     BlockBehaviors.of(s).entityInside(s, level, p, this);
                 }
             }
@@ -1949,7 +2274,18 @@ public abstract non-sealed class Entity implements Rider {
 
     public int getAirSupply() { return (Integer) entityData.get(DATA_AIR_SUPPLY); }
 
-    public void setAirSupply(int v) { entityData.set(DATA_AIR_SUPPLY, v); }
+    /** Paper Entity.setAirSupply: 월드에 있으면 EntityAirChangeEvent 를 부른다. 취소면 지금 값을 다시 보낸다. */
+    public void setAirSupply(int v) {
+        if (tracker != null && level != null && level.gameEvents().listensAirChange()) {
+            int amount = level.gameEvents().entityAirChange(this, v);
+            if (amount == org.domi.furnace.server.plugin.GameEvents.AIR_CANCELLED) {
+                if (getAirSupply() != v) entityData.set(DATA_AIR_SUPPLY, getAirSupply(), true);
+                return;
+            }
+            v = amount;
+        }
+        entityData.set(DATA_AIR_SUPPLY, v);
+    }
 
     public int getMaxAirSupply() { return 300; }
 
@@ -2000,6 +2336,12 @@ public abstract non-sealed class Entity implements Rider {
 
     /** shouldBlockExplode: 내가 일으킨 폭발이 그 블록을 부수는가(기본 예). */
     public boolean shouldBlockExplode(ChunkLevel level, Pos pos, int state, float power) { return true; }
+
+    /**
+     * shouldBlockExplode 가 지금 기본값 그대로인가(참이면 폭발 광선이 칸마다 묻지 않는다). 그것을 덮는 종류는 이것도 덮는다.
+     * 거짓이면 칸마다 처음 한 번만 묻는다 — 답은 그 칸과 윗칸의 블록만으로 정해지고(둘 다 공기면 예) 남은 세기는 보지 않아야 한다.
+     */
+    public boolean plainBlockExplosion() { return true; }
 
     /** 폭발 밀림 방향 계산에 쓰는 높이(생물은 눈높이, 점화된 TNT 는 발치). */
     public double eyeYForExplosion() { return y() + bbHeight() * 0.85; }
@@ -2090,24 +2432,35 @@ public abstract non-sealed class Entity implements Rider {
 
     protected String swimHighSpeedSplashSound() { return "minecraft:entity.generic.splash"; }
 
+    /** Paper Entity.getSwimSound0·getSwimSplashSound0·getSwimHighSpeedSplashSound0: 바깥에서 읽는 헤엄 소리(헤엄·천천히 입수·빠르게 입수). */
+    public final String[] swimSounds() { return new String[] {getSwimSound(), swimSplashSound(), swimHighSpeedSplashSound()}; }
+
+    /** CraftBukkit LivingEntity.collidableExemptions 에 other 가 있는가(생물만 목록이 있다). 밀 후보를 고를 때 양쪽을 본다. */
+    public boolean collisionExempt(Rider other) { return false; }
+
     public double fluidHeight(boolean water) { return water ? waterHeight : lavaHeight; }
 
     /** updateFluidHeightAndDoFluidPushing(tag, speed): 걸친 유체 칸의 높이를 재고 흐름 쪽으로 민다. */
-    private final double[] fluidScratch = new double[4];
+    private final double[] fluidScratch = new double[7];
 
     public boolean updateFluidHeightAndDoFluidPushing(boolean water, double speed) {
         if (touchingUnloadedChunk()) return false;
         double[] out = fluidScratch;
         boolean found = scanFluid(level, bb, water, isPushedByFluid(), isPlayer(), vx, vz, speed, out);
         if (out[0] != 0.0 || out[1] != 0.0 || out[2] != 0.0) setDeltaMovement(vx + out[0], vy + out[1], vz + out[2]);
-        if (water) waterHeight = out[3];
-        else lavaHeight = out[3];
+        if (water) {
+            waterHeight = out[3];
+        } else {
+            lavaHeight = out[3];
+            if (!Double.isNaN(out[4])) lastLavaContact = new Pos((int) out[4], (int) out[5], (int) out[6]);   // Paper: 찾았을 때만 바꾼다
+        }
         return found;
     }
 
     /**
      * Entity.updateFluidHeightAndDoFluidPushing 의 계산(touchingUnloadedChunk 검사는 부른 쪽): 몸통을 0.001 줄여 걸친 유체 칸의 가장 높은 표면(높이)과
      * 흐름 평균을 잰다. out = {속도에 더할 dx, dy, dz, 유체 높이}. 반환 = 유체에 닿았는가. 몹·플레이어(서버 물리 그림자)가 함께 쓴다.
+     * out 이 7칸 이상이면 out[4..6] 에 닿은 용암 칸 중 훑는 순서로 마지막 칸(Paper lastLavaContact, 물이거나 없으면 NaN)을 쓴다.
      */
     public static boolean scanFluid(ChunkLevel level, AABB bb, boolean water, boolean pushed, boolean player, double vx, double vz, double speed, double[] out) {
         AABB box = bb.deflate(0.001);
@@ -2116,6 +2469,8 @@ public abstract non-sealed class Entity implements Rider {
         boolean found = false;
         double fx = 0, fy = 0, fz = 0;
         int count = 0;
+        boolean lava = !water && out.length >= 7;
+        if (lava) out[4] = out[5] = out[6] = Double.NaN;
         for (int bx = x0; bx < x1; bx++) {
             for (int by = y0; by < y1; by++) {
                 for (int bz = z0; bz < z1; bz++) {
@@ -2125,6 +2480,11 @@ public abstract non-sealed class Entity implements Rider {
                     double top = (float) by + FluidTicker.height(fluid, level, p);
                     if (top >= box.minY()) {
                         found = true;
+                        if (lava) {
+                            out[4] = bx;
+                            out[5] = by;
+                            out[6] = bz;
+                        }
                         height = Math.max(top - box.minY(), height);
                         if (pushed) {
                             double[] flow = FluidTicker.flow(level, p, fluid);
@@ -2212,9 +2572,9 @@ public abstract non-sealed class Entity implements Rider {
     /** saveWithoutId: 공통 필드 뒤 addAdditionalSaveData. */
     public NbtCompound saveWithoutId(NbtCompound tag) {
         NbtList pos = new NbtList((byte) 6);
-        pos.add(vehicle != null ? vehicle.x : x);   // 탄 것은 탈것의 x·z
+        pos.add(vehicle != null ? vehicle.x() : x);   // 탄 것은 탈것의 x·z
         pos.add(y);
-        pos.add(vehicle != null ? vehicle.z : z);
+        pos.add(vehicle != null ? vehicle.z() : z);
         tag.put("Pos", pos);
         NbtList motion = new NbtList((byte) 6);
         motion.add(vx);
@@ -2242,7 +2602,11 @@ public abstract non-sealed class Entity implements Rider {
         if (hasVisualFire) tag.putBoolean("HasVisualFire", true);
         if (!persist) tag.putBoolean("Bukkit.persist", false);   // Paper 더한 키: 기본값이 아닐 때만
         if (persistentInvisibility) tag.putBoolean("Bukkit.invisible", true);
+        if (org.domi.furnace.server.entity.view.EntityViewRules.isHiddenByDefaultBy(org.domi.furnace.server.entity.view.EntityViewRules.NO_PLUGIN, uuid)) tag.putBoolean("Bukkit.visibleByDefault", false);
         if (freezeLocked) tag.putBoolean("Paper.FreezeLock", true);
+        if (spawnReason != null) tag.putString("Paper.SpawnReason", spawnReason);
+        if (spawnedViaMobSpawner) tag.putBoolean("Paper.FromMobSpawner", true);
+        if (fromNetherPortal) tag.putBoolean("Paper.FromNetherPortal", true);
         if (spawnOrigin != null) {   // Paper Entity#getOrigin: NBT Paper.Origin(x,y,z). 월드는 Paper 가 UUID 라 Furnace 는 차원 키를 따로 쓴다
             NbtList o = new NbtList(org.domi.furnace.server.net.io.nbt.NbtIo.TAG_DOUBLE);
             for (double d : spawnOrigin) o.add(d);
@@ -2256,6 +2620,8 @@ public abstract non-sealed class Entity implements Rider {
             tag.put("Tags", tagList);
         }
         addAdditionalSaveData(tag);
+        var hooks = overrides;
+        if (hooks != null) hooks.beforeSave(this);   // 사용자 엔티티 종류: 동작 데이터를 영속 데이터에
         NbtCompound pdc = persistentData;
         if (pdc != null && !pdc.tags().isEmpty()) tag.putCompound("BukkitValues", pdc.copy());   // 플러그인 영속 데이터(Paper 와 같은 키)
         if (!passengers.isEmpty()) {
@@ -2331,7 +2697,17 @@ public abstract non-sealed class Entity implements Rider {
             setInvisible(inv);
             persistentInvisibility = inv;
         }
+        if (tag.contains("Bukkit.visibleByDefault") && !tag.getBoolean("Bukkit.visibleByDefault")) {
+            org.domi.furnace.server.entity.view.EntityViewRules.setHiddenByDefault(org.domi.furnace.server.entity.view.EntityViewRules.NO_PLUGIN, uuid, true, apiTasks(), false);
+        }
         if (tag.contains("Paper.FreezeLock")) freezeLocked = tag.getBoolean("Paper.FreezeLock");
+        spawnedViaMobSpawner = tag.getBoolean("Paper.FromMobSpawner");
+        fromNetherPortal = tag.getBoolean("Paper.FromNetherPortal");
+        if (tag.contains("Paper.SpawnReason")) spawnReason = tag.getString("Paper.SpawnReason");
+        if (spawnReason == null) {   // Paper: 이유가 없는 옛 저장은 스포너 표시·사라지지 않는 동물에서 짐작한다
+            boolean animal = this instanceof Mob m && (this instanceof Animal || this instanceof AbstractFish) && !m.removeWhenFarAway(0.0);
+            spawnReason = spawnedViaMobSpawner ? "SPAWNER" : animal && !tag.getBoolean("PersistenceRequired") ? "NATURAL" : "DEFAULT";
+        }
         if (tag.tags().get("Paper.Origin") instanceof NbtList o && o.size() == 3 && o.get(0) instanceof Double && o.get(1) instanceof Double && o.get(2) instanceof Double) {
             spawnOrigin = new double[] {(Double) o.get(0), (Double) o.get(1), (Double) o.get(2)};
             spawnOriginWorld = OriginWorld.read(tag);
@@ -2398,6 +2774,15 @@ public abstract non-sealed class Entity implements Rider {
     /** 적힌 원인이 없을 때 — 기본은 모름. 주인을 아는 엔티티가 덮어쓴다. */
     protected org.domi.furnace.api.event.cause.CauseChain derivedOrigin() { return org.domi.furnace.api.event.cause.CauseChain.NONE; }
 
+    /** 영속 데이터의 사용자 엔티티 종류 키(furnace:custom_type). 없으면 null — 소유 region 스레드에서만. */
+    public final String customTypeKey() {
+        NbtCompound pdc = persistentData;
+        return pdc != null && pdc.tags().get(CUSTOM_TYPE) instanceof String k ? k : null;
+    }
+
+    /** 사용자 엔티티 종류 키·동작 데이터의 영속 데이터 이름(공개 API CustomEntities). */
+    public static final String CUSTOM_TYPE = "furnace:custom_type", CUSTOM_DATA = "furnace:custom_data";
+
     /** 영속 데이터(BukkitValues) 전체를 바꾼다(비어 있으면 없앤다 — load 가 BukkitValues 를 읽는 것과 같은 규칙). */
     public void replacePersistentData(NbtCompound values) {
         persistentData = values == null || values.tags().isEmpty() ? null : values.copy();
@@ -2423,22 +2808,25 @@ public abstract non-sealed class Entity implements Rider {
     // ------------------------------------------------------------------ 탑승(바닐라 Entity 의 vehicle/passengers 부분)
 
     @Override
-    public final Entity vehicle() { return vehicle; }
+    public final Rider vehicle() { return vehicle; }
 
     @Override
     public final boolean isPassenger() { return vehicle != null; }
 
-    /** getPassengers: 바꿀 수 없는 목록(바뀔 때마다 새 목록). */
+    @Override
     public final java.util.List<Rider> passengers() { return passengers; }
 
+    @Override
     public final boolean isVehicle() { return !passengers.isEmpty(); }
 
-    public final Rider firstPassenger() { return passengers.isEmpty() ? null : passengers.get(0); }
-
-    public final boolean hasPassenger(Rider r) { return passengers.contains(r); }
+    @Override
+    public void setVehicleField(Rider v) { vehicle = v; }
 
     @Override
-    public void setVehicleField(Entity v) { vehicle = v; }
+    public void setPassengersField(java.util.List<Rider> list) { passengers = list; }
+
+    @Override
+    public final org.domi.furnace.server.block.ChunkLevel levelNow() { return level; }
 
     @Override
     public void setBoardingCooldown(int ticks) { boardingCooldown = ticks; }
@@ -2457,8 +2845,13 @@ public abstract non-sealed class Entity implements Rider {
     /** 선택자 name=: 커스텀 이름의 문자열. 없으면 null(종류 번역 이름 비교는 아직 없음). */
     @Override public String selectorName() { return hasCustomName() ? getCustomName().getString() : null; }
 
-    /** 바닐라 Entity.getDisplayName: getName(팀 서식·hover 는 아직 없음). */
-    @Override public org.domi.furnace.api.text.Text displayName() { return getName(); }
+    /** 바닐라 Entity.getDisplayName: 팀 서식(접두사·이름·접미사·색) + 엔티티 호버(show_entity: 종류·UUID·이름) + 삽입 텍스트(UUID). */
+    @Override public org.domi.furnace.api.text.Text displayName() {
+        var n = getName();
+        return org.domi.furnace.server.scores.PlayerTeam.formatNameForTeam(getTeam(), n)
+                .hoverEvent(org.domi.furnace.api.text.HoverEvent.showEntity(type.name(), uuid(), n))
+                .insertion(uuid().toString());
+    }
 
     // ------------------------------------------------------------------ 명령 태그(Entity.tags, NBT "Tags")
 
@@ -2478,44 +2871,6 @@ public abstract non-sealed class Entity implements Rider {
 
     public void setShiftKeyDown(boolean v) { setSharedFlag(FLAG_SHIFT_KEY_DOWN, v); }
 
-    /** getRootVehicle. */
-    public final Entity rootVehicle() {
-        Entity e = this;
-        while (e.vehicle != null) e = e.vehicle;
-        return e;
-    }
-
-    /** getRootVehicle 의 승객판(플레이어 승객은 자기 탈것에서 올라간다). */
-    public static Entity rootVehicleOf(Rider r) { return r instanceof Entity e ? e.rootVehicle() : r.vehicle() == null ? null : r.vehicle().rootVehicle(); }
-
-    /** isPassengerOfSameVehicle: 뿌리 탈것이 같다. */
-    public final boolean isPassengerOfSameVehicle(Rider r) { return rootVehicle() == rootVehicleOf(r); }
-
-    /** hasIndirectPassenger: 승객의 승객까지. */
-    public final boolean hasIndirectPassenger(Rider r) {
-        Entity v = r.vehicle();
-        if (v == null) return false;
-        return v == this || hasIndirectPassenger(v);
-    }
-
-    /** getIndirectPassengers(승객의 승객까지, 앞에서부터). */
-    public final void collectIndirectPassengers(java.util.List<Rider> out) {
-        for (Rider r : passengers) {
-            out.add(r);
-            if (r instanceof Entity e) e.collectIndirectPassengers(out);
-        }
-    }
-
-    /** hasExactlyOnePlayerPassenger: 승객의 승객까지 센 플레이어가 꼭 하나. */
-    public final boolean hasExactlyOnePlayerPassenger() {
-        if (passengers.isEmpty()) return false;
-        java.util.List<Rider> all = new java.util.ArrayList<>();
-        collectIndirectPassengers(all);
-        int n = 0;
-        for (Rider r : all) if (r instanceof Player) n++;
-        return n == 1;
-    }
-
     /**
      * Entity.shouldBeSaved 의 탈것 부분: 승객이 아니고, 플레이어 하나만 태운 탈것이 아니다
      * (그런 탈것은 그 플레이어 데이터의 RootVehicle 로 저장된다).
@@ -2523,10 +2878,10 @@ public abstract non-sealed class Entity implements Rider {
     public final boolean savedWithChunk() { return vehicle == null && !hasExactlyOnePlayerPassenger(); }
 
     /** startRiding(vehicle) = startRiding(vehicle, false). */
-    public boolean startRiding(Entity v) { return startRiding(v, false); }
+    public boolean startRiding(Rider v) { return startRiding(v, false); }
 
     /** startRiding(vehicle, force): 승객 쪽 canRide·탈것 쪽 canAddPassenger 를 보고(force 면 생략) 탄다. */
-    public boolean startRiding(Entity v, boolean force) { return mount(this, v, force); }
+    public boolean startRiding(Rider v, boolean force) { return mount(this, v, force); }
 
     /**
      * 월드에 아직 넣지 않은 묶음 안에서 강제로 태우기(바닐라 loadEntityRecursive 의 startRiding(vehicle, true)). 탑승 이벤트는 내지 않는다 — Paper 는 탈것이
@@ -2553,7 +2908,7 @@ public abstract non-sealed class Entity implements Rider {
         for (int i = passengers.size() - 1; i >= 0; i--) {
             Rider p = passengers.get(i);
             p.setVehicleField(null);
-            removePassenger(p);
+            removePassenger(this, p);
         }
         return true;
     }
@@ -2561,34 +2916,46 @@ public abstract non-sealed class Entity implements Rider {
     /**
      * 바닐라 Entity.startRiding 본문(Rider 공용): 같은 탈것이면 거짓, 탈것이 승객을 못 받으면 거짓, 탈것 사슬에 내가 있으면 거짓.
      * 이미 탔으면 내리고, 자세를 서기로 바꾸고, 연결한다. 끝에서 탈것 + 승객 전체의 플레이어에게 started_riding.
+     * 부르는 스레드가 두 쪽을 모두 가져야 한다. 승객이 다른 region 에 있었으면 그 자리에서 탈것의 region 으로 옮긴다.
      */
-    static boolean mount(Rider r, Entity v, boolean force) { return mount(r, v, force, true); }
+    static boolean mount(Rider r, Rider v, boolean force) { return mount(r, v, force, true); }
 
-    private static boolean mount(Rider r, Entity v, boolean force, boolean events) {
-        if (v == r.vehicle()) return false;
-        if (!v.couldAcceptPassenger()) return false;
-        for (Entity e = v; e.vehicle != null; e = e.vehicle) if (e.vehicle == r) return false;
-        if (!force && !(r.canRide(v) && v.canAddPassenger(r))) return false;
-        if (events && v.level != null && !v.level.gameEvents().entityMount(r, v)) return false;   // 플러그인 VehicleEnterEvent·EntityMountEvent 취소
-        if (r.isPassenger()) r.stopRiding();
+    private static boolean mount(Rider r, Rider v, boolean force, boolean events) {
+        if (v == r.vehicle() || v == r) return false;
+        // 바닐라 startRiding 첫 줄(레벨이 다르면 거짓). 사라진 플레이어(죽고 20틱 뒤·퇴장)는 바닐라에서 레벨에 없는 것이라 탈것·승객이 될 수 없다
+        if (v instanceof Player || r instanceof Player) {
+            if (events && !r.dimensionKey().equals(v.dimensionKey())) return false;
+            if (v instanceof Player && v.isRemoved() || r instanceof Player && r.isRemoved()) return false;
+        }
+        if (v instanceof Entity ve && !ve.couldAcceptPassenger()) return false;
+        if (r.hasIndirectPassenger(v)) return false;
+        if (!force && !(r.canRide(v) && (v instanceof Entity ve ? ve.canAddPassenger(r) : !v.isVehicle()))) return false;
+        if (events && !gameEventsOf(v).entityMount(r, v)) return false;   // 플러그인 VehicleEnterEvent·EntityMountEvent 취소
+        if (r.isPassenger()) dismount(r, org.domi.furnace.api.event.entity.DismountReason.SWITCH_VEHICLE);
         if (r instanceof Entity e) e.setPose(POSE_STANDING);
         r.setVehicleField(v);
-        v.addPassenger(r);
+        addPassenger(v, r);
         notifyStartedRiding(v);
+        if (events) org.domi.furnace.server.world.Region.gatherRiders(r);
         return true;
     }
 
-    /** 바닐라 startRiding 끝: 탈것과 그 승객들(getSelfAndPassengers) 중 플레이어마다 started_riding. */
-    private static void notifyStartedRiding(Entity v) {
-        for (Rider p : v.passengers()) {
-            if (p instanceof Player pl) pl.triggerAdvancement(a -> a.triggerPlayerOnly("minecraft:started_riding"));
-            else if (p instanceof Entity e) notifyStartedRiding(e);
-        }
+    private static org.domi.furnace.server.plugin.GameEvents gameEventsOf(Rider r) {
+        if (r instanceof Player p) return p.gameEvents();
+        var level = ((Entity) r).level;
+        return level == null ? org.domi.furnace.server.plugin.GameEvents.NONE : level.gameEvents();
+    }
+
+    /** 바닐라 startRiding 끝: 탈것과 그 승객들(getIndirectPassengers) 중 플레이어마다 started_riding. */
+    private static void notifyStartedRiding(Rider v) {
+        java.util.List<Rider> all = new java.util.ArrayList<>();
+        v.collectIndirectPassengers(all);
+        for (Rider p : all) if (p instanceof Player pl) pl.triggerAdvancement(a -> a.triggerPlayerOnly("minecraft:started_riding"));
     }
 
     /** canRide(vehicle): 웅크리지 않았고 다시 타기 기다림이 끝났다. */
     @Override
-    public boolean canRide(Entity v) { return !isShiftKeyDown() && boardingCooldown <= 0; }
+    public boolean canRide(Rider v) { return !isShiftKeyDown() && boardingCooldown <= 0; }
 
     /** canAddPassenger: 기본은 승객이 없을 때만. */
     protected boolean canAddPassenger(Rider r) { return passengers.isEmpty(); }
@@ -2597,43 +2964,53 @@ public abstract non-sealed class Entity implements Rider {
     protected boolean couldAcceptPassenger() { return true; }
 
     /** addPassenger: 서버에서 플레이어는 첫 승객이 플레이어가 아니면 맨 앞에 넣는다(조종자가 된다). 그 승객을 출처로 entity_mount. */
-    protected void addPassenger(Rider r) {
-        if (r.vehicle() != this) throw new IllegalStateException("Use x.startRiding(y), not y.addPassenger(x)");
+    private static void addPassenger(Rider v, Rider r) {
+        if (r.vehicle() != v) throw new IllegalStateException("Use x.startRiding(y), not y.addPassenger(x)");
+        java.util.List<Rider> passengers = v.passengers();
         if (passengers.isEmpty()) {
-            passengers = java.util.List.of(r);
+            v.setPassengersField(java.util.List.of(r));
         } else {
             java.util.ArrayList<Rider> l = new java.util.ArrayList<>(passengers);
-            if (r instanceof Player && !(firstPassenger() instanceof Player)) l.add(0, r);
+            if (r instanceof Player && !(v.firstPassenger() instanceof Player)) l.add(0, r);
             else l.add(r);
-            passengers = java.util.List.copyOf(l);
+            v.setPassengersField(java.util.List.copyOf(l));
         }
-        gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_MOUNT, r);
+        ridingGameEvent(v, org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_MOUNT, r);
+    }
+
+    /** 탈것 자리에서 승객을 출처로 내는 게임 이벤트. */
+    private static void ridingGameEvent(Rider v, org.domi.furnace.server.world.gameevent.GameEvent event, Rider r) {
+        var level = v.levelNow();
+        if (level != null) level.gameEvent(event, new Vec3(v.x(), v.y(), v.z()), org.domi.furnace.server.world.gameevent.GameEventContext.of(r));
     }
 
     /** removePassenger: 빼고 그 승객의 다시 타기 기다림을 60 틱으로, 그 승객을 출처로 entity_dismount. */
-    protected void removePassenger(Rider r) {
-        if (r.vehicle() == this) throw new IllegalStateException("Use x.stopRiding(y), not y.removePassenger(x)");
+    private static void removePassenger(Rider v, Rider r) {
+        java.util.List<Rider> passengers = v.passengers();
+        if (r.vehicle() == v) throw new IllegalStateException("Use x.stopRiding(y), not y.removePassenger(x)");
         if (passengers.size() == 1 && passengers.get(0) == r) {
-            passengers = java.util.List.of();
+            v.setPassengersField(java.util.List.of());
         } else {
             java.util.ArrayList<Rider> l = new java.util.ArrayList<>(passengers.size());
             for (Rider p : passengers) if (p != r) l.add(p);
-            passengers = java.util.List.copyOf(l);
+            v.setPassengersField(java.util.List.copyOf(l));
         }
         r.setBoardingCooldown(60);
-        gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DISMOUNT, r);
+        ridingGameEvent(v, org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DISMOUNT, r);
     }
 
     /** removeVehicle: 연결만 끊는다. */
     public final void removeVehicle() { unlinkVehicle(this); }
 
     static void unlinkVehicle(Rider r) {
-        Entity v = r.vehicle();
+        Rider v = r.vehicle();
         if (v != null) {
             boolean forced = r.dismountForced() || v.isRemoved();
-            if (v.level != null && !v.level.gameEvents().entityDismount(r, v, !forced) && !forced) return;   // 플러그인 VehicleExitEvent·EntityDismountEvent 취소
+            var reason = r.dismountReason();
+            if (reason == null) reason = v.isRemoved() ? org.domi.furnace.api.event.entity.DismountReason.VEHICLE_REMOVED : org.domi.furnace.api.event.entity.DismountReason.OTHER;
+            if (!gameEventsOf(v).entityDismount(r, v, !forced, reason) && !forced) return;   // 플러그인 VehicleExitEvent·EntityDismountEvent 취소
             r.setVehicleField(null);
-            v.removePassenger(r);
+            removePassenger(v, r);
         }
     }
 
@@ -2652,6 +3029,9 @@ public abstract non-sealed class Entity implements Rider {
 
     public java.util.UUID spawnOriginWorld() { return spawnOriginWorld; }
 
+    /** 호환 계층(Paper 필드 {@code origin}): 처음 자리를 바꾼다(null 이면 모름). */
+    public void spawnOrigin(double[] at) { spawnOrigin = at == null ? null : at.clone(); }
+
     /** 처음 레벨에 넣을 때 한 번(이미 있으면 그대로) — 바닐라 밖 Paper 규칙. */
     public void markOrigin(String dimension) {
         if (spawnOrigin != null) return;
@@ -2661,14 +3041,68 @@ public abstract non-sealed class Entity implements Rider {
 
     /** 플러그인 CreatureSpawnEvent 의 스폰 이유(CraftBukkit SpawnReason 이름). 레벨에 넣기 전에 정하며, 없으면 DEFAULT. */
     private String spawnReason;
+    /** Paper: 스포너(시련 스포너 포함)·네더 차원문 블록이 낳은 엔티티 표시(NBT Paper.FromMobSpawner·Paper.FromNetherPortal). */
+    public boolean spawnedViaMobSpawner, fromNetherPortal;
 
     public String spawnReason() { return spawnReason == null ? "DEFAULT" : spawnReason; }
 
     public Entity spawnReason(String reason) { spawnReason = reason; return this; }
 
+    /** 이번 스폰 이벤트에만 실을 이유(없으면 null) — Paper {@code addFreshEntity(entity, reason)} 의 이벤트는 엔티티가 든 이유가 아니라 이 인자를 싣는다. */
+    private String spawnEventReason;
+
+    /** 스폰 이벤트에 실을 이유. */
+    public String spawnEventReason() { return spawnEventReason == null ? spawnReason() : spawnEventReason; }
+
+    /** Paper {@code ServerLevel#addEntity(entity, reason)} 의 머리: 이유가 아직 없으면 이것이 되고, 이미 있으면(저장에서 읽음 …) 이벤트에만 싣는다. */
+    public void addingWithReason(String reason) {
+        if (spawnReason == null) spawnReason = reason;
+        spawnEventReason = reason;
+    }
+
+    /** 넣기가 끝났다 — 다시 넣을 때는 든 이유로 돌아간다. */
+    public void addedWithReason() { spawnEventReason = null; }
+
     @Override public boolean dismountForced() { return dismountForced; }
 
     @Override public void setDismountForced(boolean forced) { dismountForced = forced; }
+
+    private org.domi.furnace.api.event.entity.DismountReason dismountReason;
+
+    @Override public org.domi.furnace.api.event.entity.DismountReason dismountReason() { return dismountReason; }
+
+    @Override public void setDismountReason(org.domi.furnace.api.event.entity.DismountReason reason) { dismountReason = reason; }
+
+    /** 까닭을 달고 stopRiding. */
+    public static void dismount(Rider r, org.domi.furnace.api.event.entity.DismountReason reason) {
+        var was = r.dismountReason();
+        r.setDismountReason(reason);
+        try { r.stopRiding(); } finally { r.setDismountReason(was); }
+    }
+
+    /** 까닭을 달고 {@link #stopRidingForced(Rider)}. */
+    public static void stopRidingForced(Rider r, org.domi.furnace.api.event.entity.DismountReason reason) {
+        var was = r.dismountReason();
+        r.setDismountReason(reason);
+        try { stopRidingForced(r); } finally { r.setDismountReason(was); }
+    }
+
+    /**
+     * 호환 계층({@code EntityEdit.StopRiding}): Paper {@code stopRiding(suppressCancellation)}, unlinkOnly 면 {@code removeVehicle(suppressCancellation)}
+     * (내릴 자리로 옮기지 않고 탑승만 끊는다).
+     */
+    public static void leaveVehicle(Rider r, boolean suppressCancellation, boolean unlinkOnly) {
+        var reason = r.dismountReason();
+        boolean forced = r.dismountForced();
+        r.setDismountReason(org.domi.furnace.api.event.entity.DismountReason.PLUGIN);
+        if (suppressCancellation) r.setDismountForced(true);
+        try {
+            if (unlinkOnly) unlinkVehicle(r); else r.stopRiding();
+        } finally {
+            r.setDismountForced(forced);
+            r.setDismountReason(reason);
+        }
+    }
 
     /** 플러그인 EntityDismountEvent 를 취소할 수 없는 stopRiding(CraftBukkit stopRiding(true)). */
     public static void stopRidingForced(Rider r) {
@@ -2678,11 +3112,30 @@ public abstract non-sealed class Entity implements Rider {
     }
 
     /** ejectPassengers: 뒤에서부터 내린다. */
-    public void ejectPassengers() {
-        for (int i = passengers.size() - 1; i >= 0; i--) stopRidingForced(passengers.get(i));
+    public void ejectPassengers() { ejectPassengers(org.domi.furnace.api.event.entity.DismountReason.EJECT); }
+
+    public void ejectPassengers(org.domi.furnace.api.event.entity.DismountReason reason) { ejectPassengers(this, reason); }
+
+    /** ejectPassengers(엔티티·플레이어 공용). */
+    public static void ejectPassengers(Rider v, org.domi.furnace.api.event.entity.DismountReason reason) {
+        java.util.List<Rider> passengers = v.passengers();
+        for (int i = passengers.size() - 1; i >= 0; i--) if (passengers.get(i).vehicle() == v) stopRidingForced(passengers.get(i), reason);
     }
 
-    /** positionRider(passenger): 내 승객이면 setPos 로 옮긴다. */
+    /**
+     * LivingEntity.dismountVehicle 의 내릴 자리: 승객이 지워졌으면 그 자리, 탈것이 남아 있고 차원문 블록 위가 아니면 탈것이 정한 자리, 아니면
+     * 제자리에서 둘 중 높은 y.
+     */
+    static Vec3 dismountSpot(Rider r, Rider v) {
+        if (r.isRemoved()) return new Vec3(r.x(), r.y(), r.z());
+        var level = r.levelNow();
+        if (!v.isRemoved() && (level == null || !org.domi.furnace.server.block.B.isTag(level.getBlockState(v.blockPosition()), "minecraft:portals"))) {
+            return v.getDismountLocationForPassenger(r);
+        }
+        return new Vec3(r.x(), Math.max(r.y(), v.y()), r.z());
+    }
+
+    @Override
     public final void positionRider(Rider r) {
         if (hasPassenger(r)) placeRider(r);
     }
@@ -2707,7 +3160,7 @@ public abstract non-sealed class Entity implements Rider {
 
     /** getVehicleAttachmentPoint(vehicle): 종류의 탈것 부착점. */
     @Override
-    public Vec3 vehicleAttachmentPoint(Entity v) { return EntityAttachments.vehicle(type, yRot, dimensionScale()); }
+    public Vec3 vehicleAttachmentPoint(Rider v) { return EntityAttachments.vehicle(type, yRot, dimensionScale()); }
 
     @Override
     public void setRidingPos(double nx, double ny, double nz) { setPos(nx, ny, nz); }
@@ -2728,15 +3181,17 @@ public abstract non-sealed class Entity implements Rider {
     }
 
     /** getDismountLocationForPassenger: 기본은 내 몸통 꼭대기 가운데. */
+    @Override
     public Vec3 getDismountLocationForPassenger(Rider r) { return new Vec3(x, bb.maxY(), z); }
 
     /** getControllingPassenger: 조종하는 승객(기본 없음). */
+    @Override
     public Rider getControllingPassenger() { return null; }
 
     public final boolean hasControllingPassenger() { return getControllingPassenger() != null; }
 
     /** getControlledVehicle: 내가 조종하는 탈것. */
-    public final Entity getControlledVehicle() { return vehicle != null && vehicle.getControllingPassenger() == this ? vehicle : null; }
+    public final Entity getControlledVehicle() { return vehicle instanceof Entity v && v.getControllingPassenger() == this ? v : null; }
 
     /** dismountsUnderwater: dismounts_underwater 종류 태그. */
     public boolean dismountsUnderwater() { return typeInTag("minecraft:dismounts_underwater"); }
@@ -2754,7 +3209,7 @@ public abstract non-sealed class Entity implements Rider {
     /** rideTick: 속도를 지우고 틱한 뒤 탈것이 다시 자리를 잡아 준다. */
     public void rideTick() {
         setDeltaMovement(0.0, 0.0, 0.0);
-        tick();
+        tickEntry();
         if (vehicle != null) vehicle.positionRider(this);
     }
 

@@ -46,6 +46,9 @@ public interface Entity {
     /** 핸들을 만든 시점에 살아 있었는가. */
     boolean isValid();
 
+    /** 이 종류의 자연 스폰 분류(바닐라 EntityType.getCategory). 모르는 종류는 MISC. */
+    default org.domi.furnace.api.worldgen.SpawnCategory spawnCategory() { return org.domi.furnace.api.worldgen.SpawnCategory.MISC; }
+
     default World world() { return Furnace.server().world(location().world()); }
 
     /** 핸들 시점 위치를 가진 region 의 스케줄러. 엔티티가 그 region 을 벗어나도 작업은 그 자리의 region 에서 돈다. 엔티티를 따라가려면 entityScheduler() 를 쓴다. */
@@ -112,6 +115,30 @@ public interface Entity {
      * 다른 월드로 가는 텔레포트도 받는다 — PlayerJoinEvent 안에서는 Paper 처럼 그 자리에서 옮기고, 그 밖에는 소유 region 이 다음 틱에 보낸다.
      */
     default boolean teleportNow(Location to) { throw new UnsupportedOperationException("teleportNow"); }
+
+    /**
+     * 원인(Bukkit TeleportCause 이름)을 실어 옮긴다. 플레이어의 PlayerTeleportEvent 가 이 원인을 담는다.
+     * 원인이 없는 {@link #teleport(Location)} 는 Paper 처럼 "PLUGIN" 이다. 플레이어가 아닌 엔티티는 원인을 쓰지 않는다.
+     */
+    default CompletableFuture<Boolean> teleport(Location to, String cause) { return teleport(to); }
+
+    /** {@link #teleportNow(Location)} 에 원인을 실은 판. */
+    default boolean teleportNow(Location to, String cause) { return teleportNow(to); }
+
+    /** Paper TeleportFlag.EntityState.RETAIN_VEHICLE: 탈것에서 내리지 않는다(탈것 채로 옮긴 곳이 다른 월드면 옮기지 않는다). */
+    int TP_RETAIN_VEHICLE = 1;
+    /** Paper TeleportFlag.EntityState.RETAIN_PASSENGERS: 승객이 타고 있어도 옮긴다(같은 월드만, 승객이 따라온다). */
+    int TP_RETAIN_PASSENGERS = 2;
+    /** Paper TeleportFlag.EntityState.RETAIN_OPEN_INVENTORY: 플레이어의 열린 창을 닫지 않는다. */
+    int TP_RETAIN_OPEN_INVENTORY = 4;
+    /** Paper TeleportFlag.Relative X·Y·Z·YAW·PITCH: 그 축은 목적지 값을 지금 값에 더한다(플레이어만). */
+    int TP_RELATIVE_X = 8, TP_RELATIVE_Y = 16, TP_RELATIVE_Z = 32, TP_RELATIVE_YAW = 64, TP_RELATIVE_PITCH = 128;
+
+    /** Paper teleport(loc, cause, TeleportFlag...) — flags 는 위 TP_* 비트. 0 이면 {@link #teleport(Location, String)} 과 같다. 모르는 구현은 플래그를 무시한다. */
+    default CompletableFuture<Boolean> teleport(Location to, String cause, int flags) { return teleport(to, cause); }
+
+    /** {@link #teleportNow(Location, String)} 에 플래그를 실은 판. */
+    default boolean teleportNow(Location to, String cause, int flags) { return teleportNow(to, cause); }
 
     /** 엔티티를 지운다. 플레이어는 UnsupportedOperationException 으로 완료한다. 이미 없으면 false. */
     CompletableFuture<Boolean> remove();
@@ -188,6 +215,45 @@ public interface Entity {
      */
     default CompletableFuture<Boolean> setNoPhysics(boolean noPhysics) {
         return CompletableFuture.failedFuture(new UnsupportedOperationException("setNoPhysics"));
+    }
+
+    /**
+     * 엔티티 활성 범위(Spigot·Paper entity-activation-range)를 이 엔티티에는 걸지 않는가 — 참이면 플레이어에게서 멀어도 늘 제 틱을 돈다.
+     * 핸들을 만든 시점 값. 활성 범위 설정이 꺼져 있으면 아무 뜻이 없다(모든 엔티티가 늘 제 틱을 돈다).
+     */
+    default boolean alwaysTickActive() { return false; }
+
+    /**
+     * {@link #alwaysTickActive()} 를 바꾼다(Furnace 전용). 플러그인 NPC·보스처럼 멀리서도 움직여야 하는 몹에 쓴다. 엔티티 틱 범위(시뮬레이션 거리)
+     * 밖의 엔티티를 돌게 하지는 않는다. 저장되지 않는다. 플레이어는 UnsupportedOperationException 으로 완료한다. 엔티티가 사라졌으면 false.
+     */
+    default CompletableFuture<Boolean> setAlwaysTickActive(boolean alwaysActive) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("setAlwaysTickActive"));
+    }
+
+    /**
+     * 이 엔티티만의 추적 거리(블록) — 플레이어가 이 거리 안에 있을 때 클라이언트에 보인다. -1 은 서버 기본값(종류·설정). 핸들을 만든 시점 값.
+     */
+    default int trackingRange() { return -1; }
+
+    /**
+     * {@link #trackingRange()} 를 바꾼다(Furnace 전용): 멀리서도 보여야 하는 표지·보스는 크게, 가까이서만 보이면 되는 장식은 작게. 0 이면 아무에게도
+     * 보내지 않고, -1 이면 기본값으로 돌린다. 서버의 방송 거리 비율({@code entity-broadcast-range-percentage})은 그대로 곱해지고, 플레이어의 시야 거리를
+     * 넘어 보이지는 않는다. 저장되지 않는다. 플레이어는 UnsupportedOperationException 으로 완료한다. 엔티티가 사라졌으면 false.
+     */
+    default CompletableFuture<Boolean> setTrackingRange(int blocks) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("setTrackingRange"));
+    }
+
+    /** 이 엔티티만의 위치·속도 갱신 간격(틱). 0 은 종류 기본값. 핸들을 만든 시점 값. */
+    default int trackingInterval() { return 0; }
+
+    /**
+     * {@link #trackingInterval()} 을 바꾼다(Furnace 전용): 1 이면 매 틱 보내고, 크게 하면 덜 보낸다(값 갱신·충격은 간격과 상관없이 곧바로 간다).
+     * 0 이면 종류 기본값. 저장되지 않는다. 플레이어는 UnsupportedOperationException 으로 완료한다. 엔티티가 사라졌으면 false.
+     */
+    default CompletableFuture<Boolean> setTrackingInterval(int ticks) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("setTrackingInterval"));
     }
 
     // ------------------------------------------------------------------ 지금 상태(이름·플래그·탑승·효과)

@@ -10,7 +10,6 @@ import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.entity.damage.DamageType;
 import org.domi.furnace.server.net.io.nbt.NbtCompound;
 import org.domi.furnace.server.net.protocol.play.DamageEvent;
-import org.domi.furnace.server.net.protocol.play.EntityEvent;
 import org.domi.furnace.server.net.protocol.play.SetEntityData;
 
 @org.domi.furnace.server.VanillaPort("net.minecraft.world.entity.LivingEntity")
@@ -69,6 +68,8 @@ public abstract class LivingEntity extends Entity implements Targetable {
     protected String lastDamageType = "generic";
     private long lastDamageStamp = Long.MIN_VALUE / 2;
     private Targetable lastDamageAttacker;
+    /** 바닐라 lastDamageSource(원인·직접·위치까지). 40틱 규칙은 읽는 쪽이 lastDamageStamp 로 본다. */
+    private org.domi.furnace.server.entity.damage.DamageSource lastDamageSource;
 
     /** getLastDamageSource().getEntity(): 최근 40틱 안에 입은 피해를 일으킨 쪽(없으면 null). */
     public Targetable getLastDamageAttacker() {
@@ -176,7 +177,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
                 .add(Attribute.STEP_HEIGHT, 0.6).add(Attribute.SCALE, 1.0).add(Attribute.GRAVITY, 0.08).add(Attribute.SAFE_FALL_DISTANCE, 3.0)
                 .add(Attribute.FALL_DAMAGE_MULTIPLIER, 1.0).add(Attribute.JUMP_STRENGTH, 0.42F).add(Attribute.OXYGEN_BONUS, 0.0)
                 .add(Attribute.BURNING_TIME, 1.0).add(Attribute.EXPLOSION_KNOCKBACK_RESISTANCE, 0.0)
-                .add(Attribute.WATER_MOVEMENT_EFFICIENCY, 0.0).add(Attribute.MOVEMENT_EFFICIENCY, 0.0);
+                .add(Attribute.WATER_MOVEMENT_EFFICIENCY, 0.0).add(Attribute.MOVEMENT_EFFICIENCY, 0.0).add(Attribute.ATTACK_KNOCKBACK, 0.0);
     }
 
     public AttributeMap attributes() {
@@ -246,24 +247,29 @@ public abstract class LivingEntity extends Entity implements Targetable {
     private double[] pendingPos;
     /** damage_event 에 실을 명시 위치와 직접 엔티티 id(-1 없음, -2 원인만 있음 = 직접 없음, -3 hurtBySource 밖). */
     private double[] pendingEventPos;
+    private org.domi.furnace.server.entity.damage.DamageSource pendingSource;
     private int pendingDirectId = -3;
 
     /** 원인·직접 엔티티·위치를 가진 피해(/damage). 원인이 살아 있는 것이 아니면 때린 쪽 없이 직접 엔티티만 본다. */
     public boolean hurtBySource(org.domi.furnace.server.entity.damage.DamageSource src, float amount) {
+        if (hurtHooked()) return overrides.hurt(Damage.of(src.type()), amount, src.attacker(), src.directEntity(), src);   // 플러그인 재정의(T-237)
         // getSourcePosition: 명시 위치, 없으면 직접 엔티티(플레이어도) 위치. damage_event 에는 명시 위치만 싣는다.
         pendingPos = src.position() != null ? src.position() : src.direct() instanceof Player ? src.sourcePosition() : null;
         pendingEventPos = src.position();
+        pendingSource = src;
         pendingDirectId = src.direct() != null ? src.direct().id() : src.causing() != null ? -2 : -3;
         try {
             return hurtByVia(Damage.of(src.type()), amount, src.attacker(), src.directEntity());
         } finally {
             pendingPos = null;
             pendingEventPos = null;
+            pendingSource = null;
             pendingDirectId = -3;
         }
     }
 
-    public boolean hurtByVia(Damage source, float amount, Targetable attacker, Entity direct) {
+    @Override
+    protected boolean hurtByViaBody(Damage source, float amount, Targetable attacker, Entity direct) {
         pendingDirect = direct;
         try {
             return hurtBy(source, amount, attacker);
@@ -273,7 +279,8 @@ public abstract class LivingEntity extends Entity implements Targetable {
     }
 
     /** 때린 쪽이 있을 때(밀려나는 방향·damage_event 의 원인·마지막으로 맞은 기록). */
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    @Override
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (attacker instanceof Player cp && cp.vitals().instabuild()) source = source.withCreativeSource(true);   // brk.h: 원인 엔티티(화살이면 주인)
         hurtAttacker = attacker;
         try {
@@ -285,6 +292,9 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     /** 피해를 처리하는 동안의 원인 엔티티(전투 기록에 이름을 남긴다). */
     private Targetable hurtAttacker;
+
+    /** 처리 중인 피해의 원인 엔티티(바닐라 source.getEntity(), 화살이면 쏜 쪽). 피해 처리 밖이면 null. */
+    protected final Targetable hurtAttacker() { return hurtAttacker; }
     private org.domi.furnace.server.entity.damage.CombatTracker combatTracker;
 
     /** LivingEntity.getCombatTracker: 최근 피해 기록(사망 메시지용 — 지금은 길들인 펫 주인에게 보내는 데만 쓴다). */
@@ -293,6 +303,10 @@ public abstract class LivingEntity extends Entity implements Targetable {
         return combatTracker;
     }
 
+    /**
+     * Paper 1.21.1 LivingEntity.hurt: 방패 여부·무적 창 검사는 이벤트 앞 받은 값으로 하고, 단계 값(Paper DamageModifier)을 Paper 식으로 정해 피해 이벤트에 붙인다.
+     * 체력에서는 단계 합(무적 창 안이면 합 - lastHurt — 음수면 Paper 는 몹 체력이 차지만, 설정 damage.invulnerable-window-heal 이 꺼져 있으면(기본) 0 으로 막는다)을 빼고, lastHurt 는 BASE+BLOCKING+FREEZING+HARD_HAT 이다.
+     */
     private boolean hurtByInner(Damage source, float amount, Targetable attacker) {
         if (isInvulnerableTo(source) || level == null) return false;
         if (isDeadOrDying()) return false;
@@ -301,44 +315,60 @@ public abstract class LivingEntity extends Entity implements Targetable {
         if (isSleeping()) stopSleeping();
         noActionTime = 0;
         if (amount < 0.0F) amount = 0.0F;
-        float evAmount = level.gameEvents().entityDamage(this, source.type(), amount, attacker instanceof Rider r ? r : null, pendingDirect);   // 플러그인 EntityDamageEvent
-        if (evAmount < 0.0F) return false;
-        amount = evAmount;
-        final float dealt = amount;   // 발전 과제 player_hurt_entity·entity_hurt_player 의 dealt(막기 전 피해)
-        boolean blocked = false;
         Entity srcEntity = pendingDirect != null ? pendingDirect : attacker instanceof Entity ae ? ae : null;
-        if (amount > 0.0F && Shields.isDamageSourceBlocked(isBlocking(), yRot(), x(), z(), pendingPos != null ? new Shields.Source(source.type(), true, pendingPos[0], pendingPos[2], attacker, false, false, null)
-                : shieldSource(source.type(), srcEntity, attacker))) {
-            hurtCurrentlyUsedShield(amount);
-            amount = 0.0F;
-            // blockUsingShield(attacker) → attacker.blockedByShield(this): 막은 쪽이 공격자 쪽으로 0.5 밀린다(이어지는 일반 0.4 와 거의 상쇄)
-            if (!DamageType.keyHasTag(source.type(), "is_projectile") && (srcEntity instanceof LivingEntity || (srcEntity == null && attacker instanceof Player))) {
-                Targetable d = srcEntity instanceof LivingEntity le ? le : attacker;
-                Shields.blockedByShield(d, this);   // 기본: 공격자 쪽으로 0.5 밀림(이어지는 0.4 로 상쇄), 파괴수는 기절
-            }
-            blocked = true;
-        }
-        // btn.a(brk,F) 오프셋 152: #is_freezing 피해는 #freeze_hurts_extra_types(스트라이더·블레이즈·마그마 큐브)에게 5배
-        if (DamageType.keyHasTag(source.type(), "is_freezing") && typeInTag("minecraft:freeze_hurts_extra_types")) amount *= 5.0F;
-        // btn.a(brk,F) 오프셋 180~214: #damages_helmet(떨어지는 모루·블록·종유석) 피해는 머리 칸이 비어 있지 않으면 hurtHelmet 뒤 0.75 배
-        if (DamageType.keyHasTag(source.type(), "damages_helmet") && !getItemBySlot(EquipmentSlot.HEAD).isEmpty()) {
-            hurtHelmet(source, amount);
-            amount *= 0.75F;
-        }
-        boolean fresh = true;
+        Shields.Source shieldSrc = pendingPos != null ? new Shields.Source(source.type(), true, pendingPos[0], pendingPos[2], attacker, false, false, null)
+                : shieldSource(source.type(), srcEntity, attacker);
+        boolean blocked = amount > 0.0F && Shields.isDamageSourceBlocked(isBlocking(), yRot(), x(), z(), shieldSrc);
         // 오프셋 229~: 무적 시간 창 우회는 #bypasses_cooldown 태그(1.21.1 데이터에는 항목이 없다 — 월드 밖·/kill 도 창을 거친다)
-        if (invulnerableTime > invulnerableDuration / 2.0F && !DamageType.keyHasTag(source.type(), "bypasses_cooldown")) {
-            if (amount <= lastHurt) return false;
-            actuallyHurt(source, amount - lastHurt);
-            lastHurt = amount;
-            fresh = false;
-        } else {
-            lastHurt = amount;
+        boolean window = invulnerableTime > invulnerableDuration / 2.0F && !DamageType.keyHasTag(source.type(), "bypasses_cooldown");
+        if (window && amount <= lastHurt) return false;   // Paper: 이벤트 앞, 받은 값으로
+        LivingDamagePreview preview = new LivingDamagePreview(source, shieldSrc);
+        double[] m = preview.initial(amount);
+        var events = level.gameEvents();
+        Rider causing = attacker instanceof Rider r ? r : null;
+        // 직접 엔티티는 바닐라 DamageSource.getDirectEntity: 따로 준 것, 없으면 원인 엔티티(근접), 원인만 있는 /damage 면 없음
+        Rider eventDirect = pendingDirect != null ? pendingDirect : pendingDirectId == -2 ? null : causing;
+        if (!events.entityDamage(this, source.type(), causing, eventDirect, preview, m)) {   // 플러그인 EntityDamageEvent(취소)
+            lastDamageCancelled = true;
+            return false;
+        }
+        float before = org.domi.furnace.server.entity.damage.ServerDamagePreview.beforeArmor(m);
+        if (before > 0.0F && events.wantsDamageCalc()) {   // Furnace EntityDamageCalculateEvent: 기본값은 지금 단계 값
+            var calc = events.entityDamageCalc(this, source.type(), causing, pendingDirect != null ? pendingDirect : causing, before, absorptionAmount, preview.rules(m));
+            org.domi.furnace.server.entity.damage.ServerDamagePreview.applyCalc(calc, m, before);
+        }
+        float computed = org.domi.furnace.server.entity.damage.ServerDamagePreview.preArmorAmount(m);
+        float fin = (float) org.domi.furnace.server.entity.damage.ServerDamagePreview.finalDamage(m);
+        pendingModifiers = m;
+        boolean hurt;
+        try {
+            float dealt = window ? fin - lastHurt : fin;
+            // Paper 는 창 안에서 단계 합이 lastHurt 보다 작으면 음수를 빼 체력이 찬다. 설정(damage.invulnerable-window-heal, 기본 꺼짐)이 꺼져 있으면 0 으로 막는다.
+            if (window && dealt < 0.0F && !org.domi.furnace.server.config.EntityHandleSettings.current().invulnerableWindowHeal()) dealt = 0.0F;
+            hurt = actuallyHurt(source, dealt);
+        } finally {
+            pendingModifiers = null;
+        }
+        if (!hurt) return false;
+        lastHurt = computed;
+        if (!window) {
             invulnerableTime = invulnerableDuration;   // Paper: 플러그인이 바꿀 수 있는 무적 시간(기본 20)
-            actuallyHurt(source, amount);
             hurtDuration = 10;
             hurtTime = hurtDuration;
         }
+        return afterHurt(source, attacker, !window, blocked, computed, computed);
+    }
+
+    /** #is_freezing 피해이고 이 몹이 #freeze_hurts_extra_types(피해 5배)인가. */
+    private boolean freezeExtra(Damage source) {
+        return DamageType.keyHasTag(source.type(), "is_freezing") && typeInTag("minecraft:freeze_hurts_extra_types");
+    }
+
+    /**
+     * 피해를 체력에 반영한 뒤의 꼬리(Paper hurt 끝): damage_event·넉백·마지막 공격자·사망·소리·효과·발전 과제. 막지 않았으면 true.
+     * 발전 과제 player_hurt_entity 의 dealt·taken 은 Paper 처럼 둘 다 lastHurt 값(BASE+BLOCKING+FREEZING+HARD_HAT)이다.
+     */
+    private boolean afterHurt(Damage source, Targetable attacker, boolean fresh, boolean blocked, float dealt, float amount) {
         if (fresh) {
             DamageType t = DamageType.byKey(source.type());
             int cause = attacker == null ? -1 : attacker.id();
@@ -365,14 +395,22 @@ public abstract class LivingEntity extends Entity implements Targetable {
                 dx = -d[0];
                 dz = -d[1];
             } else if (pendingPos != null || pendingDirect != null || attacker != null) {
-                dx = (pendingPos != null ? pendingPos[0] : pendingDirect != null ? pendingDirect.x() : attacker.x()) - x();
-                dz = (pendingPos != null ? pendingPos[2] : pendingDirect != null ? pendingDirect.z() : attacker.z()) - z();
+                dx = hideFar((pendingPos != null ? pendingPos[0] : pendingDirect != null ? pendingDirect.x() : attacker.x()) - x());
+                dz = hideFar((pendingPos != null ? pendingPos[2] : pendingDirect != null ? pendingDirect.z() : attacker.z()) - z());
             }
-            knockback(0.4F, dx, dz);
+            Rider by = knockbackAttacker(attacker, pendingDirect);
+            knockback(0.4F, dx, dz, by, by == null ? "DAMAGE" : "ENTITY_ATTACK");
         }
+        // die 가 죽인 피해(damageSource)로 읽는다. Paper 는 막은 피해를 마지막 피해(getLastDamageSource)로 남기지 않으므로 막았으면 끝에서 되돌린다.
+        Targetable prevDamageAttacker = lastDamageAttacker;
+        String prevDamageType = lastDamageType;
+        long prevDamageStamp = lastDamageStamp;
+        var prevDamageSource = lastDamageSource;
         lastDamageType = source.type();
         lastDamageAttacker = attacker;
         lastDamageStamp = level.gameTime();
+        lastDamageSource = pendingSource != null ? pendingSource : new org.domi.furnace.server.entity.damage.DamageSource(DamageType.byKey(source.type()),
+                attacker instanceof Rider ar ? ar : null, pendingDirect != null ? pendingDirect : attacker instanceof Rider dr ? dr : null, null);
         if (isDeadOrDying()) {
             if (!checkTotemDeathProtection(source)) {
                 if (fresh) {
@@ -387,14 +425,19 @@ public abstract class LivingEntity extends Entity implements Targetable {
         } else if (fresh) {
             playHurtSound(source);
         }
-        if (!blocked || amount > 0.0F) {   // 바닐라 hurt 끝: 막지 않았으면 효과마다 onMobHurt(벌레 들끓음)
+        if (blocked) {
+            lastDamageAttacker = prevDamageAttacker;
+            lastDamageType = prevDamageType;
+            lastDamageStamp = prevDamageStamp;
+            lastDamageSource = prevDamageSource;
+        } else {   // Paper hurt 끝: 막지 않았으면 효과마다 onMobHurt(벌레 들끓음)
             if (!activeEffects.isEmpty()) {
                 var t = org.domi.furnace.server.effect.MobEffectTriggers.Target.of(this);
                 for (var e : java.util.List.copyOf(activeEffects.values())) org.domi.furnace.server.effect.MobEffectTriggers.onMobHurt(t, e.effect(), e.amplifier());
             }
         }
         if (attacker instanceof Player ap && ap.advancements() != null && ap.advancements().hasListeners("minecraft:player_hurt_entity")) {
-            // 바닐라: 끝에서 source.getEntity() 가 플레이어면 player_hurt_entity(dealt, taken, blocked) — 듣는 조건이 있을 때만 값을 뜬다
+            // Paper: 끝에서 source.getEntity() 가 플레이어면 player_hurt_entity(amount, amount, blocked) — 듣는 조건이 있을 때만 값을 뜬다
             var victim = KillCredit.lootOf(this);
             Rider causing = attacker instanceof Rider r ? r : null;
             Rider direct = pendingDirect != null ? pendingDirect : pendingDirectId == -2 ? null : causing;
@@ -434,6 +477,9 @@ public abstract class LivingEntity extends Entity implements Targetable {
     // ------------------------------------------------------------------ 아이템 사용(활 당기기 등)
 
     public int useItemRemaining;
+    /** Paper 의 먹기 시간 기록(쓰기 시작한 때와 그때의 전체 틱, 안 쓰면 -1·0). 서버는 기록만 한다 — 지연 보상으로 일찍 끝내지 않는다. */
+    private long eatStartTime = -1L;
+    private int totalEatTimeTicks;
     private int usingHandIndex;
 
     public boolean isUsingItem() { return ((Byte) entityData.get(DATA_LIVING_FLAGS) & 1) != 0; }
@@ -460,6 +506,12 @@ public abstract class LivingEntity extends Entity implements Targetable {
     /** 쓰는 아이템(바닐라 useItem): 틱마다 손의 같은 아이템으로 갱신한다. */
     private ItemStack useItem = ItemStack.EMPTY;
 
+    /** 호환 모듈 전용(Paper 필드 useItem): 지금 쓰는 아이템 객체. 틱이 손의 같은 아이템으로 다시 맞춘다. */
+    public ItemStack useItemRaw() { return useItem; }
+
+    /** 필드 대입만(바닐라 필드 쓰기와 같다 — 쓰는 중 깃발·남은 틱은 건드리지 않는다). */
+    public void setUseItemRaw(ItemStack s) { useItem = s == null ? ItemStack.EMPTY : s; }
+
     private ItemStack handItem(int hand) { return getItemBySlot(hand == 0 ? EquipmentSlot.MAINHAND : EquipmentSlot.OFFHAND); }
 
     /**
@@ -470,7 +522,8 @@ public abstract class LivingEntity extends Entity implements Targetable {
         ItemStack s = handItem(hand);
         if ((s.isEmpty() || isUsingItem()) && !force) return;
         useItem = s;
-        useItemRemaining = getUseDuration(s);
+        useItemRemaining = totalEatTimeTicks = getUseDuration(s);
+        eatStartTime = System.nanoTime();
         usingHandIndex = hand;
         setLivingEntityFlag(1, true);
         setLivingEntityFlag(2, hand == 1);
@@ -483,7 +536,8 @@ public abstract class LivingEntity extends Entity implements Targetable {
         setLivingEntityFlag(1, false);
         if (was) gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ITEM_INTERACT_FINISH);
         useItem = ItemStack.EMPTY;
-        useItemRemaining = 0;
+        useItemRemaining = totalEatTimeTicks = 0;
+        eatStartTime = -1L;
     }
 
     /** 쓰는 중인 손(-1 없음). */
@@ -684,10 +738,15 @@ public abstract class LivingEntity extends Entity implements Targetable {
      * LivingEntity.updateInvisibilityStatus: 효과가 바뀌면 투명 효과가 있을 때만 투명으로 두고(효과가 하나도 없으면 해제),
      * 몸에서 나는 효과 입자 목록을 맞춘다 — 입자는 클라이언트가 이 목록을 보고 스스로 뿌린다.
      */
-    private void updateInvisibilityStatus() {
+    protected void updateInvisibilityStatus() {
         setInvisible(!activeEffects.isEmpty() && hasEffect(org.domi.furnace.server.effect.MobEffect.INVISIBILITY));
         updateEffectParticles();
-        syncGlowingFlag();   // 바닐라 updateGlowingStatus(같은 effectsDirty 시점에 이어서 부른다)
+    }
+
+    /** 효과가 바뀐 시점(바닐라 effectsDirty)의 갱신 둘: updateInvisibilityStatus · updateGlowingStatus. */
+    public void updateEffectStatus() {
+        updateInvisibilityStatus();
+        syncGlowingFlag();
     }
 
     /** 바닐라 updateSynchronizedMobEffectParticles / removeEffectParticles: 효과가 없으면 목록만 비우고 환경 표시는 그대로 둔다. */
@@ -700,14 +759,21 @@ public abstract class LivingEntity extends Entity implements Targetable {
     @Override
     public boolean isCurrentlyGlowing() { return hasEffect(org.domi.furnace.server.effect.MobEffect.GLOWING) || super.isCurrentlyGlowing(); }
 
+    /** 바닐라 forceAddEffect: 견주지 않고 갈아 끼운다(이벤트 없음). */
+    public void forceAddEffect(org.domi.furnace.server.effect.MobEffectInstance i) {
+        if (!canBeAffected(i)) return;
+        if (activeEffects.put(i.effect(), i) == null) onEffectAdded(i);
+        else onEffectUpdated(i);
+    }
+
     protected void onEffectAdded(org.domi.furnace.server.effect.MobEffectInstance i) {
-        updateInvisibilityStatus();
+        updateEffectStatus();
         applyEffectAttributes(i);
         i.effect().onEffectStarted(effectHost, i.amplifier());
     }
 
     protected void onEffectUpdated(org.domi.furnace.server.effect.MobEffectInstance i) {
-        updateInvisibilityStatus();
+        updateEffectStatus();
         applyEffectAttributes(i);
     }
 
@@ -810,7 +876,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
     private final java.util.List<ProcessableEffect> effectsToProcess = new java.util.ArrayList<>();
 
     protected void onEffectRemoved(org.domi.furnace.server.effect.MobEffectInstance e) {
-        updateInvisibilityStatus();
+        updateEffectStatus();
         for (Object[] m : e.effect().attributeModifiers()) {
             Attribute a = Attribute.byName((String) m[0]);
             if (a != null && attributes().get(a) != null) attributes().get(a).removeModifier((String) m[1]);
@@ -862,6 +928,12 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     protected String getHurtSound(Damage source) { return null; }
 
+    /** Paper CraftLivingEntity#getHurtSound(): 바닐라 generic 피해로 getHurtSound 를 부른 소리 이름(없으면 null). */
+    public final String hurtSoundOfGeneric() { return getHurtSound(new Damage("minecraft:generic", false, false, false)); }
+
+    /** Paper CraftLivingEntity#getDeathSound(): 죽을 때 소리 이름(없으면 null). */
+    public final String deathSoundName() { return getDeathSound(); }
+
     protected String getDeathSound() { return null; }
 
     protected String getAmbientSound() { return null; }
@@ -895,17 +967,14 @@ public abstract class LivingEntity extends Entity implements Targetable {
     /** LivingEntity.stopRiding: 탈것이 바뀌었으면 내릴 자리로 옮긴다(dismountVehicle). */
     @Override
     public void stopRiding() {
-        Entity v = vehicle();
+        Rider v = vehicle();
         super.stopRiding();
         if (v != null && v != vehicle()) dismountVehicle(v);
     }
 
     /** dismountVehicle: 지워졌으면 그 자리, 탈것이 있고 차원문 블록 위가 아니면 탈것이 정한 자리, 아니면 둘 중 높은 y. */
-    protected void dismountVehicle(Entity v) {
-        Vec3 p;
-        if (isRemoved()) p = new Vec3(x(), y(), z());
-        else if (!v.isRemoved() && !B.isTag(level.getBlockState(v.blockPosition()), "minecraft:portals")) p = v.getDismountLocationForPassenger(this);
-        else p = new Vec3(x(), Math.max(y(), v.y()), z());
+    protected void dismountVehicle(Rider v) {
+        Vec3 p = dismountSpot(this, v);
         dismountTo(p.x(), p.y(), p.z());
     }
 
@@ -915,6 +984,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
      */
     protected void travelRidden(Player p) {
         tickRidden(p);
+        calculateEntityAnimation(false);   // 바닐라 else 갈래(조종이 로컬 인스턴스가 아님): 애니메이션 → 속도 지우기 → 칸 안 블록
         setDeltaMovement(0.0, 0.0, 0.0);
         checkInsideBlocks();
     }
@@ -934,7 +1004,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
     }
 
     @Override
-    public boolean hurt(Damage source, float amount) { return hurtBy(source, amount, null); }
+    protected boolean hurtBody(Damage source, float amount) { return hurtBy(source, amount, null); }
 
     /** LivingEntity.kill: generic_kill 피해 Float.MAX_VALUE(무적 무시, 죽음 처리·전리품은 피해 경로가 한다). */
     @Override
@@ -946,20 +1016,37 @@ public abstract class LivingEntity extends Entity implements Targetable {
      */
     public void dieFromApi() {
         setHealth(0f);
-        // 바닐라 generic 피해는 원인 엔티티가 없다 — 마지막으로 때린 쪽(lastDamageAttacker)·진행 중인 피해의 직접 원인이 die 안의 killedEntity(감염·killed 통계)로 새지 않게 잠깐 비운다.
-        // 피해 이벤트 처리기 안에서 불리면 바깥 hurt 가 이어지므로 die 뒤 되돌린다.
+        dieFrom(new org.domi.furnace.server.entity.damage.DamageSource(DamageType.byKey(Damage.GENERIC.type()), null, null, null));
+    }
+
+    /**
+     * 바닐라 {@code die(DamageSource)} 를 밖에서 직접 부른 것(NMS {@code LivingEntity#die}). 체력은 건드리지 않고 피해 이벤트·토템도 거치지 않는다.
+     * 원인·직접 엔티티·위치는 이 죽음의 것만 보인다(바깥 피해가 처리 중이면 끝난 뒤 되돌린다). 사망 소리는 Paper playDeathSound 처럼 여기서도 난다.
+     */
+    public void dieFrom(org.domi.furnace.server.entity.damage.DamageSource src) {
+        if (isRemoved() || dead || level == null) return;
         Targetable attacker = lastDamageAttacker;
         Entity direct = pendingDirect;
         int directId = pendingDirectId;
-        lastDamageAttacker = null;
-        pendingDirect = null;
-        pendingDirectId = -2;
+        double[] eventPos = pendingEventPos;
+        Object[] deathSound = pendingDeathSound;
+        lastDamageAttacker = src.attacker();
+        pendingDirect = src.directEntity();
+        pendingDirectId = src.direct() != null ? src.direct().id() : -2;
+        pendingEventPos = src.position();
+        pendingDeathSound = null;
+        String ds = isSilent() ? null : getDeathSound();
+        if (ds != null && level.gameEvents().wantsEntityDeath()) pendingDeathSound = new Object[] {ds, getSoundVolume(), getVoicePitch()};
+        else makeSound(ds);
         try {
-            die(Damage.GENERIC);
+            // 바깥 피해의 덧붙임(블록·위치 …)이 이 죽음에 붙지 않게 비우고 돈다
+            org.domi.furnace.server.entity.damage.DamageContext.run(null, () -> { die(Damage.of(src.type())); return true; });
         } finally {
             lastDamageAttacker = attacker;
             pendingDirect = direct;
             pendingDirectId = directId;
+            pendingEventPos = eventPos;
+            pendingDeathSound = deathSound;
         }
     }
 
@@ -981,12 +1068,6 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     @Override
     public boolean hurtByMob(Damage source, float amount, Mob attacker) { return hurtBy(source, amount, attacker); }
-
-    @Override
-    public org.domi.furnace.api.text.Text displayName() {
-        if (hasCustomName()) return getCustomName();
-        return org.domi.furnace.api.text.Text.translatable("entity.minecraft." + type.name().substring("minecraft:".length()));
-    }
 
     /** 마지막으로 이 엔티티를 때린 몹(100틱 지나거나 죽으면 비운다)과 맞은 때의 tickCount. */
     protected Targetable lastHurtByMob;
@@ -1023,36 +1104,38 @@ public abstract class LivingEntity extends Entity implements Targetable {
         lastHurtMobTimestamp = tickCount;
     }
 
-    protected void actuallyHurt(Damage source, float amount) {
+    /** 처리 중인 피해의 단계 값(Paper DamageModifier 8칸, DamagePreview 칸 순서) — hurtBy 가 actuallyHurt 동안만 둔다. */
+    private double[] pendingModifiers;
+
+    /** 처리 중인 피해의 단계 값(actuallyHurt 를 덮어쓴 하위 클래스용). hurtBy 밖이면 null. */
+    protected final double[] pendingModifiers() { return pendingModifiers; }
+
+    /**
+     * Paper LivingEntity.actuallyHurt(source, f, event)의 몹 갈래. f 는 체력에서 뺄 값(단계 합, 무적 창 안이면 합 - lastHurt).
+     * 저항 통계 → 투구 내구도(f 로) → 흡수 체력에서 -ABSORPTION 만큼 → f 가 0 이하여도 전투 기록·체력 - f·흡수 체력 - f·ENTITY_DAMAGE.
+     * 몹은 방어구 내구도를 깎지 않는다(LivingEntity.hurtArmor 는 빈 메서드)·방패 단계도 없다(Paper 가 플레이어에게만 붙인다).
+     * 체력을 건드리지 않고 끝내면(늑대 갑옷) false 를 돌려주고, hurt 도 false 로 끝난다.
+     */
+    protected boolean actuallyHurt(Damage source, float f) {
+        double[] m = pendingModifiers;
+        if (isInvulnerableTo(source)) return true;
+        // Paper: 원인(source.getEntity())이 플레이어면 PlayerAttackEntityCooldownResetEvent → 공격 쿨다운 초기화(Player.attack 이 아니라 여기서)
+        if (hurtAttacker instanceof Player ap && level != null) ap.resetAttackCooldownByDamage(level.gameEvents(), this);
         Rider causing = hurtAttacker instanceof Rider r ? r : null;
         Rider direct = pendingDirect != null ? pendingDirect : causing;
-        var damageEvents = level.gameEvents();
-        float afterAbsorb;
-        if (amount > 0.0F && damageEvents.wantsDamageCalc()) {   // 플러그인 EntityDamageCalculateEvent: 단계마다 바닐라 식 + 플러그인이 바꾼 값
-            var calc = damageEvents.entityDamageCalc(this, source.type(), causing, direct, amount, absorptionAmount, new StageRules(source));
-            float beforeAbsorb = calc.input(org.domi.furnace.api.event.entity.DamageStage.ABSORPTION);
-            afterAbsorb = calc.output(org.domi.furnace.api.event.entity.DamageStage.ABSORPTION);
-            if (calc.applies(org.domi.furnace.api.event.entity.DamageStage.RESISTANCE)) {
-                awardDealtStat("minecraft:damage_dealt_resisted", calc.input(org.domi.furnace.api.event.entity.DamageStage.RESISTANCE)
-                        - calc.output(org.domi.furnace.api.event.entity.DamageStage.RESISTANCE));
-            }
-            absorptionAmount = Math.max(absorptionAmount - (beforeAbsorb - afterAbsorb), 0.0F);
-            awardDealtStat("minecraft:damage_dealt_absorbed", beforeAbsorb - afterAbsorb);
-        } else {
-            amount = getDamageAfterArmorAbsorb(source, amount);
-            amount = getDamageAfterMagicAbsorb(source, amount);
-            // btn.f: 흡수 체력을 먼저 깎고 남은 값이 0 이 아닐 때만 체력·전투 기록·ENTITY_DAMAGE
-            afterAbsorb = Math.max(amount - absorptionAmount, 0.0F);
-            absorptionAmount = Math.max(absorptionAmount - (amount - afterAbsorb), 0.0F);
-            awardDealtStat("minecraft:damage_dealt_absorbed", amount - afterAbsorb);
+        if (m[org.domi.furnace.api.event.entity.DamagePreview.RESISTANCE] < 0.0) {
+            awardDealtStat("minecraft:damage_dealt_resisted", (float) -m[org.domi.furnace.api.event.entity.DamagePreview.RESISTANCE]);
         }
-        if (afterAbsorb != 0.0F) {
-            // alive 는 피해 전 isAlive()(바닐라와 같다). 낙하 위치는 CombatTracker.recordDamage 처럼 맞은 순간의 것
-            getCombatTracker().recordDamage(DamageType.byKey(source.type()), afterAbsorb, currentFallLocation(), fallDistance, tickCount, health() > 0.0F,
-                    org.domi.furnace.server.entity.damage.DamageSource.nameOf(causing), org.domi.furnace.server.entity.damage.DamageSource.nameOf(direct));
-            setHealth(health() - afterAbsorb);
-            gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE);   // btn:1542
-        }
+        if (DamageType.keyHasTag(source.type(), "damages_helmet") && !getItemBySlot(EquipmentSlot.HEAD).isEmpty()) hurtHelmet(source, f);
+        float absorbed = (float) -m[org.domi.furnace.api.event.entity.DamagePreview.ABSORPTION];
+        setAbsorptionAmount(Math.max(absorptionAmount - absorbed, 0.0F));
+        awardDealtStat("minecraft:damage_dealt_absorbed", absorbed);
+        // alive 는 피해 전 isAlive()(바닐라와 같다). 낙하 위치는 CombatTracker.recordDamage 처럼 맞은 순간의 것
+        recordCombat(new org.domi.furnace.server.entity.damage.DamageSource(DamageType.byKey(source.type()), causing, direct, null), f);
+        setHealth(health() - f);
+        setAbsorptionAmount(absorptionAmount - f);
+        gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE);   // btn:1542
+        return true;
     }
 
     /** 바닐라 LivingEntity: 원인 엔티티가 플레이어면 그가 입힌 흡수·저항 양을 Math.round(값 * 10) 으로(0 보다 크고 3.4028235E37 보다 작을 때). */
@@ -1063,43 +1146,76 @@ public abstract class LivingEntity extends Entity implements Targetable {
         else p.runOnOwner(() -> p.awardStat(stat, n));
     }
 
-    /** 피해 계산 단계 이벤트에 넘기는 바닐라 식 — 이 엔티티의 지금 속성·효과·장비로 계산한다. */
-    private final class StageRules implements org.domi.furnace.api.event.entity.DamageRules {
+    /**
+     * 피해 시점 단계 식(Paper handleEntityDamage 의 식, Bukkit DamageModifier 와 같은 값). 식은 부를 때의 상태를 읽고 통계·내구도를 건드리지 않는다.
+     * 저항은 바닐라 getDamageAfterMagicAbsorb 앞부분, 마법은 그 뒷부분(보호 인챈트) + 엔티티 고유(마녀) — Paper 가 나눈 그대로.
+     */
+    private final class LivingDamagePreview extends org.domi.furnace.server.entity.damage.ServerDamagePreview {
         private final Damage source;
-        private final org.domi.furnace.server.effect.MobEffectInstance resistance;
-        private final float protection;
+        private final Shields.Source shield;
 
-        StageRules(Damage source) {
+        LivingDamagePreview(Damage source, Shields.Source shield) {
             this.source = source;
-            this.resistance = getEffect(org.domi.furnace.server.effect.MobEffect.RESISTANCE);
-            this.protection = org.domi.furnace.server.entity.damage.CombatRules.damageProtection(source.type(),
-                    getItemBySlot(EquipmentSlot.HEAD), getItemBySlot(EquipmentSlot.CHEST), getItemBySlot(EquipmentSlot.LEGS), getItemBySlot(EquipmentSlot.FEET), getItemBySlot(EquipmentSlot.BODY));
+            this.shield = shield;
+        }
+
+        @Override public boolean freezeType() { return "freeze".equals(source.type()) || "minecraft:freeze".equals(source.type()); }
+        @Override public boolean helmetType() { return DamageType.keyHasTag(source.type(), "damages_helmet"); }
+        @Override public boolean human() { return false; }
+        @Override public boolean freezeExtra() { return LivingEntity.this.freezeExtra(source); }
+        @Override public boolean wearsHelmet() { return !getItemBySlot(EquipmentSlot.HEAD).isEmpty(); }
+        @Override public boolean blocked() { return Shields.isDamageSourceBlocked(isBlocking(), yRot(), x(), z(), shield); }
+        @Override public float afterArmor(float amount) { return getDamageAfterArmorAbsorb(source, amount); }
+        @Override public boolean armorApplies() { return !DamageType.keyHasTag(source.type(), "bypasses_armor"); }
+
+        @Override
+        public boolean resistanceApplies() {
+            return getEffect(org.domi.furnace.server.effect.MobEffect.RESISTANCE) != null && !DamageType.keyHasTag(source.type(), "bypasses_effects")
+                    && !DamageType.keyHasTag(source.type(), "bypasses_resistance");
         }
 
         @Override
-        public boolean applies(org.domi.furnace.api.event.entity.DamageStage stage) {
-            return switch (stage) {
-                case ARMOR -> !DamageType.keyHasTag(source.type(), "bypasses_armor");
-                case RESISTANCE -> resistance != null && !DamageType.keyHasTag(source.type(), "bypasses_effects")
-                        && !DamageType.keyHasTag(source.type(), "bypasses_resistance");
-                case ENCHANTMENT -> protection > 0.0F && !DamageType.keyHasTag(source.type(), "bypasses_effects")
-                        && !DamageType.keyHasTag(source.type(), "bypasses_enchantments");
-                case ENTITY -> entityStageApplies(source);
-                case ABSORPTION -> true;
-            };
+        public int resistanceAmplifier() {
+            var e = getEffect(org.domi.furnace.server.effect.MobEffect.RESISTANCE);
+            return e == null ? -1 : e.amplifier();
         }
 
         @Override
-        public float apply(org.domi.furnace.api.event.entity.DamageStage stage, float input) {
-            return switch (stage) {
-                case ARMOR -> org.domi.furnace.server.entity.damage.CombatRules.getDamageAfterAbsorb(input,
-                        (float) attributeValue(Attribute.ARMOR), (float) attributeValue(Attribute.ARMOR_TOUGHNESS), source.weapon());
-                case RESISTANCE -> resistance == null ? input : org.domi.furnace.server.entity.damage.CombatRules.afterResistance(input, resistance.amplifier());
-                case ENCHANTMENT -> protection > 0.0F ? org.domi.furnace.server.entity.damage.CombatRules.getDamageAfterMagicAbsorb(input, protection) : input;
-                case ENTITY -> entityStage(source, input);
-                case ABSORPTION -> input;
-            };
+        public boolean enchantmentsApply() {
+            return !DamageType.keyHasTag(source.type(), "bypasses_effects") && !DamageType.keyHasTag(source.type(), "bypasses_enchantments") && protection(source) > 0.0F;
         }
+
+        @Override public float afterEnchantments(float amount) { return afterProtection(source, amount); }
+
+        @Override
+        public float armorFormula(float amount) {
+            return org.domi.furnace.server.entity.damage.CombatRules.getDamageAfterAbsorb(amount,
+                    (float) attributeValue(Attribute.ARMOR), (float) attributeValue(Attribute.ARMOR_TOUGHNESS), source.weapon());
+        }
+
+        @Override
+        public float enchantmentFormula(float amount) {
+            float prot = protection(source);
+            return prot > 0.0F ? org.domi.furnace.server.entity.damage.CombatRules.getDamageAfterMagicAbsorb(amount, prot) : amount;
+        }
+        @Override public boolean entityApplies() { return entityStageApplies(source); }
+        @Override public float afterEntity(float amount) { return entityStage(source, amount); }
+        @Override public float absorption() { return absorptionAmount; }
+    }
+
+    /** 바닐라 getDamageAfterMagicAbsorb 의 저항 뒤: bypasses_effects 면 그대로, 0 이하면 0, bypasses_enchantments 면 그대로, 보호 인챈트(통계 없음). */
+    private float afterProtection(Damage source, float amount) {
+        if (DamageType.keyHasTag(source.type(), "bypasses_effects")) return amount;
+        if (amount <= 0.0F) return 0.0F;
+        if (DamageType.keyHasTag(source.type(), "bypasses_enchantments")) return amount;
+        float prot = protection(source);
+        return prot > 0.0F ? org.domi.furnace.server.entity.damage.CombatRules.getDamageAfterMagicAbsorb(amount, prot) : amount;
+    }
+
+    /** 장비 칸 전부의 보호 인챈트 값(EnchantmentHelper.getDamageProtection). */
+    private float protection(Damage source) {
+        return org.domi.furnace.server.entity.damage.CombatRules.damageProtection(source.type(),
+                getItemBySlot(EquipmentSlot.HEAD), getItemBySlot(EquipmentSlot.CHEST), getItemBySlot(EquipmentSlot.LEGS), getItemBySlot(EquipmentSlot.FEET), getItemBySlot(EquipmentSlot.BODY));
     }
 
     /** LivingEntity.getDamageAfterArmorAbsorb: CombatRules.getDamageAfterAbsorb(damage, armor, toughness). */
@@ -1109,29 +1225,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
                 (float) attributeValue(Attribute.ARMOR), (float) attributeValue(Attribute.ARMOR_TOUGHNESS), source.weapon());
     }
 
-    /** LivingEntity.getDamageAfterMagicAbsorb: 저항 효과, 방어구 보호 인챈트, 그다음 엔티티 고유 경감(마녀). */
-    protected float getDamageAfterMagicAbsorb(Damage source, float amount) {
-        amount = afterResistanceAndProtection(source, amount);
-        return entityStageApplies(source) ? entityStage(source, amount) : amount;
-    }
-
-    private float afterResistanceAndProtection(Damage source, float amount) {
-        if (DamageType.keyHasTag(source.type(), "bypasses_effects")) return amount;
-        var res = getEffect(org.domi.furnace.server.effect.MobEffect.RESISTANCE);
-        if (res != null && !DamageType.keyHasTag(source.type(), "bypasses_resistance")) {
-            float before = amount;
-            amount = org.domi.furnace.server.entity.damage.CombatRules.afterResistance(amount, res.amplifier());
-            awardDealtStat("minecraft:damage_dealt_resisted", before - amount);
-        }
-        if (amount <= 0.0F) return 0.0F;
-        if (DamageType.keyHasTag(source.type(), "bypasses_enchantments")) return amount;
-        float prot = org.domi.furnace.server.entity.damage.CombatRules.damageProtection(source.type(),
-                getItemBySlot(EquipmentSlot.HEAD), getItemBySlot(EquipmentSlot.CHEST), getItemBySlot(EquipmentSlot.LEGS), getItemBySlot(EquipmentSlot.FEET), getItemBySlot(EquipmentSlot.BODY));
-        if (prot > 0.0F) amount = org.domi.furnace.server.entity.damage.CombatRules.getDamageAfterMagicAbsorb(amount, prot);
-        return amount;
-    }
-
-    /** 엔티티 고유 경감이 이 피해에 적용되는가(보호 인챈트 뒤, 흡수 앞 — 바닐라에서는 마녀의 getDamageAfterMagicAbsorb 끝). */
+    /** 엔티티 고유 경감이 이 피해에 적용되는가(보호 인챈트 뒤, 흡수 앞 — 바닐라에서는 마녀의 getDamageAfterMagicAbsorb 끝). 처리 중인 피해의 원인은 {@link #hurtAttacker()}. */
     protected boolean entityStageApplies(Damage source) { return false; }
 
     /** 엔티티 고유 경감 식. entityStageApplies 가 참일 때 불린다. */
@@ -1144,15 +1238,28 @@ public abstract class LivingEntity extends Entity implements Targetable {
     protected boolean checkTotemDeathProtection(Damage source) {
         if (DamageType.keyHasTag(source.type(), "bypasses_invulnerability")) return false;
         ItemStack used = null;
+        EquipmentSlot usedSlot = null;
         for (EquipmentSlot slot : new EquipmentSlot[] {EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND}) {
             ItemStack s = getItemBySlot(slot);
             if (!s.isEmpty() && "minecraft:totem_of_undying".equals(org.domi.furnace.server.item.ItemTools.itemName(s))) {
                 used = s;   // 바닐라: 줄이기 전 스택 복사
-                updateItemSlot(slot, s.withCount(s.count() - 1));   // shrink(1): 제자리
+                usedSlot = slot;
                 break;
             }
         }
-        if (used == null) return false;
+        // Paper EntityResurrectEvent: 토템이 없으면 처음부터 취소된 채 불리고, 취소되면 되살아나지 않는다. 토템은 이벤트 뒤에 줄인다
+        if (!level.gameEvents().entityResurrect(this, used == null ? -1 : usedSlot == EquipmentSlot.MAINHAND ? 0 : 1)) return false;
+        if (used != null) updateItemSlot(usedSlot, used.withCount(used.count() - 1));   // shrink(1): 제자리
+        if (used == null) {
+            // 토템 없이 되살아남(처리기가 취소를 풀었다): 아래 효과만 적용한다
+            setHealth(1.0F);
+            removeAllEffects(EntityPotionEffectEvent.Cause.TOTEM);
+            addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.REGENERATION, 900, 1), EntityPotionEffectEvent.Cause.TOTEM);
+            addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.ABSORPTION, 100, 1), EntityPotionEffectEvent.Cause.TOTEM);
+            addEffect(new org.domi.furnace.server.effect.MobEffectInstance(org.domi.furnace.server.effect.MobEffect.FIRE_RESISTANCE, 800, 0), EntityPotionEffectEvent.Cause.TOTEM);
+            broadcastEntityEvent((byte) 35);
+            return true;
+        }
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ITEM_INTERACT_FINISH);   // btn:g 토템 사용
         setHealth(1.0F);
         removeAllEffects(EntityPotionEffectEvent.Cause.TOTEM);
@@ -1163,12 +1270,16 @@ public abstract class LivingEntity extends Entity implements Targetable {
         return true;
     }
 
-    /** LivingEntity.knockback(strength, x, z): 방향(x,z)의 반대로 밀린다(저항 속성은 아직 없다). */
     @Override
-    public void knockback(double strength, double dx, double dz) {
+    public void knockback(double strength, double dx, double dz) { knockback(strength, dx, dz, null, "UNKNOWN"); }
+
+    /**
+     * LivingEntity.knockback(strength, x, z): 방향(x,z)의 반대로 밀린다. Paper 처럼 저항이 1 이라 세기가 0 이어도 속도는 절반이 된다
+     * (바닐라는 여기서 그만둔다).
+     */
+    @Override
+    public void knockback(double strength, double dx, double dz, Rider attacker, String cause) {
         strength *= 1.0 - attributeValue(Attribute.KNOCKBACK_RESISTANCE);
-        if (strength <= 0.0) return;
-        hasImpulse = true;
         // 방향이 거의 0 이면 Math.random 으로 다시 뽑는다(엔티티 난수는 쓰지 않는다)
         while (dx * dx + dz * dz < 1.0E-5F) {
             dx = (Math.random() - Math.random()) * 0.01;
@@ -1176,7 +1287,34 @@ public abstract class LivingEntity extends Entity implements Targetable {
         }
         double len = Math.sqrt(dx * dx + dz * dz);
         double nx = len < 1.0E-5 ? 0.0 : dx / len * strength, nz = len < 1.0E-5 ? 0.0 : dz / len * strength;
-        setDeltaMovement(vx() / 2.0 - nx, onGround() ? Math.min(0.4, vy() / 2.0 + strength) : vy(), vz() / 2.0 - nz);
+        double[] v = {vx(), vy(), vz()};
+        double[] n = knockedBack(level.gameEvents(), this, attacker, cause, strength, v,
+                new double[] {v[0] / 2.0 - nx, onGround() ? Math.min(0.4, v[1] / 2.0 + strength) : v[1], v[2] / 2.0 - nz});
+        if (n == null) return;
+        hasImpulse = true;
+        setDeltaMovement(n[0], n[1], n[2]);
+    }
+
+    /**
+     * 밀림 이벤트(Paper CraftEventFactory.callEntityKnockbackEvent): next 는 밀린 뒤 속도. 듣는 곳이 없거나 바꾸지 않았으면 next 그대로,
+     * 바꿨으면 지금 속도 + 바꾼 벡터, 취소면 null.
+     */
+    static double[] knockedBack(org.domi.furnace.server.plugin.GameEvents ge, Rider target, Rider attacker, String cause, double strength,
+                                double[] velocity, double[] next) {
+        if (!ge.listensKnockback()) return next;
+        double[] d = {next[0] - velocity[0], next[1] - velocity[1], next[2] - velocity[2]};
+        double[] k = ge.entityKnockedBack(target, attacker, cause, strength, velocity, d);
+        if (k == null) return null;
+        if (k[0] == d[0] && k[1] == d[1] && k[2] == d[2]) return next;
+        return new double[] {velocity[0] + k[0], velocity[1] + k[1], velocity[2] + k[2]};
+    }
+
+    /** Paper hurt: 원인이 200칸 넘게 떨어져 있으면 그 축의 방향을 무작위로 바꾼다(플레이어가 피해 원인의 먼 위치를 알아내지 못하게). */
+    static double hideFar(double d) { return d > 200.0 || d < -200.0 ? Math.random() - Math.random() : d; }
+
+    /** 밀림의 원인 엔티티(Paper source.getEntity): 피해를 준 엔티티, 없으면 쏜 이 없는 화살·삼지창 자신. */
+    static Rider knockbackAttacker(Targetable attacker, Object direct) {
+        return attacker instanceof Rider r ? r : direct instanceof AbstractArrow a ? a : null;
     }
 
     /** LivingEntity.die: 전리품·경험치를 떨군 뒤 죽음 이벤트(3)를 알린다. */
@@ -1186,8 +1324,9 @@ public abstract class LivingEntity extends Entity implements Targetable {
     public void die(Damage source) {
         if (isRemoved() || dead) return;
         var ge = level.gameEvents();
+        Targetable credit = getKillCredit();   // 바닐라는 드롭 앞에서 본다
         if (ge.wantsEntityDeath()) {
-            dieWithEvent(source, ge);
+            dieWithEvent(source, ge, credit);
             return;
         }
         // getKillCredit().awardKillScore(this, deathScore, source): lastHurtByPlayer, 없으면 lastHurtByMob
@@ -1198,7 +1337,28 @@ public abstract class LivingEntity extends Entity implements Targetable {
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DIE);   // 스컬크 촉매가 여기서 경험치를 가져간다
             dropAllDeathLoot(source);
         }
-        if (tracker != null) tracker.broadcast(new EntityEvent(id(), (byte) 3));
+        afterDeath(credit);
+    }
+
+    /** 바닐라 die 의 끝: 위더 장미 → 엔티티 이벤트 3 → DYING 자세. */
+    private void afterDeath(Targetable credit) {
+        if (credit instanceof WitherBoss) createWitherRose();
+        broadcastEntityEvent((byte) 3);
+        setPose(POSE_DYING);
+    }
+
+    /**
+     * LivingEntity.createWitherRose: 위더가 죽인 몹 자리에 위더 장미를 심고, 못 심으면(mobGriefing 끔·빈칸 아님·설 수 없음·이벤트 취소) 아이템으로 떨군다.
+     * 플레이어는 Paper 에서 장미가 없다(ServerPlayer.die 가 dead 를 켜지 않아 createWitherRose 가 바로 끝난다).
+     */
+    private void createWitherRose() {
+        if (level.gameRule("mobGriefing")) {
+            var pos = blockPosition();
+            int rose = org.domi.furnace.server.block.B.defaultState("minecraft:wither_rose");
+            if (org.domi.furnace.server.block.B.isAir(level.getBlockState(pos)) && org.domi.furnace.server.block.B.canSurvive(rose, level, pos)
+                    && org.domi.furnace.server.block.B.formBy(level, pos, rose, this)) return;
+        }
+        dropItemEntity(new ItemEntity(level, level.nextEntityId(), x(), y(), z(), new ItemStack(org.domi.furnace.server.item.ItemContext.id("minecraft:item", "wither_rose"), 1)));
     }
 
     private void awardKillCredit(Damage source) {
@@ -1226,7 +1386,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
      * (드롭·경험치·사망 소리·엔티티 이벤트 3 없음). 아니면 소리 → 점수 → entity_die → 이벤트 목록대로 드롭 → 경험치.
      * 플러그인이 손대지 않은 아이템은 미리 만든 아이템 엔티티를 그대로 넣고, 바뀌거나 새로 넣은 아이템은 몸 위치에 새로 만든다.
      */
-    private void dieWithEvent(Damage source, org.domi.furnace.server.plugin.GameEvents ge) {
+    private void dieWithEvent(Damage source, org.domi.furnace.server.plugin.GameEvents ge, Targetable credit) {
         Object[] sound = pendingDeathSound;
         pendingDeathSound = null;
         dead = true;
@@ -1249,32 +1409,57 @@ public abstract class LivingEntity extends Entity implements Targetable {
             stacks.add(st);
             byStack.computeIfAbsent(st, k -> new java.util.ArrayDeque<>()).add(ie);
         }
-        var out = ge.entityDeath(this, stacks, exp);
+        var killing = org.domi.furnace.server.entity.damage.DeathSource.of(source.type(), lastDamageAttacker instanceof Rider r ? r : null, pendingDirect, pendingEventPos);
+        // Paper populateFields: 소리는 무적 창 안의 죽음(sound 가 없다)·조용한 엔티티면 꺼진 채로 이벤트에 실린다 — 처리기가 켜거나 바꿀 수 있다
+        var ds = sound != null ? new org.domi.furnace.api.event.entity.DeathSound(!isSilent(), soundKey((String) sound[0]), soundSource(), (Float) sound[1], (Float) sound[2])
+                : new org.domi.furnace.api.event.entity.DeathSound(false, soundKey(getDeathSound()), soundSource(), getSoundVolume(), getVoicePitch());
+        var out = ge.entityDeath(this, stacks, exp, killing, ds);
         if (out.cancelled()) {
             dead = false;
             setHealth(out.reviveHealth());
             return;
         }
-        if (sound != null) playSound((String) sound[0], (Float) sound[1], (Float) sound[2]);
+        ds = out.sound();
+        if (ds.audible()) level.playSound(null, x(), y(), z(), ds.sound(), ds.category(), ds.volume(), ds.pitch());
         awardKillCredit(source);   // 장비를 비우기 전(바닐라·Paper 순서) — player_killed_entity 조건이 떨군 장비를 본다
         for (Runnable r : afterDeath) r.run();
         if (killedBySource()) {
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DIE);   // 스컬크 촉매가 여기서 경험치를 가져간다
+            java.util.List<ItemEntity> spawned = ge.wantsDeathDrops() ? new java.util.ArrayList<>() : null;
             for (ItemStack st : out.drops()) {
                 var q = byStack.get(st);
                 ItemEntity ie = q == null ? null : q.poll();
-                if (ie != null) {
-                    level.addFreshEntity(ie);
-                } else {
-                    var fresh = new ItemEntity(level, level.nextEntityId(), x(), y(), z(), st);   // CraftWorld.dropItem(몸 위치)
-                    fresh.setDefaultPickUpDelay();
-                    level.addFreshEntity(fresh);
+                if (ie == null) {
+                    ie = new ItemEntity(level, level.nextEntityId(), x(), y(), z(), st);   // CraftWorld.dropItem(몸 위치)
+                    ie.setDefaultPickUpDelay();
                 }
+                if (level.addFreshEntity(ie) && spawned != null) spawned.add(ie);
             }
+            if (spawned != null) ge.deathDrops(this, spawned);
             if (!wasExperienceConsumed() && out.droppedExp() > 0) ExperienceOrb.award(level, x(), y(), z(), out.droppedExp(), ExperienceOrb.ENTITY_DEATH, ExperienceOrb.uuidOf(damageSourceEntity()), uuid());
         }
-        if (tracker != null) tracker.broadcast(new EntityEvent(id(), (byte) 3));
+        afterDeath(credit);
     }
+
+    /**
+     * CraftBukkit callEntityDeathEvent 를 die 밖에서 부르는 곳(갑옷 거치대가 부서질 때, 갑옷 거치대·엔더 드래곤의 kill): 드롭 목록과 경험치로
+     * EntityDeathEvent 를 부르고, 취소가 아니면 사망 소리를 낸다(듣는 쪽이 없어도 Paper 처럼 낸다). 드롭을 떨구는 일은 부른 쪽이 한다.
+     */
+    protected final org.domi.furnace.server.plugin.GameEvents.EntityDeathOutcome killEvent(Damage source, Targetable attacker, java.util.List<ItemStack> drops, boolean silent) {
+        var ge = level.gameEvents();
+        String name = getDeathSound();
+        var ds = new org.domi.furnace.api.event.entity.DeathSound(!silent && !isSilent(), soundKey(name), soundSource(), getSoundVolume(), getVoicePitch());
+        int exp = experienceDropAllowed() ? getExperienceReward() : 0;
+        var out = !ge.wantsEntityDeath() ? new org.domi.furnace.server.plugin.GameEvents.EntityDeathOutcome(false, 0f, drops, exp, ds)
+                : ge.entityDeath(this, drops, exp, org.domi.furnace.server.entity.damage.DeathSource.of(source.type(), attacker instanceof Rider r ? r : null, pendingDirect, pendingEventPos), ds);
+        if (!out.cancelled() && out.sound().audible()) {
+            var s = out.sound();
+            level.playSound(null, x(), y(), z(), s.sound(), s.category(), s.volume(), s.pitch());
+        }
+        return out;
+    }
+
+    private static String soundKey(String name) { return name == null || name.indexOf(':') >= 0 ? name : "minecraft:" + name; }
 
     /** 사망 이벤트를 부르기 전 드롭을 모으는 중이면 그 목록(아니면 null) — spawnAtLocation 이 아이템 엔티티를 넣지 않고 여기에 둔다. */
     private java.util.List<ItemEntity> deathCapture;
@@ -1374,8 +1559,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
             deathCapture.add(ie);
             return ie;
         }
-        level.addFreshEntity(ie);
-        return ie;
+        return dropItemEntity(ie);
     }
 
     /** 전리품 조건이 보는 이 엔티티. */
@@ -1383,7 +1567,10 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     protected void tickDeath() {
         deathTime++;
-        if (deathTime >= 20 && !isRemoved()) remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
+        if (deathTime >= 20 && !isRemoved()) {
+            broadcastEntityEvent((byte) 60);   // 사라질 때의 흰 연기
+            remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
+        }
     }
 
     /** LivingEntity.remove: 죽음·버림이면 효과마다 onMobRemoved(돌풍·거미줄·슬라임)를 부르고 효과를 비운 뒤(triggerOnDeathMobEffects) 뺀다. */
@@ -1428,6 +1615,28 @@ public abstract class LivingEntity extends Entity implements Targetable {
      */
     public boolean collides = true;
 
+    /** 밀림 예외 목록(CraftBukkit LivingEntity.collidableExemptions). 비어 있으면 null. 바꿀 때 새 목록으로 갈아 끼운다. 저장되지 않는다. */
+    private volatile java.util.Set<java.util.UUID> collisionExemptions;
+
+    public java.util.Set<java.util.UUID> collisionExemptions() {
+        var s = collisionExemptions;
+        return s == null ? java.util.Set.of() : s;
+    }
+
+    /** 목록에 넣거나 뺀다. 바뀌었으면 true. */
+    public synchronized boolean setCollisionExempt(java.util.UUID other, boolean exempt) {
+        var now = new java.util.HashSet<>(collisionExemptions());
+        if (!(exempt ? now.add(other) : now.remove(other))) return false;
+        collisionExemptions = now.isEmpty() ? null : java.util.Set.copyOf(now);
+        return true;
+    }
+
+    @Override
+    public final boolean collisionExempt(Rider other) {
+        var s = collisionExemptions;
+        return s != null && s.contains(other.uuid());
+    }
+
     /** LivingEntity.isPushable: 살아 있고 관전자가 아니며 사다리 등에 매달리지 않았다(+ CraftBukkit collides). */
     @Override
     public boolean isPushable() { return isAlive() && !isSpectator() && !onClimbable() && collides; }
@@ -1436,7 +1645,9 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     @Override
     public void baseTick() {
+        oAttackAnim = attackAnim;
         int oldAir = getAirSupply();
+        LocationEffects.tick(level, locationHost);
         super.baseTick();
         if (isAlive()) {
             if (isInWall()) hurt(new Damage("in_wall", false, false, false), 1.0F);
@@ -1449,8 +1660,16 @@ public abstract class LivingEntity extends Entity implements Targetable {
                         hurt(new Damage("drown", false, false, false), 2.0F);
                     }
                 }
+                // 바닐라 btn.aw 오프셋 487~512: 눈이 물에 잠긴 승객은 탈것이 dismounts_underwater(말·돼지·거미 등)면 내린다
+                Entity v = vehicleEntity();   // 플레이어 종류는 이 태그에 없다
+                if (v != null && v.dismountsUnderwaterEntry()) dismount(this, org.domi.furnace.api.event.entity.DismountReason.UNDERWATER);
             } else if (getAirSupply() < maxAirSupplyNow()) {
                 setAirSupply(increaseAirSupply(getAirSupply()));
+            }
+            org.domi.furnace.server.block.Pos at = blockPosition();
+            if (!at.equals(lastPos)) {
+                lastPos = at;
+                onChangedBlock();
             }
         }
         if (isDeadOrDying() && !isRemoved()) tickDeath();
@@ -1468,12 +1687,79 @@ public abstract class LivingEntity extends Entity implements Targetable {
         yHeadRotO = yHeadRot;
     }
 
+    /** 바닐라 lastPos: 지난번 위치 효과를 돌린 블록 칸. */
+    private org.domi.furnace.server.block.Pos lastPos;
+    /** 위치에 따라 켜지는 마법 부여의 상태(바닐라 activeLocationDependentEnchantments). region 스레드 전용. */
+    private final LocationEffects locationEffects = new LocationEffects();
+    private final LocationEffects.Host locationHost = new LocationHost();
+
+    /** onChangedBlock: 블록 칸이 바뀌었거나 떨어진 뒤 땅에 닿았다. */
+    protected void onChangedBlock() { locationEffects.run(level, locationHost); }
+
+    /** 켜져 있는 효과의 비트(LocationEffects.active). */
+    public int activeLocationEffects(String enchantment) { return locationEffects.active(locationHost, enchantment); }
+
+    /** 켜진 효과(LocationEffects.describe) — 호환 계층의 activeLocationDependentEnchantments. */
+    public java.util.List<String> activeLocationEffects() { return locationEffects.describe(locationHost); }
+
+    private final class LocationHost implements LocationEffects.Host {
+        @Override public Targetable self() { return LivingEntity.this; }
+        @Override public Rider rider() { return LivingEntity.this; }
+        @Override public ItemStack boots() { return getItemBySlot(EquipmentSlot.FEET); }
+        @Override public boolean isPassenger() { return LivingEntity.this.isPassenger(); }
+        @Override public boolean isFlying() { return isFallFlyingFlag(); }
+        @Override public boolean onGround() { return LivingEntity.this.onGround(); }
+        @Override public boolean onSoulBlock() { return B.isTag(level.getBlockState(getBlockPosBelowThatAffectsMyMovement()), "minecraft:soul_speed_blocks"); }
+
+        @Override
+        public boolean hasModifier(Attribute attr, String id) {
+            var inst = attributes().get(attr);
+            return inst != null && inst.hasModifier(id);
+        }
+
+        @Override
+        public void addModifier(Attribute attr, org.domi.furnace.server.attribute.AttributeModifier modifier) {
+            var inst = attributes().get(attr);
+            if (inst != null) inst.addOrReplaceTransientModifier(modifier);
+        }
+
+        @Override
+        public void removeModifier(Attribute attr, String id) {
+            var inst = attributes().get(attr);
+            if (inst != null) inst.removeModifier(id);
+        }
+
+        /** Entity.getKnownMovement: 플레이어가 조종하면 그 플레이어의 움직임. */
+        @Override
+        public double[] knownMovement() {
+            return getControllingPassenger() instanceof Player p && isAlive() ? p.knownMovement() : new double[]{vx(), vy(), vz()};
+        }
+
+        @Override public int tickCount() { return tickCount; }
+        @Override public org.domi.furnace.server.block.RandomSource random() { return random; }
+        @Override public boolean isSilent() { return LivingEntity.this.isSilent(); }
+        @Override public String soundSource() { return LivingEntity.this.soundSource(); }
+    }
+
+    /** LivingEntity.isInvulnerableTo: 마법 부여가 막는 피해(차가운 걸음 부츠의 마그마 블록·모닥불)도. */
+    @Override
+    public boolean isInvulnerableTo(Damage source) {
+        return super.isInvulnerableTo(source) || EnchantEffects.immuneToDamage(getItemBySlot(EquipmentSlot.FEET), source.type());
+    }
+
     public int removeArrowTime;
 
     /** 몸에 박힌 화살 수(DATA_ARROW_COUNT). */
     public int getArrowCount() { return (Integer) entityData.get(DATA_ARROW_COUNT); }
 
+    /** 값만 바꾼다(이벤트 없음). */
     public void setArrowCount(int n) { entityData.set(DATA_ARROW_COUNT, n); }
+
+    /** CraftBukkit setArrowCount(int, boolean): ArrowBodyCountChangeEvent 뒤에 바꾼다. */
+    public void changeArrowCount(int n) {
+        Integer now = level.gameEvents().arrowCountChange(this, getArrowCount(), n, false);
+        if (now != null) setArrowCount(now);
+    }
 
     /** 다음 벌침이 빠질 때까지 남은 틱(바닐라 removeStingerTime). */
     public int removeStingerTime;
@@ -1488,7 +1774,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
         int n = getArrowCount();
         if (n > 0) {
             if (removeArrowTime <= 0) removeArrowTime = 20 * (30 - n);
-            if (--removeArrowTime <= 0) setArrowCount(n - 1);
+            if (--removeArrowTime <= 0) changeArrowCount(n - 1);
         }
         int stingers = getStingerCount();
         if (stingers > 0) {
@@ -1501,11 +1787,13 @@ public abstract class LivingEntity extends Entity implements Targetable {
     public void tick() {
         super.tick();
         if (isRemoved()) return;
+        updateSwimAmount();
         if (isSleeping() && !checkBedExists()) stopSleeping();
         updateSwingTime();
         updateUsingItem();
         tickArrowCount();
         detectEquipmentUpdates();
+        if (combatTracker != null && tickCount % 20 == 0) recheckCombat();
         aiStep();
         double dx = x() - xo, dz = z() - zo;
         float f = (float) (dx * dx + dz * dz);
@@ -1524,6 +1812,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
         while (xRot() - xRotO >= 180.0F) xRotO += 360.0F;
         while (yHeadRot - yHeadRotO < -180.0F) yHeadRotO -= 360.0F;
         while (yHeadRot - yHeadRotO >= 180.0F) yHeadRotO += 360.0F;
+        fallFlyTicks = isFallFlyingFlag() ? fallFlyTicks + 1 : 0;
         refreshDirtyAttributes();
     }
 
@@ -1533,6 +1822,9 @@ public abstract class LivingEntity extends Entity implements Targetable {
             if (a == Attribute.MAX_HEALTH) {
                 float max = maxHealth();
                 if (health() > max) setHealth(max);
+            } else if (a == Attribute.MAX_ABSORPTION) {
+                float max = (float) attributeValue(Attribute.MAX_ABSORPTION);
+                if (absorptionAmount > max) setAbsorptionAmount(max);
             }
         }
     }
@@ -1562,15 +1854,19 @@ public abstract class LivingEntity extends Entity implements Targetable {
             serverAiStep();
         }
         if (isSensitiveToWater() && isInWaterRainOrBubble()) hurt(new Damage("drown", false, false, false), 1.0F);
-        if (jumping && isAffectedByFluids()) {
+        if (jumping && isAffectedByFluidsEntry()) {
             double d3 = isInLava() ? fluidHeight(false) : fluidHeight(true);
             boolean inWater = isInWater() && d3 > 0.0;
             double d4 = getFluidJumpThreshold();
             if (!inWater || onGround() && !(d3 > d4)) {
                 if (!isInLava() || onGround() && !(d3 > d4)) {
                     if ((onGround() || inWater && d3 <= d4) && noJumpDelay == 0) {
-                        jumpFromGround();
-                        noJumpDelay = 10;
+                        if (level.gameEvents().entityJump(this)) {   // Paper EntityJumpEvent
+                            jumpFromGround();
+                            noJumpDelay = 10;
+                        } else {
+                            jumping = false;
+                        }
                     }
                 } else {
                     jumpInLiquid(true);
@@ -1589,6 +1885,22 @@ public abstract class LivingEntity extends Entity implements Targetable {
         else travel(xxa, yya, zza);   // btn.a(exc): isControlledByLocalInstance(→ isEffectiveAi = !NoAI)가 아니면 움직이지 않는다 — NoAI 몹은 떨어지지도 밀리지도 않는다
         tickFreezing();
         pushEntities();
+        if (level != null && level.gameEvents().listensEntityMove()) fireMove();
+    }
+
+    /** Paper EntityMoveEvent: 이 틱에 자리나 방향이 바뀌었으면. 취소면 틱 시작의 자리로, 바꿨으면 그 자리로(absMoveTo). */
+    private void fireMove() {
+        if (tracker == null || xo == x() && yo == y() && zo == z() && yRotO == yRot() && xRotO == xRot()) return;
+        var to = level.gameEvents().entityMove(this, xo, yo, zo, yRotO, xRotO);
+        if (to == null) return;
+        setPos(to.x(), to.y(), to.z());
+        setYRot(to.yaw() % 360.0F);
+        setXRot(Math.clamp(to.pitch(), -90.0F, 90.0F) % 360.0F);
+        xo = x();
+        yo = y();
+        zo = z();
+        yRotO = yRot();
+        xRotO = xRot();
     }
 
     /** 바닐라 SPEED_MODIFIER_POWDER_SNOW_ID: 얼어 있는 만큼 이동 속도를 깎는 수정자(transient — 저장하지 않는다). */
@@ -1752,6 +2064,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
                             org.domi.furnace.server.attribute.AttributeModifier.operationOf(e.operation())));
                 }
             }
+            if (slot == EquipmentSlot.FEET) locationEffects.bootsChanged(level, locationHost, last, cur);
         }
         if (changes != null && tracker != null) tracker.broadcast(new org.domi.furnace.server.net.protocol.play.SetEquipment(id(), changes));
     }
@@ -1771,6 +2084,20 @@ public abstract class LivingEntity extends Entity implements Targetable {
     /** 바닐라 swingingArm(0 주 손, 1 보조 손). */
     public int swingingArmIndex() { return swingingArm; }
     public float attackAnim;
+    /** 바닐라 oAttackAnim(지난 틱의 휘두름)·swimAmount(헤엄 자세로 기우는 정도 0~1)·fallFlyTicks. 서버 계산에는 안 쓰이고 플러그인이 읽는다. */
+    public float oAttackAnim, swimAmount, swimAmountO;
+    public int fallFlyTicks;
+
+    /** 바닐라 updateSwimAmount: 헤엄 자세면 틱마다 0.09 씩 1 까지, 아니면 0 까지. */
+    private void updateSwimAmount() {
+        swimAmountO = swimAmount;
+        swimAmount = getPose() == POSE_SWIMMING ? Math.min(1.0F, swimAmount + 0.09F) : Math.max(0.0F, swimAmount - 0.09F);
+    }
+
+    /** 호환 계층(바닐라 lastHand·Armor·BodyItemStack 의 한 칸): 마지막으로 알린 장비. */
+    public ItemStack lastEquipment(EquipmentSlot slot) { return lastEquipmentItems.getOrDefault(slot, ItemStack.EMPTY); }
+
+    public void lastEquipment(EquipmentSlot slot, ItemStack value) { lastEquipmentItems.put(slot, value); }
 
     /** getCurrentSwingDuration: 성급함·전달체 힘이면 6−(1+증폭), 채굴 피로면 6+(1+증폭)×2, 아니면 6. */
     protected int getCurrentSwingDuration() {
@@ -1792,6 +2119,21 @@ public abstract class LivingEntity extends Entity implements Targetable {
             if (tracker != null) tracker.broadcast(new org.domi.furnace.server.net.protocol.play.Animate(id(), hand == 0 ? 0 : 3));
         }
     }
+
+    /** 바닐라 CombatTracker.recordDamage(source, amount). */
+    public void recordCombat(org.domi.furnace.server.entity.damage.DamageSource s, float amount) {
+        getCombatTracker().recordDamage(s.type(), amount, currentFallLocation(), fallDistance, tickCount, health() > 0.0F,
+                org.domi.furnace.server.entity.damage.DamageSource.nameOf(s.causing()), org.domi.furnace.server.entity.damage.DamageSource.nameOf(s.direct()),
+                s.causing() instanceof Player || s.causing() instanceof LivingEntity);
+    }
+
+    /** 바닐라 CombatTracker.getDeathMessage. */
+    public org.domi.furnace.api.text.Text combatDeathMessage() {
+        return getCombatTracker().getDeathMessage(displayName(), getKillCredit() == null ? null : getKillCredit().displayName());
+    }
+
+    /** 바닐라 CombatTracker.recheckStatus. */
+    public void recheckCombat() { getCombatTracker().recheckStatus(tickCount, isAlive()); }
 
     protected void updateSwingTime() {
         int duration = getCurrentSwingDuration();
@@ -1834,7 +2176,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     /** startSleeping: 타고 있으면 내리고, 침대를 점유 상태로, 자는 자세, 침대 위(0.5, 0.6875, 0.5)로 옮기고 멈춘다. */
     public void startSleeping(org.domi.furnace.server.block.Pos pos) {
-        if (isPassenger()) stopRiding();
+        if (isPassenger()) dismount(this, org.domi.furnace.api.event.entity.DismountReason.SLEEP);
         int st = level.getBlockState(pos);
         if (B.isTag(st, "minecraft:beds")) level.setBlock(pos, B.prop("occupied").with(st, true), 3, 512);
         setPose(POSE_SLEEPING);
@@ -1876,6 +2218,21 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     protected boolean isAffectedByFluids() { return true; }
 
+    /** 바닐라가 {@code isAffectedByFluids()} 를 묻는 자리(이동의 유체 처리·유체 속 점프)의 입구: 플러그인 하위 클래스가 재정의했으면 그것(T-237). */
+    protected final boolean isAffectedByFluidsEntry() {
+        var o = overrides;
+        return o != null && o.has(EntityHooks.AFFECTED_BY_FLUIDS) ? o.isAffectedByFluids() : isAffectedByFluids();
+    }
+
+    @Override
+    public Object defaultCall(int hook, java.util.List<Object> args) {
+        if (hook == EntityHooks.AFFECTED_BY_FLUIDS) {
+            noArgs(hook, args);
+            return isAffectedByFluids();
+        }
+        return super.defaultCall(hook, args);
+    }
+
     /** getBlockJumpFactor: 칸 → 1.0 이면 아래 칸의 점프 계수. */
     protected float getBlockJumpFactor() {
         float f = org.domi.furnace.server.block.BlockInfo.get().jumpFactor(org.domi.furnace.server.block.B.block(level.getBlockState(blockPosition())));
@@ -1890,6 +2247,16 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     protected float jumpBoostPower() { return 0.0F; }
 
+    @Override
+    public void virtualCall(String method) {
+        switch (method) {
+            case "aiStep" -> aiStep();
+            case "jumpFromGround" -> jumpFromGround();
+            case "tickEffects" -> tickEffects();
+            default -> super.virtualCall(method);
+        }
+    }
+
     public void jumpFromGround() {
         float power = getJumpPower();
         if (power <= 1.0E-5F) return;
@@ -1902,9 +2269,29 @@ public abstract class LivingEntity extends Entity implements Targetable {
      * 이동 뒤 y 속도에 중력을 빼고 0.98, 수평은 마찰×0.91. TODO(물·용암·사다리·겉날개): 유체 이동, 오르기.
      */
     protected void travel(float inX, float inY, float inZ) {
-        if (!isEffectiveAi()) return;   // btn.a(exc) 첫 줄 da()
-        org.domi.furnace.server.entity.motion.Travel.travel(motionBody, inX, inY, inZ);   // 몹·플레이어 공용(설계 player-server-velocity 1단계)
+        // 바닐라 travel(Vec3): isControlledByLocalInstance 갈래 뒤에 늘 calculateEntityAnimation(this instanceof FlyingAnimal)
+        if (isEffectiveAi()) org.domi.furnace.server.entity.motion.Travel.travel(motionBody, inX, inY, inZ);   // 몹·플레이어 공용(설계 player-server-velocity 1단계)
+        calculateEntityAnimation(this instanceof FlyingAnimal);
     }
+
+    /** 바닐라 LivingEntity.walkAnimation: 걷기 애니메이션 상태(서버에서는 calculateEntityAnimation 만 갱신한다). */
+    public final WalkAnimationState walkAnimation = new WalkAnimationState();
+
+    /** calculateEntityAnimation(flying): 지난 틱 이후 움직인 거리(날면 y 포함)로 걷기 애니메이션을 갱신한다. */
+    public void calculateEntityAnimation(boolean flying) {
+        double dx = x() - xo;
+        double dy = flying ? y() - yo : 0.0;
+        double dz = z() - zo;
+        updateWalkAnimation((float) Math.sqrt(dx * dx + dy * dy + dz * dz));
+    }
+
+    /** updateWalkAnimation(distance): 기본은 min(거리×4, 1) 쪽으로 0.4. 낙타·개구리가 덮는다. */
+    protected void updateWalkAnimation(float distance) {
+        walkAnimation.update(Math.min(distance * 4.0F, 1.0F), 0.4F);
+    }
+
+    /** 호환 계층(NMS shim)이 부르는 공개 입구 — 서버 몹의 {@link #updateWalkAnimation}. */
+    public final void updateWalkAnimationPublic(float distance) { updateWalkAnimation(distance); }
 
     /** {@link org.domi.furnace.server.entity.motion.MotionBody} 로 보는 이 몸 — 공용 travel 이 protected 상태도 읽도록 안쪽 클래스로 둔다. */
     private final org.domi.furnace.server.entity.motion.MotionBody motionBody = new org.domi.furnace.server.entity.motion.MotionBody() {
@@ -1924,7 +2311,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
         @Override public boolean isSprinting() { return LivingEntity.this.isSprinting(); }
         @Override public boolean isInWater() { return LivingEntity.this.isInWater(); }
         @Override public boolean isInLava() { return LivingEntity.this.isInLava(); }
-        @Override public boolean isAffectedByFluids() { return LivingEntity.this.isAffectedByFluids(); }
+        @Override public boolean isAffectedByFluids() { return LivingEntity.this.isAffectedByFluidsEntry(); }
         @Override public boolean canStandOnFluidHere() { return LivingEntity.this instanceof Mob m && m.canStandOnFluid(level.getFluidState(blockPosition())); }
         @Override public double fluidHeight(boolean water) { return LivingEntity.this.fluidHeight(water); }
         @Override public double getFluidJumpThreshold() { return LivingEntity.this.getFluidJumpThreshold(); }
@@ -2004,6 +2391,11 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     /** LivingEntity.randomTeleport(x, y, z, particleEffects): 발밑이 단단한 곳까지 내려가 몸이 들어가는지 보고 옮긴다. 실패하면 제자리. */
     public boolean randomTeleport(double nx, double ny, double nz, boolean particleEffects) {
+        return Boolean.TRUE.equals(tryRandomTeleport(nx, ny, nz, particleEffects));
+    }
+
+    /** 위와 같고 EntityTeleportEvent 가 취소됐으면(도착을 비워도) null — 후렴과는 그때 더 시도하지 않는다(Paper Optional.empty). */
+    public Boolean tryRandomTeleport(double nx, double ny, double nz, boolean particleEffects) {
         double ox = x(), oy = y(), oz = z();
         double d3 = ny;
         boolean ok = false;
@@ -2020,14 +2412,15 @@ public abstract class LivingEntity extends Entity implements Targetable {
                 }
             }
             if (found) {
-                teleportTo(nx, d3, nz);
+                setPos(nx, d3, nz);
                 if (level.noCollision(this, boundingBox()) && !level.containsAnyLiquid(boundingBox())) ok = true;
+                setPos(ox, oy, oz);   // Paper: 자리만 재 보고 되돌린 뒤 정말 옮길 때만 teleportTo(속도가 지워진다)
             }
         }
-        if (!ok) {
-            teleportTo(ox, oy, oz);
-            return false;
-        }
+        if (!ok) return false;
+        var to = level.gameEvents().entityTeleport(this, new org.domi.furnace.server.plugin.GameEvents.TeleportTarget(dimensionKey(), nx, d3, nz, yRot(), xRot()));
+        if (to == null) return null;
+        teleportTo(to.x(), to.y(), to.z());   // Paper: 자리만 쓴다(월드·시선은 버린다)
         if (particleEffects) broadcastEntityEvent((byte) 46);
         if (this instanceof PathfinderMob m) m.getNavigation().stop();
         return true;
@@ -2043,6 +2436,9 @@ public abstract class LivingEntity extends Entity implements Targetable {
 
     // ---- 사다리 오르기(onClimbable)
     private org.domi.furnace.server.block.Pos lastClimbablePos;
+
+    /** NMS shim(Paper {@code LivingEntity.lastClimbablePos})용 쓰기(읽기는 아래 접근자). 소유 region 스레드만. */
+    public void lastClimbablePos(org.domi.furnace.server.block.Pos p) { this.lastClimbablePos = p; }
 
     /**
      * LivingEntity.onClimbable: 관전자가 아니고 사다리·덩굴 같은 #climbable 블록 안이거나,
@@ -2087,6 +2483,7 @@ public abstract class LivingEntity extends Entity implements Targetable {
     @Override
     protected void checkFallDamage(double dy, boolean ground, int state, org.domi.furnace.server.block.Pos pos) {
         if (ground && fallDistance > 0.0F) {
+            onChangedBlock();
             LandingParticles.spawn(level, x(), y(), z(), blockPosition(), pos, state, fallDistance, attributeValue(Attribute.SAFE_FALL_DISTANCE));
         }
         super.checkFallDamage(dy, ground, state, pos);

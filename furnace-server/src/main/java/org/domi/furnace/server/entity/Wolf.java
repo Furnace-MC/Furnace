@@ -250,9 +250,15 @@ public class Wolf extends TamableAnimal implements NeutralMob {
         }
     }
 
+    /** 바닐라 이름 그대로(NMS shim 이 읽는다): 먹이를 든 플레이어를 볼 때 머리 기울기. */
+    private float interestedAngle, interestedAngleO;
+
     @Override
     public void tick() {
         super.tick();
+        interestedAngleO = interestedAngle;
+        if (isInterested()) interestedAngle += (1.0F - interestedAngle) * 0.4F;
+        else interestedAngle += (0.0F - interestedAngle) * 0.4F;
         if (!isWet && isInWaterRainOrBubble() ) isWet = true;
         if (isWet && !isInWaterRainOrBubble() && !isShaking && !getNavigation().isInProgress() && onGround()) {
             isShaking = true;
@@ -278,10 +284,10 @@ public class Wolf extends TamableAnimal implements NeutralMob {
     }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isInvulnerableTo(source)) return false;
         setOrderedToSit(false);
-        return super.hurtBy(source, amount, attacker);
+        return super.hurtByBody(source, amount, attacker);
     }
 
     @Override
@@ -341,7 +347,9 @@ public class Wolf extends TamableAnimal implements NeutralMob {
             String c = name.substring("minecraft:".length(), name.length() - "_dye".length());
             for (DyeColor d : DyeColor.values()) {
                 if (d.key().equals(c) && d != getCollarColor()) {
-                    setCollarColor(d);
+                    int color = level.gameEvents().entityDye(this, p, d.id());   // Paper EntityDyeEvent
+                    if (color < 0) return false;
+                    setCollarColor(DyeColor.byId(color));
                     usePlayerItem(p, hand, held);
                     return true;
                 }
@@ -374,15 +382,12 @@ public class Wolf extends TamableAnimal implements NeutralMob {
     }
 
     /**
-     * Wolf.actuallyHurt(cgh.f): 갑옷을 입고 bypasses_wolf_armor 가 아니면 늑대는 피해를 받지 않고 갑옷이 ceil(피해) 만큼 닳는다.
-     * 금 단계가 바뀌면 깨지는 소리와 비늘 입자(20개).
+     * Paper Wolf.actuallyHurt(source, f, event): 갑옷을 입고 bypasses_wolf_armor 가 아니면 늑대는 체력 대신 갑옷이 ceil(f)(최종 피해) 만큼 닳고
+     * false 를 돌려준다 — hurt 도 false 로 끝나 밀려남·소리·발전 과제가 없다(Paper). 금 단계가 바뀌면 깨지는 소리와 비늘 입자(20개).
      */
     @Override
-    protected void actuallyHurt(Damage source, float amount) {
-        if (!armorAbsorbs(source)) {
-            super.actuallyHurt(source, amount);
-            return;
-        }
+    protected boolean actuallyHurt(Damage source, float amount) {
+        if (!armorAbsorbs(source)) return super.actuallyHurt(source, amount);
         ItemStack body = getItemBySlot(EquipmentSlot.BODY);
         int before = crackiness(body);
         hurtEquipped(EquipmentSlot.BODY, (int) Math.ceil(amount));
@@ -392,6 +397,7 @@ public class Wolf extends TamableAnimal implements NeutralMob {
                     new ItemStack(org.domi.furnace.server.item.ItemContext.id("minecraft:item", "armadillo_scute"), 1)),
                     x(), y() + 1.0, z(), 20, 0.2, 0.1, 0.2, 0.1);
         }
+        return false;
     }
 
     private void tryToTame(Player p) {
@@ -460,6 +466,8 @@ public class Wolf extends TamableAnimal implements NeutralMob {
     private static final org.domi.furnace.server.entity.ai.behavior.UniformInt PERSISTENT_ANGER_TIME = org.domi.furnace.server.entity.ai.behavior.UniformInt.of(400, 780);
 
     @Override public void startPersistentAngerTimer() { setRemainingPersistentAngerTime(PERSISTENT_ANGER_TIME.sample(random)); }
+
+    @Override protected float getSoundVolume() { return 0.4F; }
 
     @Override
     public String getAmbientSound() {

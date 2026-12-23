@@ -15,6 +15,10 @@ public interface Plugin extends TabExecutor, io.papermc.paper.plugin.lifecycle.e
 
     File getDataFolder();
 
+    /** Paper: 모든 플러그인이 같은 위임 로더를 돌려준다(오래된 API). */
+    @Deprecated(forRemoval = true)
+    PluginLoader getPluginLoader();
+
     PluginDescriptionFile getDescription();
 
     /** Paper: 플러그인 설명(plugin.yml 플러그인은 PluginDescriptionFile 그대로). */
@@ -41,6 +45,14 @@ public interface Plugin extends TabExecutor, io.papermc.paper.plugin.lifecycle.e
 
     boolean isEnabled();
 
+    /** @deprecated Paper: 사용되지 않는 옛 설정(기본 true). */
+    @Deprecated
+    boolean isNaggable();
+
+    /** @deprecated Paper: 사용되지 않는 옛 설정. */
+    @Deprecated
+    void setNaggable(boolean canNag);
+
     void onDisable();
 
     void onLoad();
@@ -48,6 +60,19 @@ public interface Plugin extends TabExecutor, io.papermc.paper.plugin.lifecycle.e
     void onEnable();
 
     Logger getLogger();
+
+    /** Paper: 로거 이름은 {@link #getLogger()} 와 같다. */
+    default net.kyori.adventure.text.logger.slf4j.ComponentLogger getComponentLogger() {
+        return net.kyori.adventure.text.logger.slf4j.ComponentLogger.logger(getLogger().getName());
+    }
+
+    default org.slf4j.Logger getSLF4JLogger() { return org.slf4j.LoggerFactory.getLogger(getLogger().getName()); }
+
+    /** Paper: log4j 로거(오래된 API, getSLF4JLogger 를 쓰라는 표시). */
+    @Deprecated
+    default org.apache.logging.log4j.Logger getLog4JLogger() {
+        return org.apache.logging.log4j.LogManager.getLogger(getLogger().getName());
+    }
 
     String getName();
 

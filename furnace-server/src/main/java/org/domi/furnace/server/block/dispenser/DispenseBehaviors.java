@@ -8,6 +8,7 @@ import java.util.Map;
 import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockItems;
+import org.domi.furnace.server.block.BoneMealCapture;
 import org.domi.furnace.server.block.BlockLevel;
 import org.domi.furnace.server.block.BlockPlacement;
 import org.domi.furnace.server.block.ChunkLevel;
@@ -46,12 +47,36 @@ public final class DispenseBehaviors {
 
     private static final Map<String, DispenseItemBehavior> REGISTRY = new HashMap<>();
 
+    /** 플러그인(호환 계층의 DispenserBlock.registerBehavior)이 얹은 동작 — 바닐라 DISPENSER_REGISTRY.put 이 같은 아이템의 앞 값을 덮는 것과 같다. 어느 스레드에서나 읽는다. */
+    private static final Map<String, DispenseItemBehavior> PLUGIN = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 그 아이템("minecraft:arrow")의 동작을 바꾼다(앞의 것을 덮는다). */
+    public static void registerPlugin(String itemKey, DispenseItemBehavior b) { PLUGIN.put(itemKey, b); }
+
+    /** 얹은 동작을 뗀다(서버 기본으로 돌아간다). */
+    public static void unregisterPlugin(String itemKey) { PLUGIN.remove(itemKey); }
+
     private static final Prop LIT = B.prop("lit"), HONEY_LEVEL = B.prop("honey_level"), SHAPE = B.prop("shape"), ROTATION = B.prop("rotation");
 
     /** DispenserBlock.getDispenseMethod: 등록된 동작, 없으면 기본. */
+    /** ArmorItem.dispenseArmor(source, stack, self): BlockDispenseArmorEvent 를 거쳐 입힌다. 입혔으면(또는 다른 동작이 돌았으면) 남은 스택, 아니면 null. */
+    static ItemStack armorFor(BlockSource s, Pos target, ItemStack stack, DispenseItemBehavior self) {
+        if (!(s.level() instanceof ChunkLevel cl)) return null;
+        var ge = cl.gameEvents();
+        if (!ge.wantsBlockDispenseArmor()) return DispenserEquip.dispenseArmor(cl, target, stack);
+        return DispenserEquip.dispenseArmor(cl, target, stack, (e, one) -> ge.blockDispenseArmor(cl.dimension(), s.pos(), e, one), item -> {
+            DispenseItemBehavior other = get(item);
+            if (other == DispenseItemBehavior.NOOP || (self != null && other == self)) return false;
+            other.dispense(s, item);
+            return true;
+        });
+    }
+
     public static DispenseItemBehavior get(ItemStack stack) {
         String n = ItemTools.itemName(stack);
-        DispenseItemBehavior b = REGISTRY.get(n);
+        DispenseItemBehavior b = PLUGIN.isEmpty() ? null : PLUGIN.get(n);
+        if (b != null) return b;
+        b = REGISTRY.get(n);
         if (b != null) return b;
         if (n.endsWith("_spawn_egg")) return SPAWN_EGG;   // SpawnEggItem.eggs() 전부
         return DEFAULT;
@@ -63,6 +88,11 @@ public final class DispenseBehaviors {
      */
     public static org.domi.furnace.server.entity.Projectile projectileDown(ChunkLevel level, double x, double y, double z, Pos eventPos, ItemStack stack) {
         return get(stack) instanceof ProjectileDispense pd ? pd.launchDown(level, x, y, z, eventPos, stack) : null;
+    }
+
+    /** 그 아이템의 투사체를 발사기 자리에서 겨눈 것(월드에는 아직 안 넣음). 투사체 아이템이 아니면 null. */
+    public static org.domi.furnace.server.entity.Projectile aimedProjectile(BlockSource s, ChunkLevel level, ItemStack stack) {
+        return get(stack) instanceof ProjectileDispense pd ? pd.aimed(s, level, stack) : null;
     }
 
     private static void register(String item, DispenseItemBehavior b) { REGISTRY.put("minecraft:" + item, b); }
@@ -111,6 +141,7 @@ public final class DispenseBehaviors {
         protected ItemStack execute(BlockSource s, ItemStack stack) {
             if (!(s.level() instanceof ChunkLevel cl)) return stack;
             Pos p = s.front();
+            if (cl.gameEvents().preCreatureSpawn(cl.dimension(), p.x(), p.y(), p.z(), "minecraft:armor_stand", "DEFAULT") != org.domi.furnace.server.plugin.GameEvents.PreSpawn.GO) return stack;
             var stand = new org.domi.furnace.server.entity.ArmorStand(cl, cl.nextEntityId());
             stand.moveTo(p.x() + 0.5, p.y(), p.z() + 0.5, org.domi.furnace.server.entity.ai.control.Mth.wrapDegrees(cl.random().nextFloat() * 360.0F), 0.0F);
             stand.setYRot(BlockSource.toYRot(s.facing()));
@@ -125,7 +156,7 @@ public final class DispenseBehaviors {
         DispenseItemBehavior armor = new DefaultDispenseItemBehavior() {
             @Override
             protected ItemStack execute(BlockSource s, ItemStack stack) {
-                ItemStack r = s.level() instanceof ChunkLevel cl ? DispenserEquip.dispenseArmor(cl, s.front(), stack) : null;
+                ItemStack r = armorFor(s, s.front(), stack, this);
                 return r != null ? r : super.execute(s, stack);
             }
         };
@@ -231,17 +262,26 @@ public final class DispenseBehaviors {
             @Override
             protected ItemStack execute(BlockSource s, ItemStack stack) {
                 BlockLevel level = s.level();
+                var ev = DispenseEvents.fire(s, stack, this, 0, 0, 0, false);   // Paper: 이벤트 → setSuccess(true) → 불붙이기
+                if (ev.ret() != null) return ev.ret();
                 setSuccess(true);
                 int dir = s.facing();
                 Pos p = s.front();
                 int state = level.getBlockState(p);
                 if (BaseFireBlock.canBePlacedAt(level, p, dir)) {
-                    level.setBlockAndUpdate(p, BaseFireBlock.getState(level, p));
-                    level.gameEvent("minecraft:block_place", p, null, -1);
+                    // 플러그인 BlockIgniteEvent: 취소하면 불만 안 붙고 내구도는 닳는다(CraftBukkit)
+                    if (level.gameEvents().blockIgnite(level.dimension(), p, org.domi.furnace.server.plugin.GameEvents.IGNITE_FLINT_AND_STEEL, s.pos(), null)) {
+                        level.setBlockAndUpdate(p, BaseFireBlock.getState(level, p));
+                        level.gameEvent("minecraft:block_place", p, null, -1);
+                    }
                 } else if (CampfireBlock.canLight(state) || CandleBlock.canLight(state) || CandleCakeBlock.canLight(state)) {
                     level.setBlockAndUpdate(p, LIT.with(state, true));
                     level.gameEvent("minecraft:block_change", p, null, -1);
                 } else if (B.behavior(state) instanceof TntBlock) {
+                    if (!TntBlock.allow(level, p, "DISPENSER", null, s.pos())) {
+                        setSuccess(false);
+                        return stack;
+                    }
                     TntBlock.prime(level, p, org.domi.furnace.server.plugin.Causes.tracking(level) ? org.domi.furnace.server.plugin.Causes.block(level.dimension(), s.pos(), s.state(), org.domi.furnace.api.event.cause.CauseEntry.DISPENSE, null) : null);
                     level.removeBlock(p, false);
                 } else {
@@ -254,9 +294,13 @@ public final class DispenseBehaviors {
             @Override
             protected ItemStack execute(BlockSource s, ItemStack stack) {
                 setSuccess(true);
+                var ev = DispenseEvents.fire(s, stack, this, 0, 0, 0, false);
+                if (ev.ret() != null) return ev.ret();
                 BlockLevel level = s.level();
                 Pos p = s.front();
-                if (!ItemUse.growCrop(level, null, 0, stack, p) && !ItemUse.growWaterPlant(level, null, 0, stack, p, -1)) {
+                boolean grown = BoneMealCapture.run(level, p, null, false,
+                        () -> ItemUse.growCrop(level, null, 0, stack, p) || ItemUse.growWaterPlant(level, null, 0, stack, p, -1), g -> g);
+                if (!grown) {
                     setSuccess(false);
                     return stack;
                 }
@@ -278,7 +322,7 @@ public final class DispenseBehaviors {
         DispenseItemBehavior head = new OptionalDispenseItemBehavior() {
             @Override
             protected ItemStack execute(BlockSource s, ItemStack stack) {
-                ItemStack r = s.level() instanceof ChunkLevel cl ? DispenserEquip.dispenseArmor(cl, s.front(), stack) : null;
+                ItemStack r = armorFor(s, s.front(), stack, null);
                 setSuccess(r != null);
                 return r != null ? r : stack;
             }
@@ -298,7 +342,7 @@ public final class DispenseBehaviors {
                     setSuccess(true);
                     return stack.withCount(stack.count() - 1);
                 }
-                ItemStack r = s.level() instanceof ChunkLevel cl ? DispenserEquip.dispenseArmor(cl, p, stack) : null;
+                ItemStack r = armorFor(s, p, stack, null);
                 setSuccess(r != null);
                 return r != null ? r : stack;
             }
@@ -314,7 +358,7 @@ public final class DispenseBehaviors {
                     setSuccess(true);
                     return stack.withCount(stack.count() - 1);
                 }
-                ItemStack r = s.level() instanceof ChunkLevel cl ? DispenserEquip.dispenseArmor(cl, p, stack) : null;
+                ItemStack r = armorFor(s, p, stack, null);
                 setSuccess(r != null);
                 return r != null ? r : stack;
             }
@@ -527,7 +571,7 @@ public final class DispenseBehaviors {
         protected ItemStack execute(BlockSource s, ItemStack stack) {
             BlockLevel level = s.level();
             Pos p = s.front();
-            setSuccess(tryShearBeehive(level, p) || level instanceof ChunkLevel cl && DispenserEquip.shear(cl, p));
+            setSuccess(tryShearBeehive(level, p) || level instanceof ChunkLevel cl && DispenserEquip.shear(cl, s.pos(), p, stack));
             return isSuccess() ? hurtAndBreak(level, stack, 1) : stack;
         }
 

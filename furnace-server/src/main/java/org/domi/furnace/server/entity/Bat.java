@@ -92,11 +92,11 @@ public class Bat extends PathfinderMob {
             boolean silent = isSilent();
             if (isRedstoneConductor(above, pos)) {
                 if (random.nextInt(200) == 0) yHeadRot = random.nextInt(360);
-                if (level.getNearestPlayer(BAT_RESTING_TARGETING, this, x(), y(), z()) != null) {
+                if (level.getNearestPlayer(BAT_RESTING_TARGETING, this, x(), y(), z()) != null && toggles(true)) {
                     setResting(false);
                     if (!silent) level.levelEvent(null, 1025, pos, 0);
                 }
-            } else {
+            } else if (toggles(true)) {
                 setResting(false);
                 if (!silent) level.levelEvent(null, 1025, pos, 0);
             }
@@ -119,9 +119,12 @@ public class Bat extends PathfinderMob {
             float h = Mth.wrapDegrees(g - yRot());
             zza = 0.5F;
             setYRot(yRot() + h);
-            if (random.nextInt(100) == 0 && isRedstoneConductor(above, above)) setResting(true);
+            if (random.nextInt(100) == 0 && isRedstoneConductor(above, above) && toggles(false)) setResting(true);
         }
     }
+
+    /** BatToggleSleepEvent: 취소되지 않았는가. */
+    private boolean toggles(boolean awake) { return level.gameEvents().batToggleSleep(this, awake); }
 
     private boolean isRedstoneConductor(Pos blockPos, Pos contextPos) {
         int s = level.getBlockState(blockPos);
@@ -137,10 +140,10 @@ public class Bat extends PathfinderMob {
     public boolean causeFallDamage(float distance, float multiplier, Damage source) { return false; }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isInvulnerableTo(source)) return false;
-        if (isResting()) setResting(false);
-        return super.hurtBy(source, amount, attacker);
+        if (isResting() && toggles(true)) setResting(false);
+        return super.hurtByBody(source, amount, attacker);
     }
 
     @Override
@@ -158,4 +161,8 @@ public class Bat extends PathfinderMob {
     /** getMovementEmission = EVENTS: 게임 이벤트만 내고 걸음·헤엄 소리는 이동으로 내지 않는다. */
     @Override
     protected MovementEmission getMovementEmission() { return MovementEmission.EVENTS; }
+
+    /** 공중을 나는 동안 날갯짓 진동(FLAP)을 내는 때(Entity.applyMovementEmission). */
+    @Override
+    protected boolean isFlapping() { return !isResting() && tickCount % 10 == 0; }
 }

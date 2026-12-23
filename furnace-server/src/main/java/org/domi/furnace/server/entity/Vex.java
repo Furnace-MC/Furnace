@@ -42,8 +42,8 @@ public class Vex extends Monster {
     }
 
     @Override
-    public void move(int mover, double dx, double dy, double dz) {
-        super.move(mover, dx, dy, dz);
+    protected void moveBody(int mover, double dx, double dy, double dz) {
+        super.moveBody(mover, dx, dy, dz);
         checkInsideBlocks();
     }
 
@@ -234,4 +234,8 @@ public class Vex extends Monster {
             super.start();
         }
     }
+
+    /** 공중을 나는 동안 날갯짓 진동(FLAP)을 내는 때(Entity.applyMovementEmission). */
+    @Override
+    protected boolean isFlapping() { return tickCount % 4 == 0; }
 }

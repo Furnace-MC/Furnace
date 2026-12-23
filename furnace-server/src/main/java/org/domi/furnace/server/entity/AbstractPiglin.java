@@ -79,6 +79,7 @@ public abstract class AbstractPiglin extends Monster {
     protected void finishConversion() {
         ZombifiedPiglin z = convertTo(new ZombifiedPiglin(level, level.nextEntityId()), true, "PIGLIN_ZOMBIFIED");
         if (z != null) z.addEffect(new MobEffectInstance(MobEffect.NAUSEA, 200, 0));
+        else timeInOverworld = 0;   // Paper: 변환이 취소되면 처음부터 다시 센다
     }
 
     public boolean isAdult() { return !isBaby(); }
@@ -94,6 +95,12 @@ public abstract class AbstractPiglin extends Monster {
     @Override
     protected void updateNoActionTime() {
         if (PiglinAi.isIdle(this)) super.updateNoActionTime();
+    }
+
+    /** 바닐라 AbstractPiglin.playAmbientSound: 두뇌가 쉴 때만(그 밖의 소리는 PiglinAi 가 고른다). */
+    @Override
+    protected void playAmbientSound() {
+        if (PiglinAi.isIdle(this)) super.playAmbientSound();
     }
 
     protected abstract void playConvertedSound();

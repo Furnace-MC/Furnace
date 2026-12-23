@@ -52,16 +52,23 @@ class NmsInventoryMenuTest {
         server = FurnaceTestServer.builder().failFast(false).exposeCompatToNative(true).plugin(CompatTestPlugin.class).start();
         Bukkit.setServer(CraftServer.INSTANCE);
         tp = server.join("Packer");
-        server.tick(3);
+        server.awaitPlayersTicking();
         bukkit = (CraftPlayer) Compat.player(tp.player());
     }
 
     @AfterAll
     void stop() { server.close(); }
 
+    /** 앞서 부른 일(창 여닫기·칸 쓰기)이 연결의 이벤트 루프를 지난 뒤 n 틱, 그 틱이 넘긴 일까지. 틱만 돌면 바쁜 컴퓨터에서 창이 아직 안 열렸거나 안 닫혔다. */
+    private void settle(int n) {
+        tp.sync();
+        server.tick(n);
+        tp.sync();
+    }
+
     private void clear() {
         bukkit.getInventory().clear();
-        server.tick(2);
+        settle(2);
     }
 
     @Test
@@ -73,7 +80,7 @@ class NmsInventoryMenuTest {
         pi.setBoots(new org.bukkit.inventory.ItemStack(Material.IRON_BOOTS));          // 36
         pi.setHelmet(new org.bukkit.inventory.ItemStack(Material.DIAMOND_HELMET));     // 39
         pi.setItemInOffHand(new org.bukkit.inventory.ItemStack(Material.SHIELD));      // 40
-        server.tick(2);
+        settle(2);
         Inventory inv = bukkit.getHandle().getInventory();
         assertSame(inv, bukkit.getHandle().getInventory(), "플레이어마다 같은 객체");
         assertEquals(41, inv.getContainerSize());
@@ -147,7 +154,7 @@ class NmsInventoryMenuTest {
         inv.clearContent();
         assertTrue(inv.isEmpty());
         assertEquals(0, inv.getFreeSlot());
-        server.tick(1);
+        settle(1);
         assertTrue(bukkit.getInventory().getItem(0) == null || bukkit.getInventory().getItem(0).getType().isAir());
     }
 
@@ -155,9 +162,9 @@ class NmsInventoryMenuTest {
     void selectedFollowsTheServerAndWritesGoBack() {
         clear();
         bukkit.getInventory().setItem(2, new org.bukkit.inventory.ItemStack(Material.STICK, 3));
-        server.tick(2);
+        settle(2);
         bukkit.getInventory().setHeldItemSlot(2);
-        server.tick(2);
+        settle(2);
         Inventory inv = bukkit.getHandle().getInventory();
         assertEquals(2, inv.selected);
         assertEquals(Items.STICK, inv.getSelected().getItem());
@@ -165,12 +172,12 @@ class NmsInventoryMenuTest {
         inv.selected = 5;
         assertTrue(inv.getSelected().isEmpty());   // 서버가 바꾸는 동안에도 쓴 값 그대로
         assertEquals(5, inv.selected);
-        server.tick(2);
+        settle(2);
         assertEquals(5, bukkit.getInventory().getHeldItemSlot());
         assertEquals(5, inv.selected);
         // 서버가 바꾼 값은 다음 호출 때 보인다
         bukkit.getInventory().setHeldItemSlot(2);
-        server.tick(2);
+        settle(2);
         assertEquals(Items.STICK, inv.getSelected().getItem());
         assertEquals(2, inv.selected);
         assertTrue(Inventory.isHotbarSlot(8));
@@ -182,7 +189,7 @@ class NmsInventoryMenuTest {
         clear();
         bukkit.getInventory().setItem(7, new org.bukkit.inventory.ItemStack(Material.APPLE, 2));
         bukkit.getInventory().setChestplate(new org.bukkit.inventory.ItemStack(Material.IRON_CHESTPLATE));
-        server.tick(2);
+        settle(2);
         ServerPlayer p = bukkit.getHandle();   // getHandle 이 필드를 서버 창에 맞춘다
         assertSame(org.domi.furnace.compat.nms.gen.FieldRedirects.get$Player$inventoryMenu(p), org.domi.furnace.compat.nms.gen.FieldRedirects.get$Player$containerMenu(p), "열린 창이 없으면 containerMenu 는 inventoryMenu");
         InventoryMenu menu = org.domi.furnace.compat.nms.gen.FieldRedirects.get$Player$inventoryMenu(p);
@@ -221,7 +228,7 @@ class NmsInventoryMenuTest {
         var chest = Bukkit.createInventory(null, 27, "Box");
         chest.setItem(5, new org.bukkit.inventory.ItemStack(Material.GOLD_BLOCK, 3));
         bukkit.openInventory(chest);
-        server.tick(3);
+        settle(3);
         ServerPlayer p = bukkit.getHandle();
         AbstractContainerMenu m = org.domi.furnace.compat.nms.gen.FieldRedirects.get$Player$containerMenu(p);
         assertNotSame(org.domi.furnace.compat.nms.gen.FieldRedirects.get$Player$inventoryMenu(p), m);
@@ -284,6 +291,9 @@ class NmsInventoryMenuTest {
         t.start();
         t.join(10_000);
         assertSame(Items.GOLD_BLOCK, seen.get());
+        // 창 종류 클래스의 칸 메서드: 서버 창 보기에서도 바닐라 칸 번호로 답한다
+        var chestMenu = (net.minecraft.world.inventory.ChestMenu) m;
+        assertSame(chestMenu.getSlot(0).container, chestMenu.getContainer());
         // 시프트 클릭: 서버 창 규칙으로 상자 칸 5 → 플레이어 핫바 끝부터(바닐라 ChestMenu.quickMoveStack)
         ItemStack moved = m.quickMoveStack(p, 5);
         assertEquals(Items.GOLD_BLOCK, moved.getItem());
@@ -293,7 +303,7 @@ class NmsInventoryMenuTest {
         // 창을 닫으면 containerMenu 는 다시 inventoryMenu
         ItemStack held = mine.getItem();   // 닫기 전에 쥔 플레이어 칸의 스택
         bukkit.closeInventory();
-        server.tick(3);
+        settle(3);
         // 닫힌 뒤에도 쥔 스택을 고치면 바닐라처럼 그 인벤토리 칸에 되쓴다(예외 없이)
         held.shrink(1);
         assertEquals(1, bukkit.getInventory().getItem(3).getAmount(), "닫힌 창에서 쥔 스택도 인벤토리 칸에 되쓴다");
@@ -354,5 +364,30 @@ class NmsInventoryMenuTest {
         for (var st : bukkit.getInventory().getContents()) if (st != null && st.getType() == Material.DIRT) total += st.getAmount();
         assertEquals(2 * per, total, "두 스레드가 동시에 넣어도 하나도 잃거나 겹치지 않는다");
         clear();
+    }
+
+    @Test
+    void nextContainerCounterCyclesOneToHundredLikeVanilla() {
+        ServerPlayer handle = bukkit.getHandle();
+        int first = handle.nextContainerCounter();
+        assertTrue(first >= 1 && first <= 100);
+        int prev = first;
+        for (int i = 0; i < 205; i++) {
+            int next = handle.nextContainerCounter();
+            assertEquals(prev % 100 + 1, next, "1..100 순환, 0 은 인벤토리 창이라 건너뛴다");
+            prev = next;
+        }
+    }
+
+    @Test
+    void itemStackSetItemKeepsCountAndPopTimeIsCopied() {
+        ItemStack stack = new ItemStack(Items.STONE, 5);
+        stack.setPopTime(7);
+        stack.setItem(Items.DIRT);
+        assertSame(Items.DIRT, stack.getItem(), "종류만 바뀐다");
+        assertEquals(5, stack.getCount(), "개수는 그대로");
+        assertEquals(7, stack.getPopTime());
+        assertEquals(7, stack.copy().getPopTime(), "바닐라 copy 가 popTime 을 옮긴다");
+        assertThrows(IllegalStateException.class, () -> ItemStack.EMPTY.setItem(Items.DIRT));
     }
 }

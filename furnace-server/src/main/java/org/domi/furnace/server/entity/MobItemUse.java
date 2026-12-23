@@ -170,9 +170,11 @@ public final class MobItemUse {
             double d0 = e.x() + (r.nextDouble() - 0.5) * 16.0;
             double d1 = Math.clamp(e.y() + (double) (r.nextInt(16) - 8), (double) min, (double) max);
             double d2 = e.z() + (r.nextDouble() - 0.5) * 16.0;
-            if (e.isPassenger()) e.stopRiding();
+            if (e.isPassenger()) Entity.dismount(e, org.domi.furnace.api.event.entity.DismountReason.TELEPORT);
             Vec3 old = new Vec3(e.x(), e.y(), e.z());
-            if (e.randomTeleport(d0, d1, d2, true)) {
+            Boolean moved = e.tryRandomTeleport(d0, d1, d2, true);
+            if (moved == null) break;   // 이벤트 취소
+            if (moved) {
                 level.gameEvent(GameEvent.TELEPORT, old, GameEventContext.of(e));
                 boolean fox = e instanceof Fox;
                 level.playSound(null, e.x(), e.y(), e.z(), fox ? "minecraft:entity.fox.teleport" : "minecraft:item.chorus_fruit.teleport",

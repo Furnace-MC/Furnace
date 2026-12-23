@@ -18,6 +18,10 @@ public final class FoodData {
         /** Paper heal(amount, SATIATED, 빠른 회복). */
         default void heal(float amount, boolean fastRegen) { heal(amount); }
         void starve();
+        /** Paper FoodLevelChangeEvent(굶주림): 새 수치를 돌려주고 취소면 {@link Integer#MIN_VALUE}. */
+        default int foodLevelChange(int newLevel) { return newLevel; }
+        /** Paper: 자연 회복의 소모도 Player.causeFoodExhaustion(REGEN)을 거친다(무적 능력이면 쌓지 않는다). */
+        void exhaustRegen(float amount);
     }
 
     private int foodLevel = 20;
@@ -48,7 +52,8 @@ public final class FoodData {
             if (saturationLevel > 0.0f) {
                 saturationLevel = Math.max(saturationLevel - 1.0f, 0.0f);
             } else if (difficulty != Difficulty.PEACEFUL) {
-                foodLevel = Math.max(foodLevel - 1, 0);
+                int lvl = p.foodLevelChange(Math.max(foodLevel - 1, 0));
+                if (lvl != Integer.MIN_VALUE) foodLevel = lvl;
             }
         }
         boolean regen = p.naturalRegeneration();
@@ -56,13 +61,13 @@ public final class FoodData {
             if (++tickTimer >= saturatedRegenRate) {
                 float amount = Math.min(saturationLevel, 6.0f);
                 p.heal(amount / 6.0f, true);
-                addExhaustion(amount);
+                p.exhaustRegen(amount);
                 tickTimer = 0;
             }
         } else if (regen && foodLevel >= 18 && p.isHurt()) {
             if (++tickTimer >= unsaturatedRegenRate) {
                 p.heal(1.0f, false);
-                addExhaustion(6.0f);
+                p.exhaustRegen(6.0f);
                 tickTimer = 0;
             }
         } else if (foodLevel <= 0) {

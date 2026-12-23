@@ -96,6 +96,11 @@ public final class CommandSource {
         return create(server, null, "Server", Text.text("Server"), 4, false, spawn.x(), spawn.y(), spawn.z(), 0f, 0f);
     }
 
+    /** 서버 콘솔·RCON 에서 온 소스인가(명령 블록·표지판·플레이어·개체가 아닌 권한 4의 "Server"/"Rcon"). */
+    public boolean isServerConsole() {
+        return output == null && entity == null && permissionLevel == 4 && (textName.equals("Server") || textName.equals("Rcon"));
+    }
+
     /** RCON 소스(바닐라 RconConsoleSource.createCommandSourceStack): 이름 "Rcon", 권한 4, 월드 스폰 위치, 출력은 sink 로. */
     public static CommandSource rcon(ServerCore server, org.domi.furnace.server.block.BlockCommandSink sink) {
         return new CommandSource(server, null, null, server.world(), sink.textName(), sink.displayName(), 4, false, sink.x(), sink.y(), sink.z(),
@@ -165,7 +170,7 @@ public final class CommandSource {
     /** 바닐라 withEntity: 이름·표시명도 엔티티 것으로. 위치·회전은 그대로(execute as). */
     public CommandSource withEntity(Rider e) {
         if (entity == e) return this;
-        String name = e == null ? textName : e instanceof Player p ? p.name() : e.displayName().getString();
+        String name = e == null ? textName : e instanceof Player p ? p.name() : ((org.domi.furnace.server.entity.Entity) e).getName().getString();
         Text display = e == null ? displayName : e.displayName();
         return new CommandSource(server, output, e, level, name, display, permissionLevel, silent, x, y, z, yRot, xRot, anchor, callback,
                 execution, signedArguments, traceOutput, sink);
@@ -302,6 +307,17 @@ public final class CommandSource {
     public boolean hasPermission(int lvl) { return permissionLevel >= lvl; }
 
     public int permissionLevel() { return permissionLevel; }
+
+    /**
+     * Paper CommandSourceStack#hasPermission(level, "minecraft.command.이름"): 권한 단계가 모자라도 권한 플러그인이 그 노드를 준 플레이어는 바닐라 명령을 쓴다.
+     * 플러그인이 정한 값만 본다 — 정한 것이 없으면 바닐라처럼 권한 단계로만 판정한다.
+     */
+    boolean grantedCommand(String name) {
+        if (output == null) return false;
+        var handle = server.plugins().player(output);
+        String node = "minecraft.command." + name;
+        return handle.isPermissionSet(node) && handle.hasPermission(node);
+    }
 
     public String getTextName() { return textName; }
 

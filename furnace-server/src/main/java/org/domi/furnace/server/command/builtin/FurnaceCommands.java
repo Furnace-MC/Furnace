@@ -1,6 +1,6 @@
 // Furnace 전용 명령 /version, /plugins — 바닐라에 없는 명령이라 BuiltinCommands(바닐라 트리 순서·대조 대상)에 넣지 않고
 // 플러그인 명령처럼 서버 기동 때 따로 등록한다(Paper 의 /version·/plugins 와 같은 쓰임, 권한 제한 없음).
-// /plugins reload <이름> 은 개발 모드(plugins.dev-mode=true)에서만 보이고 권한 3 이 필요하다.
+// /plugins reload <이름> 은 권한 3 이 필요하다(/reload plugin <이름> 과 같다).
 package org.domi.furnace.server.command.builtin;
 
 import static org.domi.furnace.server.command.Commands.argument;
@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import org.domi.furnace.api.BuildVersion;
 import org.domi.furnace.api.Furnace;
 import org.domi.furnace.api.plugin.FurnacePlugin;
 import org.domi.furnace.api.plugin.PluginManager;
@@ -26,8 +27,13 @@ public final class FurnaceCommands {
     private FurnaceCommands() {}
 
     public static void register(CommandDispatcher<CommandSource> d, Furnace server) {
-        d.register(literal("version").executes(c -> {
-            c.getSource().sendSuccess(() -> Text.text(versionLine(server)), false);
+        // Paper 와 같은 별칭: /ver·/about, /pl
+        for (String name : new String[] {"version", "ver", "about"}) d.register(literal(name).executes(c -> {
+            CommandSource source = c.getSource();
+            source.sendSuccess(() -> Text.text(versionLine(server)), false);
+            var running = BuildVersion.current();
+            UpdateCheck.newerThan(running).thenAccept(newer -> newer.ifPresent(v -> source.sendSuccess(
+                    () -> Text.text(Lang.t("cmd.furnace.version-outdated", versionName(v), v.number() - running.orElseThrow().number())), false)));
             return 1;
         })
                 // Paper·Bukkit 의 /version <플러그인>: 이름이 같은 플러그인(없으면 이름에 그 글자가 든 플러그인 전부)의 버전·설명·웹사이트·작성자
@@ -40,15 +46,15 @@ public final class FurnaceCommands {
                             for (Text line : lines) c.getSource().sendSuccess(() -> line, false);
                             return lines.isEmpty() ? 0 : 1;
                         })));
-        d.register(literal("plugins").executes(c -> {
+        for (String name : new String[] {"plugins", "pl"}) d.register(literal(name).executes(c -> {
             PluginManager pm = server.plugins();
             List<FurnacePlugin> list = new ArrayList<>(pm.plugins());
             list.sort(Comparator.comparing(p -> p.name().toLowerCase(Locale.ROOT)));
             c.getSource().sendSuccess(() -> Text.text(pluginsLine(list, pm)), false);
             return list.size();
         })
-                // 개발 모드(plugins.dev-mode=true)에서만 보이는 핫 리로드 — 기본 서버의 명령 트리는 그대로다
-                .then(literal("reload").requires(s -> server.plugins().devMode() && s.hasPermission(3))
+                // 플러그인 하나 다시 읽기(권한 3) — /reload plugin <이름> 과 같다
+                .then(literal("reload").requires(s -> s.hasPermission(3))
                         .then(argument("plugin", Arguments.word())
                                 .suggests((c, b) -> SharedSuggestions.suggest(pluginNames(server), b))
                                 .executes(c -> reload(c.getSource(), server, c.getArgument("plugin", String.class))))));
@@ -98,13 +104,13 @@ public final class FurnaceCommands {
         }
     }
 
-    private static List<String> pluginNames(Furnace server) {
+    static List<String> pluginNames(Furnace server) {
         List<String> out = new ArrayList<>();
         for (FurnacePlugin p : server.plugins().plugins()) out.add(p.name());
         return out;
     }
 
-    private static int reload(CommandSource src, Furnace server, String name) {
+    static int reload(CommandSource src, Furnace server, String name) {
         src.sendSuccess(() -> Text.text(Lang.t("cmd.furnace.reloading", name)), true);
         server.plugins().reload(name).whenComplete((names, err) -> {
             if (err != null) {
@@ -124,7 +130,13 @@ public final class FurnaceCommands {
     }
 
     public static String versionLine(Furnace server) {
-        return server.name() + " " + server.version() + " (Minecraft " + server.minecraftVersion() + ")";
+        return server.name() + " " + server.version() + " (Minecraft " + server.minecraftVersion()
+                + BuildVersion.gitCommit().filter(c -> !c.isEmpty()).map(c -> ", " + c).orElse("") + ")";
+    }
+
+    private static String versionName(BuildVersion v) {
+        String stage = v.stage() == BuildVersion.Stage.STABLE ? "" : v.stage().name().toLowerCase(Locale.ROOT) + ".";
+        return v.minecraft() + "-" + stage + v.number();
     }
 
     /** "플러그인 (2): A, B" 한 줄. 꺼진 플러그인은 이름 뒤에 (꺼짐). */

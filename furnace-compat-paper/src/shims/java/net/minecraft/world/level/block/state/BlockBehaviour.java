@@ -42,6 +42,25 @@ class BlockBehaviour {
         private byte randomlyTicking;   // 0 = 아직 모름, 1 = 아니오, 2 = 예(경합해도 결과가 같다)
         private net.minecraft.world.phys.shapes.VoxelShape shape;   // 처음 물을 때 채운다(경합해도 값이 같다)
 
+        /** Paper 필드 거울(값 없음 — 읽기는 NmsBlockStateFields, block-core2.spec 의 상태 생성자·initCache 값 줄). */
+        private final BlockBehaviour.StatePredicate isSuffocating;
+        { isSuffocating = null; }
+        private final BlockBehaviour.StatePredicate isViewBlocking;
+        { isViewBlocking = null; }
+        private final BlockBehaviour.StatePredicate emissiveRendering;
+        { emissiveRendering = null; }
+        private final net.minecraft.world.level.block.state.properties.NoteBlockInstrument instrument;
+        { instrument = null; }
+        private final boolean spawnTerrainParticles;
+        { spawnTerrainParticles = false; }
+        protected boolean shapeExceedsCube;
+        private boolean isConditionallyFullOpaque;
+        private int opacityIfCached;
+        private boolean emptyCollisionShape;
+
+        /** Paper: createCraftBlockData 가 처음 부를 때 채우는 BlockData 캐시(진짜 필드 — Paper 몸통이 그대로 읽고 쓴다). */
+        private org.bukkit.craftbukkit.block.data.CraftBlockData cachedCraftBlockData;
+
         /** 바닐라 private final 이지만 Paper 가 열어 FAWE 가 필드로 읽는다. 블록 파괴 시간(-1 = 못 부순다). */
         public final float destroySpeed;
 
@@ -49,6 +68,12 @@ class BlockBehaviour {
             super(owner, values);
             this.furnaceStateId = furnaceStateId;
             this.destroySpeed = org.domi.furnace.compat.nms.NmsBlockStates.table().destroySpeed()[furnaceStateId];
+        }
+
+        /** Paper 생성자 — {@code BlockState} 의 것 참고. */
+        protected BlockStateBase(Block owner, it.unimi.dsi.fastutil.objects.Reference2ObjectArrayMap<Property<?>, Comparable<?>> values,
+            com.mojang.serialization.MapCodec<BlockState> propertiesCodec) {
+            this(owner, (Map<Property<?>, Comparable<?>>) values, owner.furnaceStateIdOf(values));
         }
 
         /** 호환 모듈 전용 — 바닐라 상태 번호(= {@code Block.getId(this)}). */
@@ -61,6 +86,9 @@ class BlockBehaviour {
 
         @Override
         public BlockState furnaceDefaultState() { return owner.defaultBlockState(); }
+
+        /** 상태의 계산 값은 처음 물을 때 채우고 서버 표는 바뀌지 않아 다시 만들 것이 없다. */
+        public void initCache() {}
 
         public Block getBlock() { return owner; }
 
@@ -148,6 +176,70 @@ class BlockBehaviour {
 
         private net.minecraft.world.phys.shapes.VoxelShape collisionShape;   // 캐시 있는 상태만, 처음 물을 때 채운다(경합해도 값이 같다)
         private int sturdyBits = -1;   // 캐시 있는 상태만, 바닐라 Cache.faceSturdy(-1 = 아직 모름)
+
+        private byte skylightDown;   // 0 = 아직 모름, 1 = 거짓, 2 = 참(캐시 있는 상태만 — 바닐라 Cache.propagatesSkylightDown)
+        private net.minecraft.world.phys.shapes.VoxelShape[] occlusionFaces;   // 캐시 있고 가릴 수 있는 상태만(바닐라 Cache.occlusionShapes)
+
+        /** Paper(Moonrise): {@code cache != null} — 캐시는 동적 모양이 아닌 블록의 상태에만 있다. */
+        public final boolean moonrise$hasCache() { return furnaceCached(); }
+
+        /** Paper(Moonrise) 번호의 섞는 값. */
+        private static final int FURNACE_ID_SALT = 704237939;
+
+        private static int furnaceUniqueId(int n) {
+            return it.unimi.dsi.fastutil.HashCommon.murmurHash3(it.unimi.dsi.fastutil.HashCommon.murmurHash3(n + FURNACE_ID_SALT) + FURNACE_ID_SALT);
+        }
+
+        /** Paper(Moonrise): 상태마다 다른 번호 두 개(면 비교 캐시의 열쇠). 값 자체는 Paper 에서도 상태가 만들어진 순서에 달려 뜻이 없다. */
+        public final int moonrise$uniqueId1() { return furnaceUniqueId(furnaceStateId * 2); }
+
+        public final int moonrise$uniqueId2() { return furnaceUniqueId(furnaceStateId * 2 + 1); }
+
+        /** Paper(Moonrise): 충돌 모양이 한 칸을 다 가리는가(캐시 있는 상태만 참일 수 있다). 바닐라 상태에서는 꽉 찬 모양과 같은 뜻이다(모두 견줌). */
+        public final boolean moonrise$occludesFullBlock() { return furnaceCached() && isCollisionShapeFullBlock(null, null); }
+
+        /**
+         * Paper(Moonrise): 어디서 누가 물어도 같은 충돌 모양. 캐시 없는 상태(모양이 자리에 달렸다)와 액체(위에 선 엔티티를 보고 정한다)는 null —
+         * 바닐라 상태를 모두 물어 확인했다(캐시 있는 26,505개 중 액체 32개만 null, 나머지는 캐시 모양과 같다).
+         */
+        public final net.minecraft.world.phys.shapes.VoxelShape moonrise$getConstantCollisionShape() {
+            return furnaceCached() && !(getBlock() instanceof net.minecraft.world.level.block.LiquidBlock) ? getCollisionShape(null, null) : null;
+        }
+
+        /** Paper(Moonrise): 위 모양이 상자 하나면 그 상자. */
+        public final net.minecraft.world.phys.AABB moonrise$getConstantCollisionAABB() {
+            var s = moonrise$getConstantCollisionShape();
+            if (s == null) return null;
+            double[] b = s.furnaceBoxes();
+            return b.length == 6 ? new net.minecraft.world.phys.AABB(b[0], b[1], b[2], b[3], b[4], b[5]) : null;
+        }
+
+        /** 바닐라: 캐시 있으면 빈 세계(EmptyBlockGetter·ZERO)에서 블록에 한 번 물은 값, 없으면 그 칸에 묻는다. */
+        public boolean propagatesSkylightDown(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) {
+            if (!furnaceCached()) return org.domi.furnace.compat.nms.NmsBlockStateCache.propagatesSkylightDownAt(asState(), level, pos);
+            byte b = skylightDown;
+            if (b == 0) skylightDown = b = org.domi.furnace.compat.nms.NmsBlockStateCache.propagatesSkylightDown(asState()) ? (byte) 2 : (byte) 1;
+            return b == 2;
+        }
+
+        /** 바닐라 getOcclusionShape(level, pos): 블록에 묻는다(기본은 getShape). */
+        public net.minecraft.world.phys.shapes.VoxelShape getOcclusionShape(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos) {
+            return org.domi.furnace.compat.nms.NmsBlockStateCache.occlusionShapeAt(asState(), level, pos);
+        }
+
+        /** 바닐라: 캐시 occlusionShapes 가 있으면(캐시 있고 canOcclude) 그 면 모양, 아니면 그 칸 가림 모양의 면. */
+        public net.minecraft.world.phys.shapes.VoxelShape getFaceOcclusionShape(net.minecraft.world.level.BlockGetter level, net.minecraft.core.BlockPos pos,
+                                                                                net.minecraft.core.Direction direction) {
+            if (furnaceCached() && canOcclude()) {
+                var faces = occlusionFaces;
+                if (faces == null) occlusionFaces = faces = org.domi.furnace.compat.nms.NmsBlockStateCache.occlusionFaces(asState());
+                return faces[direction.ordinal()];
+            }
+            return org.domi.furnace.compat.nms.NmsBlockStateCache.faceOf(getOcclusionShape(level, pos), direction);
+        }
+
+        /** 바닐라: 힘줌 속성이나 충돌 모양 크기로 정해진 legacySolid(서버 상태 표의 같은 값). */
+        private boolean calculateSolid() { return isSolid(); }
 
         /** 바닐라: 캐시(BlockStateBase.Cache)가 있는 상태인가 — 블록이 hasDynamicShape 이 아니면 있다. 캐시 값은 서버가 바닐라에서 뽑은 빈 세계 값이다. */
         private boolean furnaceCached() { return (flagBits() & org.domi.furnace.api.internal.BlockStateInternals.DYNAMIC_SHAPE) == 0; }

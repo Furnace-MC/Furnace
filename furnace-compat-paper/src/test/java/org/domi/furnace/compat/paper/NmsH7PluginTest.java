@@ -51,9 +51,9 @@ class NmsH7PluginTest {
                 @Override public void onEnable() {
                     try { Uses.missingStatic(); NmsProbe.put("missing.static", "ran"); }
                     catch (Throwable t) { NmsProbe.put("missing.static", t); }
-                    try { Class.forName("net.minecraft.world.level.levelgen.NoiseChunk"); NmsProbe.put("reflect.class", "found"); }
+                    try { Class.forName("net.minecraft.world.level.levelgen.H7Missing"); NmsProbe.put("reflect.class", "found"); }
                     catch (Throwable t) { NmsProbe.put("reflect.class", t); }
-                    try { net.minecraft.server.level.ServerPlayer.class.getDeclaredField("wonGame"); NmsProbe.put("reflect.field", "found"); }
+                    try { net.minecraft.server.level.ServerPlayer.class.getDeclaredField("supressTrackerForLogin"); NmsProbe.put("reflect.field", "found"); }
                     catch (Throwable t) { NmsProbe.put("reflect.field", t); }
                     try { net.minecraft.server.level.ServerPlayer.class.getDeclaredField("playerConnection"); NmsProbe.put("reflect.old", "found"); }
                     catch (Throwable t) { NmsProbe.put("reflect.old", t); }
@@ -112,8 +112,8 @@ class NmsH7PluginTest {
     /** NMS 클래스를 상속한 플러그인 클래스 — 껍데기로 정의되고 만들 때 거부돼야 한다(N2b-6). */
     private static final String SUB = """
             package nmsh7;
-            public class Sub extends net.minecraft.world.entity.LivingEntity {
-                public Sub() { super(null); }
+            public class Sub extends net.minecraft.world.item.Item {
+                public Sub() { super((net.minecraft.world.item.Item.Properties) null); }
             }
             """;
 
@@ -174,23 +174,23 @@ class NmsH7PluginTest {
             List<String> log = messages();
             assertTrue(log.stream().anyMatch(m -> m.startsWith("Plugin H7User: of ") && m.contains("Naming scheme=Spigot (assumed")), () -> String.join("\n", log));
             assertTrue(log.stream().anyMatch(m -> m.startsWith("Plugin H7User: ") && m.contains("unsupported NMS symbols") && m.contains("ServerLevel#nopeStatic(0)")), () -> String.join("\n", log));
-            assertTrue(log.stream().anyMatch(m -> m.contains("looked up the NMS class net.minecraft.world.level.levelgen.NoiseChunk") && m.contains("Grade C")),
+            assertTrue(log.stream().anyMatch(m -> m.contains("looked up the NMS class net.minecraft.world.level.levelgen.H7Missing") && m.contains("Grade C")),
                     () -> String.join("\n", log));
             // Paper 1.21.1 ServerPlayer 에 있는데 shim 에 없는 필드는 구멍이라 경고, Paper 에도 없는 옛 이름(playerConnection)은 같은 예외라 경고하지 않는다
-            assertTrue(log.stream().anyMatch(m -> m.contains("looked up the NMS member net.minecraft.server.level.ServerPlayer#wonGame")), () -> String.join("\n", log));
+            assertTrue(log.stream().anyMatch(m -> m.contains("looked up the NMS member net.minecraft.server.level.ServerPlayer#supressTrackerForLogin")), () -> String.join("\n", log));
             assertTrue(NmsProbe.get("reflect.old") instanceof NoSuchFieldException, "원래 예외 그대로");
             assertTrue(log.stream().noneMatch(m -> m.contains("ServerPlayer#playerConnection")), () -> String.join("\n", log));
 
             Plugin plugin = Bukkit.getPluginManager().getPlugin("H7User");
             ClassLoader loader = plugin.getClass().getClassLoader();
-            // N2b-6: NMS 클래스 상속은 껍데기로 정의한다 — 가리키기만 하는 코드(람다·instanceof)는 되고, 만들면 거부 문구로 실패한다(원래 바이트로 올리지 않는다)
+            // N2b-6: NMS 클래스 상속은(@NmsInheritable 이 아니면 — 엔티티 사슬은 T-237 로 진짜 상속) 껍데기로 정의한다 — 가리키기만 하는 코드(람다·instanceof)는 되고, 만들면 거부 문구로 실패한다(원래 바이트로 올리지 않는다)
             Class<?> sub = loader.loadClass("nmsh7.Sub");
-            assertEquals(net.minecraft.world.entity.LivingEntity.class, sub.getSuperclass(), "상위 shim 이 있으면 그 위에 정의한다");
+            assertEquals(net.minecraft.world.item.Item.class, sub.getSuperclass(), "상위 shim 이 있으면 그 위에 정의한다");
             // H2: 껍데기를 정의할 때는 경고하지 않는다(실패한 것이 없다) — 만들려 할 때 처음 한 번만 WARN
             assertTrue(messages().stream().noneMatch(m -> m.contains("nmsh7.Sub") && m.contains("cannot be created")), () -> String.join("\n", messages()));
             var refused = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> sub.getConstructor().newInstance());
             assertInstanceOf(UnsupportedNmsCall.class, refused.getCause());
-            assertTrue(refused.getCause().getMessage().contains("LivingEntity") && refused.getCause().getMessage().contains("Grade C"), refused.getCause().getMessage());
+            assertTrue(refused.getCause().getMessage().contains("Item") && refused.getCause().getMessage().contains("Grade C"), refused.getCause().getMessage());
             assertThrows(java.lang.reflect.InvocationTargetException.class, () -> sub.getConstructor().newInstance());
             assertEquals(1, messages().stream().filter(m -> m.contains("nmsh7.Sub") && m.contains("cannot be created")).count(), () -> String.join("\n", messages()));
         }

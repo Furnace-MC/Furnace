@@ -39,6 +39,14 @@ public final class NoiseRouter {
 
     SliceColumnCache sliceColumns() { return sliceColumns; }
 
+    /** 데이터 팩이 라우터를 이루는 정의를 바꿨는가 — 그러면 기후를 셀 꼭짓점에서 보간하지 않고 쿼트마다 계산한다(NoiseChunk). */
+    private boolean exactClimate;
+
+    boolean exactClimate() { return exactClimate; }
+
+    /** 기후를 쿼트마다 직접 계산하게 한다 — 노이즈 청크를 만들기 전에만 부른다. */
+    void useExactClimate() { exactClimate = true; }
+
     private final java.util.concurrent.atomic.AtomicLongArray pslCache = new java.util.concurrent.atomic.AtomicLongArray(1 << 16);
     private static final int PSL_NONE = Integer.MAX_VALUE;   // 지표 없음(바닐라 MAX_VALUE)
 
@@ -110,7 +118,7 @@ public final class NoiseRouter {
         DensityFunctionParser parser = new DensityFunctionParser(data, seed, settings.legacyRandomSource());
         JsonObject routerJson = data.noiseSettings(settings.name())
                                     .get("noise_router").getAsJsonObject();
-        return new NoiseRouter(
+        NoiseRouter router = new NoiseRouter(
             parser.parseElement(routerJson.get("final_density")),
             parser.parseElement(routerJson.get("initial_density_without_jaggedness")),
             parser.parseElement(routerJson.get("temperature")),
@@ -130,6 +138,8 @@ public final class NoiseRouter {
             parser.oreRandom(),
             parser.positional()
         );
+        router.exactClimate = data.packs().touches(WorldgenPacks.Kind.NOISE_SETTINGS, WorldgenPacks.Kind.DENSITY_FUNCTION);
+        return router;
     }
 
     /** 시험용: final_density 만 바꾼 라우터(꼭짓점 공유 캐시는 새로). 나머지 함수·난수는 이 라우터 것을 그대로 쓴다. */

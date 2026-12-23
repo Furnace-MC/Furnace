@@ -87,7 +87,7 @@ class MultiWorldTest {
         assertTrue(w.isExtraWorld());
         assertEquals("void1", w.levelName());
         assertEquals(core.levelData().seed, w.seed(), "시드를 정하지 않으면 주 월드 시드(바닐라)");
-        assertSame(core.world().clock(), w.clock(), "시계는 오버월드와 공유");
+        assertNotSame(core.world().clock(), w.clock(), "추가 월드는 자기 시계(Paper: 자기 level.dat)");
         assertTrue(Files.isRegularFile(tmp.resolve("void1/level.dat")));
         assertEquals(List.of("minecraft:overworld", "minecraft:void1"), dims.levelKeys());
         assertEquals(core.world().worldDir(), w.worldDir(), "playerdata·stats 등 서버 공용 데이터는 주 월드 폴더(그 월드 폴더에 두면 재접속 때 못 찾는다)");
@@ -107,6 +107,24 @@ class MultiWorldTest {
         assertNotSame(w, again);
         assertEquals(stoneId(), blockAt(again, 5, 70, 5), "내리기 전에 놓은 블록이 남는다");
         assertEquals(WorldGenerator.VOID, manager.storedCreator("void1").generator());
+    }
+
+    /** 데이터 팩이 더한 차원: 주 월드 안에 저장되고, 이름·환경은 Paper 처럼, 시계는 오버월드 것, 내리거나 같은 이름으로 만들 수 없다. */
+    @Test
+    void packDimensionBehavesLikeADefaultDimension() throws Exception {
+        DimensionType type = DimensionType.OVERWORLD.forPack("hp:sky", org.domi.furnace.server.world.gen.NoiseWorldSource.Dimension.OVERWORLD);
+        World w = manager.build(type, core.world().worldDir(), new org.domi.furnace.server.world.gen.DebugWorldSource(reg, 0, type.minY(), type.sectionCount())).world();
+        assertTrue(Files.isDirectory(type.storageDir(core.world().worldDir()).resolve("data")), "바닐라처럼 아무도 안 간 차원도 폴더가 있다");
+        dims.register(w);
+        assertFalse(w.isExtraWorld());
+        assertSame(core.clockOf("minecraft:overworld"), core.clockOf("hp:sky"));
+        var handle = core.plugins().world("hp:sky");
+        assertEquals(core.levelData().levelName + "_hp_sky", handle.name());
+        assertEquals(WorldEnvironment.CUSTOM, handle.environment());
+        placeStone(w, 5, 200, 5);
+        assertInstanceOf(IllegalArgumentException.class, cause(assertThrows(ExecutionException.class, () -> manager.unload(w, true).get(60, TimeUnit.SECONDS))));
+        assertInstanceOf(IllegalArgumentException.class, cause(assertThrows(ExecutionException.class, () -> create(WorldCreator.named("world_hp_sky").build()))));
+        assertThrows(IllegalArgumentException.class, () -> WorldCreator.named("sky").environment(WorldEnvironment.CUSTOM).build());
     }
 
     @Test
@@ -162,16 +180,17 @@ class MultiWorldTest {
     }
 
     @Test
-    void pluginDimensionTypeWithOtherHeightWorksForFlatButNotNoise() throws Exception {
+    void pluginDimensionTypeWithOtherHeightWorksForNoiseAndFlat() throws Exception {
         var def = DimensionTypeDefinition.overworld().heightRange(0, 128).bedWorks(false).build();
         manager.hooks(new WorldManager.Hooks() {
             @Override public void attach(World w) { core.attachWorld(w); }
             @Override public DimensionTypeDefinition pluginDimensionType(String key) { return "test:low".equals(key) ? def : null; }
         });
-        var noise = manager.create(WorldCreator.named("lownoise").dimensionType("test:low").build());
-        var ex = assertThrows(ExecutionException.class, () -> noise.get(60, TimeUnit.SECONDS));
-        assertInstanceOf(IllegalArgumentException.class, cause(ex));
-        assertFalse(Files.exists(tmp.resolve("lownoise/session.lock")) && core.world("minecraft:lownoise") != null);
+        World noise = create(WorldCreator.named("lownoise").dimensionType("test:low").build());
+        assertNotEquals(0, blockAt(noise, 0, 0, 0), "노이즈 지형은 월드 높이로 잘려 바닥부터 찬다");
+        var gen = org.domi.furnace.server.world.gen.NoiseWorldSource.of(noise.worldSource());
+        assertEquals(0, gen.levelMinY());
+        assertEquals(128, gen.levelMaxY());
 
         World w = create(WorldCreator.named("low").dimensionType("test:low").generator(WorldGenerator.FLAT)
                 .flatLayers(List.of(new WorldCreator.FlatLayer("minecraft:stone", 3))).build());
@@ -428,7 +447,7 @@ class MultiWorldTest {
         assertTrue(DimensionType.END.hasRaids());
         assertEquals("raids_end", DimensionType.END.raidsFileId());
         assertEquals("raids", DimensionType.OVERWORLD.raidsFileId());
-        var caves = DimensionType.vanillaType("minecraft:overworld_caves");
+        var caves = DimensionType.byTypeKey("minecraft:overworld_caves");
         assertTrue(caves.hasCeiling());
         assertTrue(caves.hasSkyLight());
         // 범위가 한 값이면 난수를 쓰지 않는다(ConstantInt), 아니면 0..7 균등

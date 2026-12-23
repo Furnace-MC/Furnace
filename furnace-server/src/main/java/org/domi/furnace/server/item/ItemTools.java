@@ -177,6 +177,24 @@ public final class ItemTools {
         return component(s, "minecraft:damage") instanceof Number n ? Math.clamp(n.intValue(), 0, maxDamage(s)) : 0;
     }
 
+    /**
+     * 바닐라 ItemStack.applyComponents(PatchedDataComponentMap.applyPatch): 항목마다 차례로 — 값이면 set(기본값과 같으면 패치에서 뺌),
+     * 지움이면 remove(기본값이 있으면 지움 표시, 없으면 패치에서 뺌). 새 항목은 뒤에 붙고 있던 항목은 제자리에서 바뀐다.
+     */
+    public static ItemStack applyComponents(ItemStack s, ComponentPatch changes) {
+        if (changes.isEmpty()) return s;
+        String item = itemName(s);
+        java.util.LinkedHashMap<String, Object> patch = new java.util.LinkedHashMap<>(s.patch().entries());
+        for (var e : changes.entries().entrySet()) {
+            Object def = ItemData.vanilla().defaultComponent(item, e.getKey());
+            Object v = e.getValue();
+            boolean drop = v == null ? def == null : DataComponents.require(e.getKey()).same(v, def);
+            if (drop) patch.remove(e.getKey());
+            else patch.put(e.getKey(), v);
+        }
+        return new ItemStack(s.itemId(), s.count(), ComponentPatch.ofNormalized(patch));
+    }
+
     /** setDamage: 기본값(0)과 같으면 패치에서 뺀다. */
     public static ItemStack withDamage(ItemStack s, int damage) {
         int d = Math.clamp(damage, 0, maxDamage(s));
@@ -197,7 +215,7 @@ public final class ItemTools {
         var d = defaultAttributes;
         if (d == null) {
             d = new java.util.HashMap<>();
-            try (var in = ItemTools.class.getClassLoader().getResourceAsStream("items/default_attributes_" + GameVersion.RESOURCE_TAG + ".txt")) {
+            try (var in = org.domi.furnace.server.data.BuiltinResources.stream("items/default_attributes_" + GameVersion.RESOURCE_TAG + ".txt")) {
                 if (in != null) {
                     var r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
                     String line;

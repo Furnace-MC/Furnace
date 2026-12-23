@@ -95,6 +95,24 @@ public final class FurnaceMain {
             log.info("You need to agree to the EULA in order to run the server. Go to eula.txt for more info.");
             return;
         }
+        // 구조물·데이터 팩 기본값·영어 언어 파일은 jar 에 없고 Mojang 서버 jar 에서 푼다 — 무엇이든 읽기 전에(EULA 동의 뒤).
+        try {
+            org.domi.furnace.server.data.VanillaData.ensure(Path.of("."));
+        } catch (java.io.IOException e) {
+            if (!org.domi.furnace.server.data.BuiltinResources.bundled()) {   // 배포 jar: 없이는 월드를 만들 수 없다
+                log.error(Lang.t("data.vanilla-required", e.getMessage(), org.domi.furnace.server.data.VanillaData.expectedJar(Path.of("."))));
+                log.debug("Preparing the vanilla data failed", e);
+                System.exit(1);
+            }
+        }
+        // 블록·아이템·엔티티 표도 배포 jar 에 없다 — 첫 기동 때 바닐라 jar 에서 만든다.
+        try {
+            org.domi.furnace.server.data.TableProvisioner.ensure(Path.of("."));
+        } catch (java.io.IOException e) {
+            log.error("{}", e.getMessage());
+            log.debug("Building the block and item tables failed", e);
+            System.exit(1);
+        }
         // 콘솔 편집기 설정(console.jline, console.history-size)은 콘솔을 여는 지금 읽는다 — 틀린 값이면 여기서 멈춘다.
         java.util.Properties consoleProps = org.domi.furnace.server.config.FurnaceProps.read(Path.of("furnace.properties"));
         // 서버 메시지 언어(language): 이 줄부터 그 언어로 찍는다. 이전 줄은 실행 환경 언어를 따른다.
@@ -170,17 +188,30 @@ public final class FurnaceMain {
                     props.initialEnabledPacks, List.of("bundle", "trade_rebalance"));
             applyLevelType(levelData, props);
         }
-        levelData.setModdedInfo(org.domi.furnace.server.config.OperatorOptions.current().serverBrand(), true);
-        // Paper/Spigot 에서 넘어온 월드: <level>_nether/DIM-1, <level>_the_end/DIM1 을 바닐라 위치로 복사(원본 보존).
+        String brand = org.domi.furnace.server.config.OperatorOptions.current().serverBrand();
+        boolean usedByFurnace = org.domi.furnace.server.world.storage.BukkitWorldImport.usedByFurnace(levelData, brand);
+        levelData.setModdedInfo(brand, true);
+        // 네더·엔드 폴더는 Paper 배치(<level>_nether/DIM-1, <level>_the_end/DIM1). 바닐라·옛 Furnace 자리에 있으면 여기서 옮긴다.
+        org.domi.furnace.server.world.storage.BukkitWorldImport.Result imported;
+        // 그 폴더들의 level.dat(주 level.dat 의 사본)과 잠금 — 주 level.dat 을 저장할 때 함께 쓴다
+        java.util.List<org.domi.furnace.server.world.storage.DimensionLevelDat> dimensionDats = new java.util.concurrent.CopyOnWriteArrayList<>();
         try {
-            var imported = org.domi.furnace.server.world.storage.BukkitWorldImport.run(universe, levelName, worldDir, levelData);
-            // 엔드 드래곤 전투를 가져왔으면 바로 level.dat 에 남긴다 — DIM1 이 생긴 뒤에는 다시 가져오지 않는다.
-            if (imported.dragonFightImported()) storage.saveLevelData(levelData);
+            imported = org.domi.furnace.server.world.storage.BukkitWorldImport.run(universe, levelName, worldDir, levelData, usedByFurnace);
+            // Paper 폴더에서 가져온 상태는 바로 주 level.dat 에 남긴다 — 그 폴더의 level.dat 은 곧 사본으로 바뀐다.
+            if (imported.anyImported()) storage.saveLevelData(levelData);
             // 못 가져온 것·서버 폴더의 추가 Bukkit 월드를 첫 기동 때 한 번 보고한다(실패해도 기동을 막지 않는다).
             org.domi.furnace.server.world.storage.BukkitWorldReport.runIfNeeded(Path.of("."), universe, levelName, levelData, imported);
+            for (String key : java.util.List.of("minecraft:the_nether", "minecraft:the_end")) {
+                if (!imported.root(key).equals(worldDir)) dimensionDats.add(org.domi.furnace.server.world.storage.DimensionLevelDat.open(imported.root(key),
+                        org.domi.furnace.server.world.DefaultWorldGenerators.worldName(levelName, key), key));
+            }
+        } catch (DirectoryLock.LockException e) {
+            log.error("Failed to start the minecraft server", e);
+            closeLevelFiles(dimensionDats, storage);
+            return;
         } catch (java.io.IOException e) {
             log.error(Lang.t("world.import-failed"), e);
-            storage.close();
+            closeLevelFiles(dimensionDats, storage);
             return;
         }
         long seed = levelData.seed;
@@ -222,6 +253,7 @@ public final class FurnaceMain {
         profileCache.setProfileLookups(props.onlineMode || config.bungeecord() || !config.velocitySecret().isEmpty());
         var loginContext = org.domi.furnace.server.net.ServerLoginContext.fromProperties(props, serverKeys, playerLists,
                 profileCache, Path.of("server-icon.png")).velocitySecret(config.velocitySecret()).bungeecord(config.bungeecord())
+                .proxyRequiredMessage(ConfigLoader.proxyRequiredMessage(furnaceProps))
                 .limits(org.domi.furnace.server.net.ConnectionLimits.load(furnaceProps, log::warn)
                         .withVanillaRateLimit(props.rateLimitPacketsPerSecond));
 
@@ -233,6 +265,9 @@ public final class FurnaceMain {
 
         // region 은 동적(Folia 방식): 가까운 청크끼리 한 region, 떨어진 무리끼리는 작업 스레드 풀에서 병렬.
         FurnaceSchedulerImpl scheduler = new FurnaceSchedulerImpl(config.tickNanos(), config.regionThreads());
+        // 전역 지연 작업(플러그인 runDelayed·Bukkit 스케줄러·자동 저장)은 처음부터 서버 틱으로만 센다 — 건너뛴 틱은 스케줄러도 건너뛴다(A14-04).
+        // 플러그인이 켜지며 건 작업은 Paper 처럼 시작이 끝난 뒤 첫 서버 틱부터 돈다(월드 준비·다른 플러그인 켜기·ServerLoadEvent 가 먼저)
+        ((org.domi.furnace.server.sched.GlobalThread) scheduler.global()).driveByServerTicks();
         // 공유 region 풀(S4, 기본 켬): 모든 차원·추가 월드가 워커 풀 하나를 쓰고 region-threads 는 서버 전체 워커 수다.
         // furnace.properties 'shared-region-pool=false'(또는 -Dfurnace.sharedRegionPool=false)면 차원마다 따로(이전 방식).
         var regionPoolSettings = org.domi.furnace.server.config.RegionPoolSettings.load(furnaceProps, log::warn);
@@ -252,10 +287,36 @@ public final class FurnaceMain {
         ItemRegistry itemRegistry = ItemRegistry.load("items/" + GameVersion.RESOURCE_TAG + ".txt");
         org.domi.furnace.server.entity.PlayerData.itemRegistry(itemRegistry);
         // 게임 레지스트리 훅: 플러그인 바이옴·차원 타입을 바닐라 항목 뒤에 붙인 세트(바닐라 인덱스는 그대로)
-        RegistrySet registries = pluginBoot.collectGameRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt"));
-        RegistrySet.install(registries);   // 데이터 팩을 읽으면 그쪽(동기화 레지스트리를 다시 만든 것)으로 바뀐다
+        RegistrySet bootRegistries = pluginBoot.collectGameRegistries(RegistrySet.load("registries/" + GameVersion.RESOURCE_TAG + ".txt"));
+        RegistrySet.install(bootRegistries);   // 데이터 팩을 읽으면 그쪽(동기화 레지스트리를 다시 만든 것)으로 바뀐다
         pluginBoot.collectGenerationHooks();   // 월드젠 단계 훅(W3) — 월드를 만들기 전에
+        pluginBoot.collectStorage();   // 저장 백엔드(점검 묶음 마) — 월드를 만들기 전에
+        openPlayerStorage(pluginBoot, furnaceProps, worldDir);   // 플레이어 데이터 백엔드(2부) — 첫 접속 전에
         var worldSettings = org.domi.furnace.server.world.WorldSettings.load(furnaceProps);
+        // 데이터 팩: 바닐라 내장 데이터(첫 실행 때 공식 서버 jar 에서 추출) + 기능 팩 + <월드>/datapacks.
+        // 생성기보다 먼저 읽는다 — 팩의 구조물·조각 풀·태그가 오버월드 첫 청크(스폰 찾기)부터 쓰인다(바닐라도 레지스트리가 월드보다 먼저다).
+        org.domi.furnace.server.data.DataPackManager dataPacks = null;
+        try {
+            Path vanillaRoot = org.domi.furnace.server.data.VanillaData.ensure(Path.of("."));
+            dataPacks = org.domi.furnace.server.data.DataPackManager.start(vanillaRoot, worldDir, levelData,
+                    bootRegistries, newWorld,
+                    props.initialEnabledPacks, props.initialDisabledPacks, pluginBoot.dataPackHooks());
+        } catch (java.io.IOException e) {   // 공식 jar 를 못 구함 — 예상된 실패: 메시지에 원인과 할 일이 다 들어 있다
+            log.error(Lang.t("data.vanilla-failed", e.getMessage()));
+            log.error(Lang.t("data.vanilla-hint", org.domi.furnace.server.data.VanillaData.expectedJar(Path.of("."))));
+            log.debug("Preparing the vanilla data failed", e);
+        } catch (Exception e) {   // 데이터 팩을 읽다가 난 예기치 못한 오류는 스택을 남긴다
+            log.error(Lang.t("data.packs-failed"), e);
+        }
+        // 데이터 팩 없이 시작해도 블록 동작 표(가마솥·퇴비통 등 아이템 번호를 읽는 정적 초기화)가 처음 만들어질 때 아이템 번호표가 있어야 한다.
+        // 없으면 첫 청크 로드마다 CauldronInteraction 정적 초기화 실패가 청크 수만큼 찍히고 청크가 하나도 열리지 않는다(진짜 서버는 데이터 팩이 먼저 깔려 해당 없음).
+        if (!org.domi.furnace.server.item.ItemContext.installed()) {
+            org.domi.furnace.server.item.ItemContext.install(new org.domi.furnace.server.data.TagRegistries(bootRegistries));
+        }
+        // 이 아래는 모두 팩까지 넣은 레지스트리를 쓴다 — 팩 바이옴이 청크 저장·전송과 생성기에서 같은 번호여야 한다.
+        final RegistrySet registries = dataPacks != null ? dataPacks.dynamicRegistries().registries() : bootRegistries;
+        // 데이터 팩이 더한 차원(팩에 없으면 level.dat 에 적힌 것) — 기본 차원 뒤에 띄운다
+        var packDimensions = org.domi.furnace.server.world.PackDimensions.load(levelData, registries);
         // 생성기·바이옴 공급자 플러그인을 정한 기본 차원(T-219, world-generator.*·world-biome-provider.*) — 월드 전 플러그인을 켠 뒤 붙인다
         java.util.List<String> pluginGenerated = org.domi.furnace.server.world.DefaultWorldGenerators.pending(worldSettings, levelName);
         int plainsBiome = Math.max(0,
@@ -263,10 +324,10 @@ public final class FurnaceMain {
         int biomeCount = registries.entries("minecraft:worldgen/biome").size();
         int biomeDirectBits = Math.max(1, 32 - Integer.numberOfLeadingZeros(biomeCount - 1));
         ChunkWorkerPool chunkPool = new ChunkWorkerPool(Runtime.getRuntime().availableProcessors());
-        var dimension = NoiseWorldSource.Dimension.OVERWORLD;
+        var dimension = org.domi.furnace.server.world.DimensionType.byLevelKey("minecraft:overworld");   // 높이는 데이터 팩이 바꿨을 수 있다
         var regionStore = new org.domi.furnace.server.world.anvil.RegionFileStore(dimension.storageDir(worldDir), "region", props.syncChunkWrites);
         var chunkCodec = new org.domi.furnace.server.world.anvil.AnvilChunkCodec(blockRegistry, itemRegistry,
-                registries.entries("minecraft:worldgen/biome"), plainsBiome, dimension.minY, dimension.sectionCount);
+                registries.entries("minecraft:worldgen/biome"), plainsBiome, dimension.minY(), dimension.sectionCount());
         // 오버월드 생성기: level.dat 의 생성기가 minecraft:flat 이면 평지(바닐라 FlatLevelSource 층), 아니면 노이즈
         var generator = levelData.overworldGenerator();
         // 평지는 바닐라 FlatLevelSource 처럼 같은 생성 경로(지형지물·호수·빈 공간 발판)를 쓰는 평지 모드 생성기
@@ -285,13 +346,22 @@ public final class FurnaceMain {
         // 노이즈 생성기는 평지가 아닐 때만 만든다(평지에서는 쓰지 않는다)
         NoiseWorldSource noiseSource = null;
         if (flatSource == null) {
-            noiseSource = NoiseWorldSource.overworld(config.levelSeed(), blockRegistry, registries, overworldNoiseSettings(levelData),
-                    levelData.overworldFixedBiome());
+            noiseSource = overworldSource(levelData, config.levelSeed(), blockRegistry, registries);
             applyWorldGenOptions(levelData, noiseSource);
         }
+        // 데이터 팩의 dimension/overworld.json 이 level.dat 보다 먼저라 평지·노이즈가 서로 바뀔 수 있다(바닐라 WorldDimensions.bake)
+        if (flatSource != null && !flatSource.isFlat()) {
+            noiseSource = flatSource;
+            flatSource = null;
+        } else if (noiseSource != null && noiseSource.isFlat()) {
+            flatSource = noiseSource;
+            noiseSource = null;
+        }
+        boolean flatWorld = flatSource != null;
         // 디버그 월드: 오버월드 생성기가 minecraft:debug 면 모든 블록 상태 격자(바닐라 DebugLevelSource, 바이옴 plains)
-        org.domi.furnace.server.world.gen.DebugWorldSource debugSource = levelData.isDebugWorld()
-                ? new org.domi.furnace.server.world.gen.DebugWorldSource(blockRegistry, plainsBiome) : null;
+        boolean debugWorld = levelData.isDebugWorld() && !org.domi.furnace.server.world.gen.GeneratorSpec.definedByPack(NoiseWorldSource.Dimension.OVERWORLD);
+        org.domi.furnace.server.world.gen.DebugWorldSource debugSource = debugWorld
+                ? new org.domi.furnace.server.world.gen.DebugWorldSource(blockRegistry, plainsBiome, dimension.minY(), dimension.sectionCount()) : null;
         // 월드젠 단계 훅(furnace.properties worldgen-hooks.overworld, 기본 없음) — 스폰 계산·첫 청크보다 먼저 건다
         org.domi.furnace.server.world.gen.GenHooks.attach(flatSource != null ? flatSource : noiseSource,
                 worldSettings.generationHooks("minecraft:overworld"), pluginBoot.generationHooks()::get, "minecraft:overworld",
@@ -304,6 +374,9 @@ public final class FurnaceMain {
         anvilSource.entityStore(entityStore);
         var poiStore = new org.domi.furnace.server.world.anvil.RegionFileStore(dimension.storageDir(worldDir), "poi", props.syncChunkWrites);
         anvilSource.poiStore(poiStore);
+        var overworldBackend = openDefaultStorage(pluginBoot, worldSettings, "minecraft:overworld", levelName, config.levelSeed(),
+                dimension.storageDir(worldDir));
+        if (overworldBackend != null) overworldBackend.bind(regionStore, entityStore, poiStore);   // 첫 청크(스폰 찾기)보다 앞
         java.util.concurrent.ExecutorService ioPool =
                 java.util.concurrent.Executors.newFixedThreadPool(config.ioThreads());
         // 생성 호출자 스레드 — 실제 계산은 ChunkPipeline 의 ForkJoin 풀(코어 수)에서 하고 여기서는 대부분 기다린다.
@@ -319,14 +392,14 @@ public final class FurnaceMain {
                         : genSettings.turns() ? "turns " + genSettings.turnOwners() + " x " + genSettings.turnQuota() : "budget / exploring players",
                 genTickGuard ? "on" : "off");
         World world = regionPool != null
-                ? new World(org.domi.furnace.server.world.DimensionType.OVERWORLD, anvilSource, chunkPool, scheduler, regionPool,
+                ? new World(dimension, anvilSource, chunkPool, scheduler, regionPool,
                         config.regionSectionShift(), config.regionMergeRadius(), config.viewDistance(),
                         config.entityViewDistance(), blockRegistry.directBits(), biomeDirectBits, ioPool, genPool)
-                : new World(anvilSource, chunkPool,
+                : new World(dimension, anvilSource, chunkPool,
                         scheduler, config.regionThreads(), config.regionSectionShift(), config.regionMergeRadius(), config.viewDistance(),
                         config.entityViewDistance(), blockRegistry.directBits(), biomeDirectBits, ioPool, genPool);
         world.worldDir(worldDir);
-        world.levelKind(levelData.isFlatWorld(), levelData.isDebugWorld());   // 클라이언트 login/respawn 의 is_flat·is_debug
+        world.levelKind(flatWorld, debugWorld);   // 클라이언트 login/respawn 의 is_flat·is_debug
         world.generatesStructures(levelData.generateFeatures);
         // 생성기 플러그인을 기다리는 새 오버월드는 스폰을 그 생성기를 붙인 뒤 정한다(Paper: STARTUP 플러그인 → 월드 만들기 → setInitialSpawn)
         boolean spawnDeferred = !levelData.initialized && debugSource == null && pluginGenerated.contains("minecraft:overworld");
@@ -377,6 +450,7 @@ public final class FurnaceMain {
             synchronized (level) {
                 try {
                     storage.saveLevelData(level);
+                    for (var d : dimensionDats) d.save(level);
                 } catch (java.io.IOException e) {
                     log.error(Lang.t("world.level-save-failed"), e);
                 }
@@ -388,25 +462,6 @@ public final class FurnaceMain {
                 writeLevelFile.run();
             }
         };
-        // 데이터 팩: 바닐라 내장 데이터(첫 실행 때 공식 서버 jar 에서 추출) + 기능 팩 + <월드>/datapacks.
-        org.domi.furnace.server.data.DataPackManager dataPacks = null;
-        try {
-            Path vanillaRoot = org.domi.furnace.server.data.VanillaData.ensure(Path.of("."));
-            dataPacks = org.domi.furnace.server.data.DataPackManager.start(vanillaRoot, worldDir, levelData,
-                    registries, newWorld,
-                    props.initialEnabledPacks, props.initialDisabledPacks, pluginBoot.dataPackHooks());
-        } catch (java.io.IOException e) {   // 공식 jar 를 못 구함 — 예상된 실패: 메시지에 원인과 할 일이 다 들어 있다
-            log.error(Lang.t("data.vanilla-failed", e.getMessage()));
-            log.error(Lang.t("data.vanilla-hint", org.domi.furnace.server.data.VanillaData.expectedJar(Path.of("."))));
-            log.debug("Preparing the vanilla data failed", e);
-        } catch (Exception e) {   // 데이터 팩을 읽다가 난 예기치 못한 오류는 스택을 남긴다
-            log.error(Lang.t("data.packs-failed"), e);
-        }
-        // 데이터 팩 없이 시작해도 블록 동작 표(가마솥·퇴비통 등 아이템 번호를 읽는 정적 초기화)가 처음 만들어질 때 아이템 번호표가 있어야 한다.
-        // 없으면 첫 청크 로드마다 CauldronInteraction 정적 초기화 실패가 청크 수만큼 찍히고 청크가 하나도 열리지 않는다(진짜 서버는 데이터 팩이 먼저 깔려 해당 없음).
-        if (!org.domi.furnace.server.item.ItemContext.installed()) {
-            org.domi.furnace.server.item.ItemContext.install(new org.domi.furnace.server.data.TagRegistries(registries));
-        }
         // 엔티티 충돌 상태 표(블록 동작 표 뒤에 만든다)를 시작 때 만들어 둔다 — 첫 충돌 질의가 region 틱 하나에 표 만들기를 떠안지 않게(T-018 R2)
         org.domi.furnace.server.block.ChunkLevel.warmCollisionTable();
         // 마법부여 끄기(운영 설정, 기본 없음) — 레지스트리를 읽은 뒤라 데이터 팩·플러그인 마법부여도 끌 수 있다
@@ -423,7 +478,7 @@ public final class FurnaceMain {
         EntityIdAllocator idAllocator = new EntityIdAllocator();
         world.entityIds(idAllocator);   // 플레이어와 다른 엔티티가 같은 id 공간을 쓴다
         world.seed(seed);
-        // 다른 차원(바닐라 createLevels: 오버월드 → 네더 → 엔드). 차원마다 저장 폴더(DIM-1, DIM1)·생성기·region 이 따로이고,
+        // 다른 차원(바닐라 createLevels: 오버월드 → 네더 → 엔드). 차원마다 저장 폴더(<level>_nether/DIM-1, <level>_the_end/DIM1)·생성기·region 이 따로이고,
         // 접속자·시계·엔티티 id 는 오버월드와 공유한다(Dimensions.register). 조립은 추가 월드(W1)와 같은 WorldManager.build 로.
         org.domi.furnace.server.world.Dimensions dimensions = new org.domi.furnace.server.world.Dimensions();
         dimensions.register(world);
@@ -431,7 +486,7 @@ public final class FurnaceMain {
                 universe, blockRegistry, itemRegistry, registries, plainsBiome, biomeDirectBits, chunkPool, scheduler, regionPool, config,
                 props.syncChunkWrites, ioPool, genPool), dimensions, levelData, levelName);
         java.util.List<org.domi.furnace.server.world.anvil.RegionFileStore> extraStores = new java.util.ArrayList<>();
-        for (var type : java.util.List.of(org.domi.furnace.server.world.DimensionType.NETHER, org.domi.furnace.server.world.DimensionType.END)) {
+        for (var type : java.util.List.of(org.domi.furnace.server.world.DimensionType.byLevelKey("minecraft:the_nether"), org.domi.furnace.server.world.DimensionType.byLevelKey("minecraft:the_end"))) {
             // 차원별 시드(furnace.properties dimension-seed.*, 기본 없음 = 주 월드 시드 — 바닐라)
             long dimSeed = worldSettings.seedFor(type.levelKey(), config.levelSeed());
             if (dimSeed != config.levelSeed()) log.info(Lang.t("world.dimension-seed", type.levelKey(), dimSeed));
@@ -440,18 +495,56 @@ public final class FurnaceMain {
             org.domi.furnace.server.world.gen.GenHooks.attach(gen, worldSettings.generationHooks(type.levelKey()),
                     pluginBoot.generationHooks()::get, type.levelKey(), dimSeed, blockRegistry, registries);
             org.domi.furnace.server.world.gen.ChunkDecorators.bind(gen, type.levelKey(), dimSeed, blockRegistry, registries);
-            var built = worldManager.build(type, worldDir, gen);
+            Path root = imported.root(type.levelKey());
+            var built = worldManager.build(type, root, gen, openDefaultStorage(pluginBoot, worldSettings, type.levelKey(),
+                    org.domi.furnace.server.world.DefaultWorldGenerators.worldName(levelName, type.levelKey()), dimSeed, type.storageDir(root)));
             extraStores.addAll(built.stores());
             World w = built.world();
-            w.levelKind(levelData.isFlatWorld(), levelData.isDebugWorld());   // 바닐라: 월드 하나의 모든 차원이 같은 값
+            w.levelRoot(root);
+            w.worldDir(worldDir);   // 플레이어 데이터 등 서버 공용은 주 월드 폴더
+            w.levelKind(flatWorld, debugWorld);   // 바닐라: 월드 하나의 모든 차원이 같은 값
             w.generatesStructures(levelData.generateFeatures);
             w.seed(dimSeed);
             w.defaultSpawn(defaultSpawn);
-            if (type == org.domi.furnace.server.world.DimensionType.END) {   // ServerLevel: 엔드는 드래곤 전투를 가진다(level.dat DragonFight)
+            if (type.sameLevel(org.domi.furnace.server.world.DimensionType.END)) {   // ServerLevel: 엔드는 드래곤 전투를 가진다(level.dat DragonFight)
                 w.enableDragonFight(level.dragonFightData());
                 w.dragonFightSaver(d -> level.dragonFight = d);
             }
             dimensions.register(w);
+        }
+        for (var stem : packDimensions) {
+            var type = stem.type();
+            String name = org.domi.furnace.server.world.DefaultWorldGenerators.worldName(levelName, type.levelKey());
+            Path root;
+            try {
+                var at = org.domi.furnace.server.world.storage.BukkitWorldImport.runPack(universe, levelName, worldDir, type, levelData, usedByFurnace);
+                if (at.outcome() == org.domi.furnace.server.world.storage.BukkitWorldImport.Outcome.IMPORTED) storage.saveLevelData(levelData);
+                root = at.root();
+                if (!root.equals(worldDir)) dimensionDats.add(org.domi.furnace.server.world.storage.DimensionLevelDat.open(root, name, type.levelKey()));
+            } catch (java.io.IOException e) {
+                log.error(Lang.t("world.import-failed"), e);
+                continue;   // 청크가 어느 자리에 있는지 모르는 채로 새로 만들지 않는다
+            }
+            org.domi.furnace.server.world.gen.WorldSource gen;
+            if (stem.generator() == null) {
+                gen = new org.domi.furnace.server.world.gen.DebugWorldSource(blockRegistry, plainsBiome, type.minY(), type.sectionCount());
+            } else {
+                var noise = NoiseWorldSource.of(stem.generator(), config.levelSeed(), blockRegistry, registries, type.levelHeight());
+                applyWorldGenOptions(levelData, noise);
+                org.domi.furnace.server.world.gen.ChunkDecorators.bind(noise, type.levelKey(), config.levelSeed(), blockRegistry, registries);
+                gen = noise;
+            }
+            var built = worldManager.build(type, root, gen);
+            extraStores.addAll(built.stores());
+            World w = built.world();
+            w.levelRoot(root);
+            w.worldDir(worldDir);
+            w.levelKind(flatWorld, debugWorld);
+            w.generatesStructures(levelData.generateFeatures);
+            w.seed(config.levelSeed());
+            w.defaultSpawn(defaultSpawn);
+            dimensions.register(w);
+            log.info(Lang.t("world.pack-dimension", type.levelKey(), name));
         }
         dimensions.levelEnabled(k -> !k.equals(org.domi.furnace.server.world.DimensionType.NETHER.levelKey()) || props.allowNether);
         // 생성기 플러그인을 기다리는 차원은 붙인 뒤에 틱을 켠다(강제 로드 청크가 바닐라 생성기로 만들어지지 않게)
@@ -469,9 +562,10 @@ public final class FurnaceMain {
         core.bungeeCordForwarding(config.bungeecord());
         core.port(config.port());
         core.proxyAndLimits(config.velocitySecret(), loginContext.limits());
+        core.hideHashedSeed(ConfigLoader.hideHashedSeed(furnaceProps));
         core.worldSettings(worldSettings);   // 이름별 생성기 설정(T-222) — 플러그인 호환 계층의 createWorld 가 묻는다
         // 클라에 보내는 세트: 데이터 팩을 읽었으면 데이터 주도 레지스트리(변종·마법부여 등)를 다시 만든 것, 아니면 플러그인 바이옴·차원 타입까지
-        core.registries(dataPacks != null ? dataPacks.dynamicRegistries().registries() : registries);
+        core.registries(registries);
         if (dataPacks != null) core.dataPacks(dataPacks);
         coreRef.set(core);
         loginContext.core(core);
@@ -495,6 +589,10 @@ public final class FurnaceMain {
                     log.warn(Lang.t("world.autoload-needs-provider", name, n.provider()));   // 공급자를 가진 플러그인이 onEnable 에서 다시 만든다(T-210)
                     continue;
                 }
+                if (cause instanceof org.domi.furnace.server.world.WorldManager.NeedsStorageException n) {
+                    log.error(Lang.t("storage.autoload-missing", name, n.storage()));   // 백엔드를 등록하는 플러그인이 없다 — 디스크로 열지 않는다
+                    continue;
+                }
                 if (cause instanceof org.domi.furnace.server.world.WorldManager.NeedsGenerationHooksException n) {
                     log.warn(Lang.t("world.autoload-needs-generator", name, n.hooks()));   // 생성기를 가진 플러그인이 다시 만든다(T-217)
                     continue;
@@ -505,6 +603,7 @@ public final class FurnaceMain {
         // 바닐라에 없는 명령 — 바닐라 트리 대조 대상(BuiltinCommands)과 따로 등록한다
         org.domi.furnace.server.command.builtin.FurnaceCommands.register(core.commands().getDispatcher(), core.plugins());
         org.domi.furnace.server.command.builtin.FurnaceAdminCommands.register(core.commands().getDispatcher());
+        org.domi.furnace.server.command.builtin.ReloadCommands.register(core.commands().getDispatcher(), core, Path.of("furnace.properties"));
         org.domi.furnace.server.command.builtin.WorldsCommands.register(core.commands().getDispatcher());
         org.domi.furnace.server.command.builtin.TpsCommands.register(core.commands().getDispatcher());
         org.domi.furnace.server.command.builtin.TimingsCommands.register(core.commands().getDispatcher());
@@ -622,7 +721,8 @@ public final class FurnaceMain {
                         for (var st : extraStores) st.closeAll();
                         worldManager.closeAllForShutdown();   // 추가 월드 저장소·level.dat·폴더 잠금
                         saveLevelData.run();
-                        storage.close();
+                        closeLevelFiles(dimensionDats, storage);
+                        org.domi.furnace.server.entity.PlayerStorages.closeAndUnbind();   // 플레이어 저장이 다 끝난 뒤(위 PLAYER 단계)
                         if (failed == 0) log.info("All dimensions are saved");   // 저장소를 다 닫은 뒤(Paper 도 저장이 끝난 뒤에 찍는다)
                     } catch (Exception e) {
                         log.error(Lang.t("stop.flush-failed"), e);
@@ -677,10 +777,7 @@ public final class FurnaceMain {
             });
             startSpawn = spawnRef.get();
             if (spawnDeferred) {
-                for (String key : java.util.List.of("minecraft:overworld", "minecraft:the_nether", "minecraft:the_end")) {
-                    World w = dimensions.get(key);
-                    if (w != null) w.defaultSpawn(startSpawn);
-                }
+                for (World w : dimensions.all()) if (!w.isExtraWorld() && !w.hasOwnSpawn()) w.defaultSpawn(startSpawn);
                 saveLevelData.run();
             }
             for (String key : pluginGenerated) {
@@ -694,6 +791,7 @@ public final class FurnaceMain {
         onGlobal(scheduler, () -> core.plugins().pluginsImpl().enableAfterWorlds());
         core.plugins().pluginsImpl().startWatcher();   // plugins.dev-mode.auto-reload 일 때만
         core.loadFunctions();   // 플러그인(onLoad·onEnable)·Furnace 명령이 모두 등록된 뒤 함수를 파싱한다 — 그 명령을 쓰는 함수가 시작 때 빠지지 않게
+        core.events().call(new org.domi.furnace.api.event.server.ServerLoadEvent());   // Paper loadWorld0 끝: 플러그인을 다 켠 뒤, 접속을 받기 전, 첫 서버 틱 전
         network.start();
 
         // 바닐라 자동 저장 주기마다 level.dat 도 저장한다(/save-off 면 건너뜀).
@@ -701,6 +799,7 @@ public final class FurnaceMain {
         scheduler.global().executeDelayed(new Repeating(scheduler, () -> {
             core.nextAutosaveTick(core.serverTickCount() + config.autosaveTicks());
             if (world.autosaveEnabled()) {
+                for (var w : core.worlds()) w.fireWorldSave();   // Paper 자동 저장 = 차원마다 ServerLevel.save
                 saveLevelData.run();
                 worldManager.saveLevelData();
             }
@@ -708,9 +807,9 @@ public final class FurnaceMain {
         console.attach(core);
         InterruptConfirm.installIfEnabled(org.domi.furnace.server.config.OperatorOptions.current());
         // 전역 틱: 시간·날씨(바닐라 ServerLevel.tick 의 전역 부분). 고정 박자 — /tps 의 전역 값이 이 박동이다.
-        // 전역 지연 작업(플러그인 runLater·Bukkit 스케줄러·자동 저장)은 이 박동이 낸 서버 틱으로 센다 — 건너뛴 틱은 스케줄러도 건너뛴다(A14-04)
-        ((org.domi.furnace.server.sched.GlobalThread) scheduler.global()).driveByServerTicks();
-        new FixedRateBeat(scheduler, core::scheduledTick, 50_000_000L).start();
+        var beat = new FixedRateBeat(scheduler, core::scheduledTick, 50_000_000L);
+        core.tickDeadline(() -> beat.next);   // 바닐라 nextTickTimeNanos(호환 MinecraftServer 필드)
+        beat.start();
 
         startRemoteServices(core, props, config, rconLimits, remoteServices);
 
@@ -719,7 +818,6 @@ public final class FurnaceMain {
 
         log.info("Done ({})! For help, type \"help\"",
                 String.format(java.util.Locale.ROOT, "%.3fs", (System.nanoTime() - startNanos) / 1.0E9));
-        core.events().call(new org.domi.furnace.api.event.server.ServerLoadEvent());
         shutdown.await();
     }
 
@@ -862,7 +960,14 @@ public final class FurnaceMain {
         }
         @Override public String levelName() { return config.levelName(); }
         @Override public String version() { return GameVersion.MINECRAFT; }
-        @Override public String plugins() { return ""; }
+        @Override public String serverVersion() { return "Furnace on " + GameVersion.MINECRAFT + "-R0.1-SNAPSHOT"; }   // Paper 의 "이름 on Bukkit 버전" 꼴
+        @Override public java.util.List<org.domi.furnace.api.event.server.ServerQueryEvent.PluginInfo> plugins() {
+            return core.plugins().plugins().plugins().stream().map(p -> new org.domi.furnace.api.event.server.ServerQueryEvent.PluginInfo(
+                    p.description().name(), p.description().version())).toList();
+        }
+        @Override public void answering(org.domi.furnace.api.event.server.ServerQueryEvent event) {
+            if (core.events().hasSubscribers(org.domi.furnace.api.event.server.ServerQueryEvent.class)) core.events().call(event);
+        }
         @Override public int playerCount() { return core.players().size(); }
         @Override public int maxPlayers() { return core.maxPlayers(); }
         @Override public int hostPort() { return config.port(); }
@@ -928,7 +1033,8 @@ public final class FurnaceMain {
         private final ErrorThrottle errors = new ErrorThrottle();
         final long period;
         /** 이번 박동의 마감(바닐라 nextTickTimeNanos)과 마지막 과부하 경고 때의 마감(lastOverloadWarningNanos). */
-        long next, lastWarning;
+        volatile long next;
+        long lastWarning;
 
         FixedRateBeat(FurnaceSchedulerImpl scheduler, Runnable task, long periodNanos) {
             this.scheduler = scheduler;
@@ -1039,16 +1145,82 @@ public final class FurnaceMain {
         }
     }
 
+    /** level.dat 의 오버월드 노이즈 생성기 — 바닐라 프리셋이면 그대로, 아니면 적힌 바이옴 배치·노이즈 설정을 읽어서. */
+    static NoiseWorldSource overworldSource(LevelData levelData, long seed, BlockRegistry blocks, RegistrySet registries) {
+        var dim = NoiseWorldSource.Dimension.OVERWORLD;
+        if (levelData.overworldNeedsSpec() && !org.domi.furnace.server.world.gen.GeneratorSpec.definedByPack(dim)) {
+            try {
+                return NoiseWorldSource.of(dim, org.domi.furnace.server.world.gen.GeneratorSpec.fromLevelDat(dim, levelData.overworldGenerator(), registries),
+                        seed, blocks, registries);
+            } catch (IllegalArgumentException e) {
+                log.warn(Lang.t("world.generator-unsupported", e.getMessage()));
+                return NoiseWorldSource.overworld(seed, blocks, registries);
+            }
+        }
+        return NoiseWorldSource.overworld(seed, blocks, registries, overworldNoiseSettings(levelData), levelData.overworldFixedBiome());
+    }
+
     /** level.dat 오버월드 노이즈 생성기의 noise_settings — Furnace 가 모르는 설정이면 경고하고 기본 오버월드. */
     static String overworldNoiseSettings(LevelData levelData) {
         String id = levelData.overworldNoiseSettings();
         var gen = levelData.overworldGenerator();
         boolean flat = gen != null && ("minecraft:flat".equals(gen.tags().get("type")) || "minecraft:debug".equals(gen.tags().get("type")));
-        if (id != null && NoiseWorldSource.OVERWORLD_NOISE_SETTINGS.contains(id)) return id;
+        if (id != null && NoiseWorldSource.knownNoiseSettings(id)) return id;
         if (!flat) {
             log.warn(Lang.t("world.generator-unsupported", id != null ? id : gen != null ? gen.tags().get("type") : "?"));
         }
         return "minecraft:overworld";
+    }
+
+    /**
+     * 기본 차원의 플러그인 저장 백엔드(furnace.properties world-storage.*, 점검 묶음 마)를 연다. 키를 안 정했으면 null(바닐라 .mca).
+     * 정한 키를 등록한 플러그인이 없거나 열지 못하면 서버를 시작하지 않는다 — 디스크로 몰래 열면 백엔드의 월드와 갈라진다.
+     */
+    static org.domi.furnace.server.world.anvil.PluginChunkStorage openDefaultStorage(org.domi.furnace.server.plugin.PluginBootstrapper boot,
+            org.domi.furnace.server.world.WorldSettings settings, String levelKey, String worldName, long seed, Path dir) throws java.io.IOException {
+        String key = settings.storage(levelKey);
+        if (key.isEmpty()) return null;
+        var provider = boot == null ? null : boot.storage().world(key);
+        if (provider == null) {
+            throw new IllegalStateException("world-storage for " + levelKey + " is " + key + ", but no plugin registered that storage backend"
+                    + " (remove the key to use the vanilla region files)");
+        }
+        return org.domi.furnace.server.world.anvil.PluginChunkStorage.open(key, provider,
+                new org.domi.furnace.api.storage.WorldStorageContext(worldName, levelKey, seed, dir));
+    }
+
+    /** 차원 폴더들과 주 월드 폴더의 잠금을 놓는다. */
+    private static void closeLevelFiles(java.util.List<org.domi.furnace.server.world.storage.DimensionLevelDat> dats, LevelStorage storage) {
+        for (AutoCloseable c : java.util.stream.Stream.concat(dats.stream(), java.util.stream.Stream.of(storage)).toList()) {
+            try {
+                c.close();
+            } catch (Exception e) {
+                log.warn(Lang.t("stop.flush-failed"), e);
+            }
+        }
+    }
+
+    /**
+     * 플레이어 데이터 백엔드(furnace.properties player-storage, 점검 묶음 마 2부)를 열어 주 월드 폴더에 붙인다. 키를 안 정했으면 아무것도 안 한다
+     * (바닐라 파일). 정한 키를 등록한 플러그인이 없거나 열지 못하면 서버를 시작하지 않는다.
+     */
+    static void openPlayerStorage(org.domi.furnace.server.plugin.PluginBootstrapper boot, Path furnaceProps, Path worldDir) throws java.io.IOException {
+        String key = java.nio.file.Files.exists(furnaceProps)
+                ? org.domi.furnace.server.config.FurnaceProps.read(furnaceProps).getProperty("player-storage", "").strip() : "";
+        if (key.isEmpty()) return;
+        var provider = boot == null ? null : boot.storage().players(key);
+        if (provider == null) {
+            throw new IllegalStateException("player-storage is " + key + ", but no plugin registered that storage backend"
+                    + " (remove the key to use the vanilla playerdata files)");
+        }
+        org.domi.furnace.api.storage.PlayerStorage opened;
+        try {
+            opened = provider.open(worldDir);
+        } catch (RuntimeException e) {
+            throw new java.io.IOException("player storage " + key + " failed to open", e);
+        }
+        if (opened == null) throw new java.io.IOException("player storage " + key + " returned no storage");
+        org.domi.furnace.server.entity.PlayerStorages.bind(worldDir, key, opened);
     }
 
     static void applyWorldGenOptions(LevelData levelData, NoiseWorldSource source) {

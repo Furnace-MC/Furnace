@@ -31,6 +31,8 @@ class BlockEntity {
     /** 바닐라 필드(지움 표시) — FAWE 는 리플렉션으로 직접 세운다. */
     protected boolean remove;
     private BlockState blockState;
+    /** Paper: 깔때기가 칸을 넣는 동안만 true(껍데기의 setChanged 는 보지 않는다). */
+    public static boolean ignoreTileUpdates;
 
     // ---- 월드의 보기(T-198)
     /** 이 보기를 준 청크 shim(떨어진 블록 엔티티는 null). */
@@ -41,6 +43,38 @@ class BlockEntity {
     private volatile NbtCompound furnaceData;
     /** 월드의 보기: 다른 스레드가 지운 서버 블록 엔티티를 주인이 지우기 직전에 저장한 꼴(saveWithFullMetadata). 지운 객체는 더 바뀌지 않아 다른 스레드가 기다리지 않고 쓴다. */
     private volatile NbtCompound furnaceSnapshot;
+
+    /**
+     * 이 객체에 딸린 값(2026-12-22): 서버가 쓰지 않는 칸(클라이언트 움직임 등), 저장되지 않아 월드 밖에서는 이 객체만 아는 값, 늘 같은 객체를 주어야 하는 보기.
+     * {@link org.domi.furnace.compat.nms.NmsDetachedPart} 는 월드 밖 블록 엔티티의 저장·싣기에도 낀다.
+     */
+    private volatile java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<Object>> furnaceOwn;
+
+    /** 호환 모듈 전용: 딸린 값(없으면 first 로 만들어 둔다). first 안에서 다른 딸린 값을 만들지 않는다. */
+    public final Object furnaceOwn(String key, java.util.function.Supplier<?> first) {
+        return own().computeIfAbsent(key, k -> java.util.Optional.ofNullable(first.get())).orElse(null);
+    }
+
+    /** 호환 모듈 전용: 딸린 값을 바꾼다. */
+    public final void furnaceSetOwn(String key, Object value) { own().put(key, java.util.Optional.ofNullable(value)); }
+
+    private java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<Object>> own() {
+        var m = furnaceOwn;
+        if (m != null) return m;
+        synchronized (this) {
+            if (furnaceOwn == null) furnaceOwn = new java.util.concurrent.ConcurrentHashMap<>();
+            return furnaceOwn;
+        }
+    }
+
+    private void parts(java.util.function.Consumer<org.domi.furnace.compat.nms.NmsDetachedPart> op) {
+        var m = furnaceOwn;
+        if (m == null) return;
+        for (var v : m.values()) if (v.orElse(null) instanceof org.domi.furnace.compat.nms.NmsDetachedPart p) op.accept(p);
+    }
+
+    /** Paper 필드: 이 블록 엔티티의 틱을 재는 것(꺼진 시간 측정). */
+    public co.aikar.timings.Timing tickTimer = co.aikar.timings.MinecraftTimings.getTileEntityTimings(null);
 
     public BlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         this.type = type;
@@ -72,15 +106,47 @@ class BlockEntity {
     /** 호환 모듈 전용: 필드 리다이렉트 {@code => server}(NmsBlockEntityFields) — 서버 블록 엔티티의 같은 이름 필드 값. */
     public final Object furnaceNamedField(String what, String key) {
         ChunkAccess c = furnaceChunk;
-        if (c == null) throw new org.domi.furnace.compat.nms.UnsupportedNmsCall(what, "this field of a block entity outside a world is not linked yet");
+        if (c == null) return org.domi.furnace.compat.nms.NmsDetachedFields.read(this, key);
         return c.furnaceBlockEntityNamedField(this, what, key);
     }
 
     /** 호환 모듈 전용: {@link #furnaceNamedField} 의 쓰기(값만 바꾼다 — 바닐라 필드 대입). */
     public final void furnaceSetNamedField(String what, String key, Object value) {
         ChunkAccess c = furnaceChunk;
-        if (c == null) throw new org.domi.furnace.compat.nms.UnsupportedNmsCall(what, "this field of a block entity outside a world is not linked yet");
+        if (c == null) {
+            org.domi.furnace.compat.nms.NmsDetachedFields.write(this, key, value);
+            return;
+        }
         c.furnaceBlockEntitySetNamedField(this, what, key, value);
+    }
+
+    /** 떨어진 블록 엔티티가 받아 둔 컴포넌트(이름 → SNBT). 월드의 보기는 서버 블록 엔티티가 가진다. */
+    private volatile java.util.Map<String, String> furnaceComponents = java.util.Map.of();
+
+    /**
+     * 바닐라 components(): 아이템에서 받았으나 이 종류가 읽지 않은 컴포넌트의 읽기 전용 지도. 월드의 보기는 서버 블록 엔티티의 것을 부를 때마다 읽는다
+     * (바닐라는 이 객체 자체를 쥐지만 DataComponentMap 은 읽기 전용이라 값으로는 같다).
+     */
+    public net.minecraft.core.component.DataComponentMap components() {
+        return org.domi.furnace.compat.nms.NmsBlockEntityComponents.of(this);
+    }
+
+    /** 바닐라 setComponents: 통째로 바꾼다(저장 표시·패킷 없음). */
+    public void setComponents(net.minecraft.core.component.DataComponentMap map) {
+        furnaceSetComponentSnbt(org.domi.furnace.compat.nms.NmsBlockEntityComponents.snbtOf(map));
+    }
+
+    /** 호환 모듈 전용: 받아 둔 컴포넌트(이름 → SNBT). */
+    public final java.util.Map<String, String> furnaceComponentSnbt() {
+        ChunkAccess c = furnaceChunk;
+        return c == null ? furnaceComponents : c.furnaceBlockEntityComponents(this, "BlockEntity#components");
+    }
+
+    /** 호환 모듈 전용: {@link #furnaceComponentSnbt} 의 쓰기. */
+    public final void furnaceSetComponentSnbt(java.util.Map<String, String> snbt) {
+        ChunkAccess c = furnaceChunk;
+        if (c == null) furnaceComponents = java.util.Map.copyOf(snbt);
+        else c.furnaceBlockEntitySetComponents(this, "BlockEntity#components", snbt);
     }
 
     /** 호환 모듈 전용: 묶인 서버 손잡이(없으면 null). */
@@ -132,8 +198,7 @@ class BlockEntity {
     /** 호환 모듈 전용 — 떨어진 블록 엔티티가 든 내용(실은 적이 없으면 null — 그 상태의 갓 만든 모습). 월드의 보기는 null. */
     public final NbtCompound furnaceDetachedData() {
         if (furnaceChunk != null) return null;
-        NbtCompound d = furnaceData;
-        return d == null ? null : d.copy();
+        return furnaceData == null && furnacePdc == null && furnaceOwn == null ? null : base();
     }
 
     /** 호환 모듈 전용(NMS shim 5d, LevelChunk#addAndRegisterBlockEntity) — 떨어진 블록 엔티티를 그 청크의 보기로 바꾼다. handle 이 null 이면 주인이 묶는다. */
@@ -142,6 +207,8 @@ class BlockEntity {
         this.furnaceHandle = handle;
         this.furnaceData = null;
         this.furnaceSnapshot = null;
+        this.furnaceOwn = null;   // 이제 값은 서버 블록 엔티티가 가진다
+        this.furnacePdc = null;
         if (chunk instanceof net.minecraft.world.level.chunk.LevelChunk lc) this.level = lc.getLevel();
     }
 
@@ -172,6 +239,8 @@ class BlockEntity {
         NbtCompound out = NmsChunks.bridge().normalizeBlockEntityNbt(blockState.furnaceStateId(), n);
         if (out == null) throw new IllegalStateException("block state that has no block entity: " + blockState);
         furnaceData = out;
+        furnacePdc = null;
+        parts(p -> p.load(out));
     }
 
     /** 호환 모듈 전용 — 떨어진 블록 엔티티의 저장 꼴 사본(id 없음, 안 실었으면 그 상태의 갓 만든 모습). 월드의 보기는 쓰지 않는다. */
@@ -186,6 +255,35 @@ class BlockEntity {
         NbtCompound out = NmsChunks.bridge().normalizeBlockEntityNbt(blockState.furnaceStateId(), n);
         if (out == null) throw new IllegalStateException("block state that has no block entity: " + blockState);
         furnaceData = out;
+        furnacePdc = null;
+        parts(p -> p.load(out));
+    }
+
+    /** Paper 필드 persistentDataContainer 의 몸(리다이렉트 읽기가 처음 부를 때 만든다). 월드의 보기는 그 칸의 살아 있는 영속 데이터, 떨어진 것은 자기 내용의 메모리 사본. */
+    private volatile org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer furnacePdc;
+
+    /**
+     * 호환 모듈 전용: 필드 리다이렉트 {@code persistentDataContainer} 읽기(Paper 는 생성자에서 한 번 만든 같은 객체를 늘 준다). 월드의 보기는 TileState 의
+     * getState(false) 와 같은 살아 있는 몸(호출마다 주인 region 에서 읽고 씀), 떨어진 블록 엔티티는 PublicBukkitValues 사본을 든 메모리 몸 —
+     * 저장({@link #base})이 그 내용을 싣는다.
+     */
+    public final org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer furnacePersistentDataContainer() {
+        org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer c = furnacePdc;
+        if (c != null) return c;
+        synchronized (this) {
+            c = furnacePdc;
+            if (c != null) return c;
+            if (furnaceChunk != null) {
+                if (level == null) throw new org.domi.furnace.compat.nms.UnsupportedNmsCall("BlockEntity#persistentDataContainer", "block entity view without a level");
+                String type = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(blockState.getBlock()).toString();
+                c = org.domi.furnace.compat.paper.PdcViews.craft(new org.domi.furnace.compat.paper.BlockEntityPdc(level.dimension().location().toString(),
+                        new org.domi.furnace.api.world.BlockPos(worldPosition.getX(), worldPosition.getY(), worldPosition.getZ()), type));
+            } else {
+                c = (org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer) org.domi.furnace.compat.paper.TileStatePdc.of(base().getCompound("PublicBukkitValues"));
+            }
+            furnacePdc = c;
+            return c;
+        }
     }
 
     /** 호환 모듈 전용 — 월드의 보기를 준 청크(떨어진 것은 null). */
@@ -268,9 +366,15 @@ class BlockEntity {
     private NbtCompound base() {
         if (furnaceChunk != null) return furnaceChunk.furnaceBlockEntitySave(this);
         NbtCompound d = furnaceData;
-        if (d != null) return d.copy();
-        NbtCompound n = NmsBlockStates.bridge().defaultBlockEntityNbt(blockState.furnaceStateId());
+        NbtCompound n = d != null ? d.copy() : NmsBlockStates.bridge().defaultBlockEntityNbt(blockState.furnaceStateId());
         if (n == null) throw new IllegalStateException("block state that has no block entity: " + blockState);
+        parts(p -> p.save(n));
+        org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer pdc = furnacePdc;
+        if (pdc != null) {   // 떨어진 것의 영속 데이터 몸: 고친 내용이 저장 꼴에 실린다
+            NbtCompound v = org.domi.furnace.compat.paper.TileStatePdc.toNbt(pdc);
+            if (v.isEmpty()) n.remove("PublicBukkitValues");
+            else n.putCompound("PublicBukkitValues", v);
+        }
         return n;
     }
 

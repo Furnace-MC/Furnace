@@ -92,14 +92,17 @@ public abstract class Animal extends AgeableMob {
     /** Paper {@code setInLove(Player, ItemStack)}: 먹이가 null 이 아니면 breedItem 으로 기억한 뒤 사랑 모드. */
     public void setInLove(Player cause, ItemStack item) {
         if (item != null) breedItem = item;
-        setInLove(cause);
-    }
-
-    public void setInLove(Player cause) {
-        inLove = 600;
+        Integer ticks = level.gameEvents().enterLoveMode(this, cause, 600);   // EntityEnterLoveModeEvent
+        if (ticks == null) {
+            breedItem = null;
+            return;
+        }
+        inLove = ticks;
         if (cause != null) loveCause = cause.uuid();
         broadcastEntityEvent((byte) 18);
     }
+
+    public void setInLove(Player cause) { setInLove(cause, null); }
 
     public void setInLoveTime(int t) { inLove = t; }
 
@@ -121,21 +124,43 @@ public abstract class Animal extends AgeableMob {
             child.setBaby(true);
             child.moveTo(x(), y(), z(), 0.0F, 0.0F);
             // 플러그인 EntityBreedEvent 취소: 새끼도 쿨다운도 없이(사랑 상태 유지 — CraftBukkit 과 같다)
+            // Paper 는 경험치(1~7)를 이벤트 앞에 뽑아 처리기가 바꿀 수 있게 한다 — 처리기가 있을 때만 앞당겨 뽑는다(취소돼도 난수는 소비된 채, Paper 와 같다)
             var ge = level.gameEvents();
+            int xp = -1;
             if (ge.has(org.domi.furnace.api.event.entity.EntityBreedEvent.class)) {
                 Player breeder = loveCausePlayer();
                 if (breeder == null) breeder = partner.loveCausePlayer();
-                if (!ge.entityBreed(child, this, partner, breeder)) return;
+                xp = ge.entityBreed(child, this, partner, breeder, breedItem, random.nextInt(7) + 1);
+                if (xp < 0) return;
             }
-            finalizeBreeding(level, partner, child);
+            if (xp >= 0) finalizeBreeding(level, partner, child, child.uuid(), xp);
+            else finalizeBreeding(level, partner, child);
             level.addFreshEntity(child.spawnReason("BREEDING"));
         }
     }
 
+    /**
+     * 알을 갖는 짝짓기(거북·개구리·스니퍼) 앞의 Paper EntityFertilizeEggEvent. 돌려주는 값은 쓸 경험치, 취소면 둘 다 사랑 모드를 풀고 -1.
+     * Paper 는 경험치(1~7)를 여기서 뽑는다 — 처리기가 없으면 뽑지 않고 null 을 돌려주어 부른 쪽이 바닐라 자리에서 뽑는다.
+     */
+    protected Integer fertilizeEgg(Animal partner) {
+        var ge = level.gameEvents();
+        if (!ge.has(org.domi.furnace.api.event.entity.EntityFertilizeEggEvent.class)) return null;
+        Player breeder = loveCausePlayer();
+        if (breeder == null) breeder = partner.loveCausePlayer();
+        Integer xp = ge.fertilizeEgg(this, partner, breeder, breedItem, random.nextInt(7) + 1);
+        if (xp != null) return Math.max(xp, 0);
+        resetLove();
+        partner.resetLove();
+        return -1;
+    }
+
     public void finalizeBreeding(ChunkLevel level, Animal partner, AgeableMob child) {
-        // 바닐라 finalizeSpawnChildFromBreeding: 내 사랑 원인, 없으면 짝의 — animals_bred 통계와 bred_animals
-        Player cause = loveCausePlayer();
-        if (cause == null) cause = partner.loveCausePlayer();
+        finalizeBreeding(level, partner, child, child == null ? null : child.uuid(), random.nextInt(7) + 1);
+    }
+
+    /** 짝짓기를 시킨 플레이어의 animals_bred 통계와 bred_animals 발전 과제(없으면 아무 일도 없다). */
+    protected void creditBreeding(Player cause, Animal partner, AgeableMob child) {
         if (cause != null) {
             Player c = cause;
             var me = KillCredit.snapshot(lootEntity());
@@ -147,13 +172,21 @@ public abstract class Animal extends AgeableMob {
                 if (adv != null) adv.triggerBred(me, mate, baby);
             });
         }
+    }
+
+    /** 바닐라 finalizeSpawnChildFromBreeding(level, partner, child, xp): 경험치 xp 는 부른 쪽이 뽑아 온다(새끼는 통계·발전 과제와 구슬 원인으로만 쓴다). */
+    public void finalizeBreeding(ChunkLevel level, Animal partner, AgeableMob child, UUID childUuid, int xp) {
+        // 바닐라 finalizeSpawnChildFromBreeding: 내 사랑 원인, 없으면 짝의 — animals_bred 통계와 bred_animals
+        Player cause = loveCausePlayer();
+        if (cause == null) cause = partner.loveCausePlayer();
+        creditBreeding(cause, partner, child);
         setAge(6000);
         partner.setAge(6000);
         resetLove();
         partner.resetLove();
         broadcastEntityEvent((byte) 18);
-        if (level.gameRule("doMobLoot")) {
-            level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x(), y(), z(), random.nextInt(7) + 1, ExperienceOrb.BREED, ExperienceOrb.uuidOf(cause), child.uuid()));   // 구슬 하나(합치지 않는다)
+        if (level.gameRule("doMobLoot") && xp > 0) {
+            level.addFreshEntity(new ExperienceOrb(level, level.nextEntityId(), x(), y(), z(), xp, ExperienceOrb.BREED, ExperienceOrb.uuidOf(cause), childUuid));   // 구슬 하나(합치지 않는다)
         }
     }
 

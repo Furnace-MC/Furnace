@@ -17,6 +17,34 @@ Furnace 는 Minecraft 1.21.1 서버입니다. 바닐라와 같은 결과를 내�
 
 Bukkit·Paper·Spigot 플러그인 호환은 해당 개발팀 또는 권리자가 Furnace 에서의 사용을 금하면 언제든 중단될 수 있습니다. 사전 예고 없이 중단될 수 있으며, 중단된 플러그인은 호환 지원 목록에서 제외되고 계속 동작한다고 보장하지 않습니다. 이 정책은 특정 플러그인을 겨냥하지 않고 모든 호환 계층에 같이 적용됩니다.
 
+### 저장소에 없는 것
+
+Mojang 의 약관(EULA) 때문에 아래 내용은 이 저장소와 배포 파일에 담지 않습니다. 서버가 처음 필요할 때 공식 주소에서 받아 자기 컴퓨터에서 만듭니다.
+
+| 없는 것 | 언제, 어디에 만들어지나 |
+|---|---|
+| 바닐라 구조물, 데이터 팩, 영어 언어 파일 | 처음 켤 때 Mojang 서버 jar 를 받아 `cache/` 에 풉니다 |
+| 블록·아이템 같은 게임 값 표 | 처음 켤 때 Mojang 서버 jar 에서 뽑아 `cache/` 에 만듭니다 |
+| 플러그인이 쓰는 서버 내부 클래스(Mojang·Paper 코드) | Bukkit·Paper 플러그인을 처음 켤 때 PaperMC 에서 Paper 를 받아 `plugins/.libraries/compat` 에 만듭니다 |
+
+처음 한 번만 인터넷이 필요하고 1분 안쪽이 더 걸립니다(4코어에서 표 18초, 플러그인용 27초). 결과는 저장해 다시 씁니다. 인터넷이 없는 서버는 같은 Furnace 판을 쓰는 다른 서버의 `cache` 와 `plugins/.libraries` 폴더를 복사해 오면 됩니다.
+
+**이렇게 만들어진 클래스와 파일은 다시 배포하지 마세요.** Mojang 코드가 들어 있습니다.
+
+### 소스에서 빌드하기
+
+필요한 것: JDK 21, Git, 인터넷(Maven Central). Linux 에서 확인했고 Windows 는 확인하지 않았습니다.
+
+```bash
+git clone https://github.com/Furnace-MC/Furnace.git
+cd Furnace
+./gradlew :furnace-server:fatJar
+```
+
+1. 결과 파일은 `furnace-server/build/libs/furnace-server.jar` 입니다.
+2. 빈 폴더에서 `java -jar furnace-server.jar` 를 한 번 실행해 생긴 `eula.txt` 를 읽고 동의한 뒤 다시 실행합니다. 로그에 `Extracted … vanilla data files` 와 `Done` 이 나오면 됩니다.
+3. `plugins/` 에 Bukkit·Paper 플러그인을 넣고 켜면 `Plugin compatibility classes are ready` 가 한 번 나옵니다.
+
 ### 라이선스
 
 | 모듈 | 라이선스 |
@@ -40,6 +68,34 @@ Furnace is a Minecraft 1.21.1 server. It aims to produce the same results as van
 ### Plugin compatibility notice
 
 Compatibility with Bukkit, Paper, and Spigot plugins may be withdrawn at any time if a plugin's developer team or rights holder prohibits its use in Furnace. Support may end without prior notice; a plugin whose support has ended is removed from the compatibility list and is not guaranteed to keep working. This policy is not aimed at any particular plugin and applies to the whole compatibility layer.
+
+### What is not in this repository
+
+Because of Mojang's EULA, the following is not included here or in our downloads. The server builds it on your machine from official downloads when it first needs it.
+
+| Not included | When and where it is created |
+|---|---|
+| Vanilla structures, data pack, English language file | On first start the server downloads the Mojang server jar and extracts it into `cache/` |
+| Game value tables (blocks, items and so on) | On first start they are extracted from the Mojang server jar into `cache/` |
+| Server internals used by plugins (Mojang and Paper code) | The first time a Bukkit or Paper plugin is loaded, Paper is downloaded from PaperMC and the classes are built into `plugins/.libraries/compat` |
+
+This needs internet once and adds under a minute (on 4 cores: 18 s for the tables, 27 s for plugin classes). The result is reused. For a server without internet, copy the `cache` and `plugins/.libraries` folders from another server running the same Furnace build.
+
+**Do not redistribute the generated classes or files.** They include Mojang code.
+
+### Building from source
+
+Requirements: JDK 21, Git, internet access (Maven Central). Tested on Linux, not on Windows.
+
+```bash
+git clone https://github.com/Furnace-MC/Furnace.git
+cd Furnace
+./gradlew :furnace-server:fatJar
+```
+
+1. The result is `furnace-server/build/libs/furnace-server.jar`.
+2. Run `java -jar furnace-server.jar` in an empty folder, read and accept `eula.txt`, and run it again. The log should show `Extracted … vanilla data files` and `Done`.
+3. With a Bukkit or Paper plugin in `plugins/`, the log shows `Plugin compatibility classes are ready` once.
 
 ### License
 

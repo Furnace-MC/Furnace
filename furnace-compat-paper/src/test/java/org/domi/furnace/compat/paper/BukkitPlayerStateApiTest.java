@@ -72,6 +72,13 @@ class BukkitPlayerStateApiTest {
         try (FurnaceTestServer server = FurnaceTestServer.builder().failFast(false).start()) {
             TestPlayer tp = server.join("Rhea");
             server.tick(2);
+            // 부하 때(같은 JVM 의 다른 시험과 함께) 플레이어가 아직 region 에 붙기 전이면 틱 몇 번이 그냥 지나간다.
+            // 접속 때 속성 패킷은 플레이어가 region 에서 처음 틱될 때 나가므로, 그 상태(틱 수가 아니라)가 될 때까지 틱을 돈다.
+            var joined = server.internals().playerByName("Rhea");
+            var home = new org.domi.furnace.server.world.ChunkPos((int) Math.floor(tp.player().location().x()) >> 4, (int) Math.floor(tp.player().location().z()) >> 4);
+            server.tickUntil(() -> server.internals().world().chunkReady(home, joined), "청크 준비");
+            server.tickUntil(() -> joined.ownerRegion != null && tp.received().stream().anyMatch(x -> x.type() == Clientbound.UPDATE_ATTRIBUTES), "접속 속성 패킷");
+            tp.awaitPacket(Clientbound.UPDATE_ATTRIBUTES, x -> true);
             Player p = Compat.player(tp.player());
             assertFalse(p.isHealthScaled());
             assertEquals(20D, p.getHealthScale());

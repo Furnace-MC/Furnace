@@ -125,12 +125,23 @@ public final class SimplePluginManager implements PluginManager {
         return plugin != null && CompatPluginManager.adapterOrNull(plugin) != null && plugin.isEnabled();
     }
 
-    /** Furnace 는 서버가 도는 중에 새 jar 를 불러오지 않는다(개발 모드의 /plugins reload 만) — Bukkit 이 불러오기 실패에 쓰는 예외로 알린다. */
+    /**
+     * jar 하나를 지금 불러온다(켜지 않고 onLoad 도 부르지 않는다 — Bukkit 과 같다, 부른 쪽이 onLoad·enablePlugin 을 부른다). PlugMan 같은 관리자가
+     * 플러그인을 내린 뒤(끄고 클래스로더를 닫음) 새 jar 를 올릴 때 쓴다. 같은 이름이 꺼진 채 남아 있으면 바꾸고, 켜져 있으면 InvalidPluginException.
+     */
     @Override
-    public Plugin loadPlugin(File file) throws InvalidPluginException {
+    public Plugin loadPlugin(File file) throws InvalidPluginException, UnknownDependencyException {
         if (file == null) throw new IllegalArgumentException("File cannot be null");
-        throw new InvalidPluginException("Furnace does not load new plugin jars while the server is running (" + file
-                + ") - put it in plugins/ and restart the server, or use /plugins reload <name> in development mode");
+        org.domi.furnace.api.plugin.FurnacePlugin fp;
+        try {
+            fp = furnace().plugins().loadFile(file.toPath());
+        } catch (IllegalArgumentException e) {
+            throw new InvalidPluginException(e.getMessage(), e);
+        } catch (IllegalStateException e) {
+            if (String.valueOf(e.getMessage()).startsWith("Unknown/missing dependency")) throw new UnknownDependencyException(e, e.getMessage());
+            throw new InvalidPluginException(e.getMessage(), e);
+        }
+        return getPlugin(fp.name());
     }
 
     /** Paper 처럼 오류는 던지지 않고 로그에 남긴다 — 불러온 것이 없으니 빈 배열. */
@@ -179,22 +190,44 @@ public final class SimplePluginManager implements PluginManager {
     /**
      * Bukkit 이벤트를 Bukkit 처리기에게 돌린다(플러그인이 직접 만든 이벤트). Furnace 이벤트 버스에는 나가지 않는다 —
      * Furnace 가 발화하는 이벤트는 EventBridge 가 Bukkit 이벤트로 바꿔 같은 처리기에 전달한다.
-     * Paper 처럼 비동기 이벤트를 주 스레드에서 부르면 IllegalStateException. 반대(동기 이벤트를 주 스레드 밖에서)는 막지 않는다 —
-     * Furnace 의 이벤트는 region 스레드에서 오므로 그 안에서 부르는 사용자 이벤트가 모두 막히기 때문이다.
+     * Paper 처럼 비동기 이벤트를 주 스레드에서 부르면 IllegalStateException. 동기 이벤트를 <b>틱 스레드(전역·region·region 작업 스레드,
+     * 호환 계층이 주 스레드로 표시한 곳 — onLoad·onEnable·onDisable·월드 공개 포함)가 아닌 곳</b>에서 부르면 Paper 는 거절하지만 Furnace 는 처리기를 전역 스레드에서 돌리고 끝날 때까지
+     * 기다린다(MainThreadHop — 부른 쪽은 결과를 그대로 받는다). 종료 중이면 그 자리에서 돈다(Paper 와 같다). Furnace 에는 주 스레드가 여럿이라 Paper 의
+     * "주 스레드" 대신 틱 스레드를 본다(region 스레드에서 부른 이벤트는 그 자리에서). 결정: docs/user-todo/entries/2026-12-04-sync-event-off-tick-thread.md.
      */
     @Override
     public void callEvent(Event event) {
         if (event.isAsynchronous() && server.isPrimaryThread()) {
             throw new IllegalStateException(event.getEventName() + " may only be triggered asynchronously.");
+        } else if (!event.isAsynchronous() && !syncAllowedHere()) {
+            // Paper 는 여기서 "may only be triggered synchronously." 로 거절한다. Furnace 는 처리기를 주 스레드에서 돌리고 기다린다(MainThreadHop).
+            org.domi.furnace.compat.thread.MainThreadHop.run(event.getEventName(), () -> dispatch(event));
+            return;
         }
+        dispatch(event);
+    }
+
+    private void dispatch(Event event) {
         for (RegisteredListener rl : event.getHandlers().getRegisteredListeners()) {
             if (!rl.getPlugin().isEnabled()) continue;
             try {
                 rl.callEvent(event);
             } catch (Throwable ex) {
-                server.getLogger().log(Level.SEVERE, "Could not pass event " + event.getEventName() + " to " + rl.getPlugin().getDescription().getFullName(), ex);
+                String message = "Could not pass event " + event.getEventName() + " to " + rl.getPlugin().getDescription().getFullName();
+                server.getLogger().log(Level.SEVERE, message, ex);
+                org.domi.furnace.compat.paper.ServerExceptions.event(rl, event, message, ex);
             }
         }
+    }
+
+    /**
+     * 동기 이벤트를 불러도 되는가: 서버 틱 스레드(전역·region·region 작업 — 가장 흔해 먼저 본다), 호환 계층이 주 스레드로 표시한 곳
+     * (수명 주기 처리기·옛 동기 코드), 종료 중(Paper 와 같음). 서버가 없으면(단독 시험) 막지 않는다.
+     */
+    private static boolean syncAllowedHere() {
+        org.domi.furnace.api.Furnace s = org.domi.furnace.api.Furnace.serverOrNull();
+        if (s == null) return true;
+        return s.scheduler().isTickThread() || org.domi.furnace.compat.thread.PrimaryThread.isPrimary() || s.isStopping();
     }
 
     /** 플러그인 자신의 이벤트가 껍데기 Paper 이벤트의 하위면 HandlerList 를 그 껍데기 상위에서 찾게 된다 — 그 상위가 껍데기인가(HandlerList 를 만들지 않고 본다). */

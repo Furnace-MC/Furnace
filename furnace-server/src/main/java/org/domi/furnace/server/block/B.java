@@ -51,11 +51,23 @@ public final class B {
         return true;
     }
 
+    /** CraftEventFactory.handleBlockFormEvent(엔티티 판): {@link #form} 과 같고 만든 엔티티를 싣는다. */
+    public static boolean formBy(BlockLevel level, Pos pos, int newState, org.domi.furnace.server.entity.Rider by) {
+        if (!level.gameEvents().blockFormBy(level.dimension(), pos, level.getBlockState(pos), newState, by)) return false;
+        level.setBlock(pos, newState, 3);
+        return true;
+    }
+
     /** CraftEventFactory.handleBlockSpreadEvent: 플러그인 BlockSpreadEvent 가 허락하면 setBlock(flags) 하고 true. */
     public static boolean spread(BlockLevel level, Pos source, Pos pos, int newState, int flags) {
         if (!level.gameEvents().blockSpread(level.dimension(), pos, source, level.getBlockState(pos), newState)) return false;
         level.setBlock(pos, newState, flags);
         return true;
+    }
+
+    /** CraftEventFactory.handleMoistureChangeEvent: 플러그인 MoistureChangeEvent 가 허락하는가(바꾸는 일은 부른 쪽이). */
+    public static boolean moistureChange(BlockLevel level, Pos pos, int newState) {
+        return level.gameEvents().blockMoistureChange(level.dimension(), pos, level.getBlockState(pos), newState);
     }
 
     /** CraftEventFactory.callBlockFadeEvent: 플러그인 BlockFadeEvent 가 허락하는가(바꾸는 일은 부른 쪽이). */
@@ -81,6 +93,20 @@ public final class B {
     /** 블록 행위자(플레이어 손잡이)판 — 행위자가 엔티티·플레이어가 아니면(시험용 가짜 등) 묻지 않고 true. */
     public static boolean entityChange(BlockLevel level, BlockActor actor, Pos pos, int newState) {
         return actor == null || !(actor.handle() instanceof org.domi.furnace.server.entity.Rider who) || entityChange(level, who, pos, newState, false);
+    }
+
+    /**
+     * 몸으로 블록을 건드리기 직전(밟기·내려앉기·지나가기): 플레이어면 PlayerInteractEvent(PHYSICAL), 엔티티면 EntityInteractEvent. false 면 그 반응을 하지 않는다.
+     */
+    public static boolean physical(BlockLevel level, Object who, Pos pos, int state) {
+        if (who instanceof org.domi.furnace.server.entity.Player p) return level.gameEvents().playerPhysicalInteract(p, pos, state);
+        return !(who instanceof org.domi.furnace.server.entity.Entity e) || level.gameEvents().entityInteract(level.dimension(), e, pos);
+    }
+
+    /** 플레이어가 손으로 열매를 따기 직전(PlayerHarvestBlockEvent). 떨어뜨릴 것들, 취소면 null. 플레이어가 아니면 묻지 않는다. */
+    public static java.util.List<org.domi.furnace.server.entity.ItemStack> harvest(BlockLevel level, BlockActor actor, Pos pos, org.domi.furnace.server.entity.ItemStack drop) {
+        return actor != null && actor.handle() instanceof org.domi.furnace.server.entity.Player p
+                ? level.gameEvents().harvestBlock(p, level.dimension(), pos, level.getBlockState(pos), java.util.List.of(drop)) : java.util.List.of(drop);
     }
 
     /** Paper 의 "state.getFluidState().createLegacyBlock()" — 블록을 없앨 때 이벤트에 알리는 새 상태(잠긴 블록이면 물, 아니면 공기). */

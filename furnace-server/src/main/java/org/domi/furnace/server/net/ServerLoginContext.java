@@ -32,8 +32,9 @@ public final class ServerLoginContext {
     static final GameProfile ANONYMOUS = new GameProfile(new UUID(0L, 0L), "Anonymous Player");
     private static final int MAX_SAMPLE = 12;
 
-    final boolean onlineMode;
-    final boolean preventProxyConnections;
+    /** 정품 확인·프록시 막기·로그인 열쇠 — 서버를 켠 뒤에도 플러그인이 바꾼다(바닐라 MinecraftServer 의 세터). 바꾼 뒤 시작하는 로그인부터 쓰인다. */
+    volatile boolean onlineMode;
+    volatile boolean preventProxyConnections;
     final boolean acceptsTransfers;
     final boolean enableStatus;
     final boolean hideOnlinePlayers;
@@ -42,7 +43,7 @@ public final class ServerLoginContext {
     /** 접속 가능 인원·MOTD 원문 — 서버를 켠 뒤에도 플러그인이 바꾼다(Bukkit setMaxPlayers·setMotd). 바꾼 값은 저장하지 않는다(바닐라·Paper 처럼 server.properties 는 그대로). */
     volatile int maxPlayers;
     volatile String motd;
-    final KeyPair keyPair;
+    volatile KeyPair keyPair;
     final SessionService sessions;
     final PlayerLists lists;
     final GameProfileCache profileCache;
@@ -60,6 +61,17 @@ public final class ServerLoginContext {
 
     public void maxPlayers(int max) { this.maxPlayers = max; }
 
+    public void onlineMode(boolean value) { this.onlineMode = value; }
+
+    public boolean preventProxyConnections() { return preventProxyConnections; }
+
+    public void preventProxyConnections(boolean value) { this.preventProxyConnections = value; }
+
+    /** 로그인 암호화에 쓰는 서버 열쇠 쌍. */
+    public KeyPair keyPair() { return keyPair; }
+
+    public void keyPair(KeyPair keys) { this.keyPair = java.util.Objects.requireNonNull(keys, "keyPair"); }
+
     /** MOTD 원문(motd-format 에 따라 해석되기 전의 문자열). */
     public String motd() { return motd; }
 
@@ -70,6 +82,8 @@ public final class ServerLoginContext {
 
     /** server.properties 의 리소스 팩(없으면 null). 바닐라처럼 기동 때 한 번 읽는다. */
     volatile ServerProperties.ResourcePackInfo resourcePack;
+
+    public ServerProperties.ResourcePackInfo resourcePack() { return resourcePack; }
 
     public ServerLoginContext resourcePack(ServerProperties.ResourcePackInfo info) {
         this.resourcePack = info;
@@ -128,6 +142,18 @@ public final class ServerLoginContext {
         return this;
     }
 
+    /** 프록시를 거치지 않은 접속에 보이는 안내문(furnace.properties proxy-required-message, 빈 값 = 기본 문구). */
+    private volatile String proxyRequiredMessage = "";
+
+    public ServerLoginContext proxyRequiredMessage(String message) {
+        this.proxyRequiredMessage = message == null ? "" : message;
+        return this;
+    }
+
+    String proxyRequiredMessageOr(String fallback) {
+        return proxyRequiredMessage.isEmpty() ? fallback : proxyRequiredMessage;
+    }
+
     /** BungeeCord 레거시 IP 포워딩(Spigot settings.bungeecord). 켜면 핸드셰이크 주소 칸에서 실제 IP·UUID·속성을 읽는다. */
     volatile boolean bungeecord;
 
@@ -180,12 +206,28 @@ public final class ServerLoginContext {
      * sample: 접속자 중 임의 시작점부터 최대 12명, 목록 공개를 끈 사람은 익명, 섞어서. hide-online-players 면 생략.
      */
     String statusJson(List<GameProfile> online, List<Boolean> allowsListing) {
-        return statusJson(online, allowsListing, org.domi.furnace.server.plugin.GameEvents.NONE, null);
+        return statusJson(online, allowsListing, org.domi.furnace.server.plugin.GameEvents.NONE, (java.net.InetAddress) null);
     }
 
     /** 플러그인 ServerListPingEvent 가 MOTD·인원·목록 숨김을 바꿀 수 있다(바꾸지 않으면 위와 같은 JSON). */
     String statusJson(List<GameProfile> online, List<Boolean> allowsListing, org.domi.furnace.server.plugin.GameEvents events, java.net.InetAddress address) {
-        var ov = events.serverListPing(address, motd, online.size(), maxPlayers, hideOnlinePlayers);
+        return statusJson(online, allowsListing, events, new org.domi.furnace.server.plugin.GameEvents.StatusRequest(address, null, 0, -1));
+    }
+
+    /** 위와 같고, 핸드셰이크 값(접속 주소·프로토콜)을 이벤트에 보인다. 처리기가 취소하면 null(응답을 보내지 않는다). */
+    String statusJson(List<GameProfile> online, List<Boolean> allowsListing, org.domi.furnace.server.plugin.GameEvents events,
+                      org.domi.furnace.server.plugin.GameEvents.StatusRequest req) {
+        // 바닐라·Paper 처럼 sample 을 먼저 만들고(난수 순서 그대로) 이벤트가 고칠 수 있게 한다
+        List<GameProfile> sample = new ArrayList<>();
+        if (!online.isEmpty()) {
+            int n = Math.min(online.size(), MAX_SAMPLE);
+            int start = online.size() - n == 0 ? 0 : random.nextInt(online.size() - n + 1);
+            for (int i = 0; i < n; i++) sample.add(allowsListing.get(start + i) ? online.get(start + i) : ANONYMOUS);
+            Collections.shuffle(sample, random);
+        }
+        var ov = events.serverListPing(req, motd, online.size(), maxPlayers, hideOnlinePlayers, sample);
+        if (ov != null && ov.cancelled()) return null;
+        if (ov != null && ov.sample() != null) sample = ov.sample();
         JsonObject o = new JsonObject();
         if (ov != null && ov.motdJson() != null) o.add("description", com.google.gson.JsonParser.parseString(ov.motdJson()));
         else if (Motd.isRich()) o.add("description", com.google.gson.JsonParser.parseString(Motd.parse(motd).toJson()));
@@ -194,12 +236,7 @@ public final class ServerLoginContext {
         players.addProperty("max", ov != null ? ov.max() : maxPlayers);
         players.addProperty("online", ov != null ? ov.online() : online.size());
         boolean hide = ov != null ? ov.hidePlayers() : hideOnlinePlayers;
-        if (!hide && !online.isEmpty()) {
-            int n = Math.min(online.size(), MAX_SAMPLE);
-            int start = online.size() - n == 0 ? 0 : random.nextInt(online.size() - n + 1);
-            List<GameProfile> sample = new ArrayList<>(n);
-            for (int i = 0; i < n; i++) sample.add(allowsListing.get(start + i) ? online.get(start + i) : ANONYMOUS);
-            Collections.shuffle(sample, random);
+        if (!hide && !sample.isEmpty()) {
             JsonArray arr = new JsonArray();
             for (GameProfile g : sample) {
                 JsonObject e = new JsonObject();
@@ -211,8 +248,8 @@ public final class ServerLoginContext {
         }
         o.add("players", players);
         JsonObject version = new JsonObject();
-        version.addProperty("name", GameVersion.MINECRAFT);
-        version.addProperty("protocol", GameVersion.PROTOCOL);
+        version.addProperty("name", ov != null && ov.versionName() != null ? ov.versionName() : GameVersion.MINECRAFT);
+        version.addProperty("protocol", ov != null ? ov.protocol() : GameVersion.PROTOCOL);
         o.add("version", version);
         if (favicon != null) o.addProperty("favicon", favicon);
         o.addProperty("enforcesSecureChat", core != null ? core.enforceSecureProfile() : enforceSecureChat);

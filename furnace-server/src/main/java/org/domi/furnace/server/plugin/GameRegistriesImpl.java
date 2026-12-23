@@ -16,14 +16,54 @@ import org.domi.furnace.server.net.registry.RegistrySet;
 final class GameRegistriesImpl implements GameRegistries {
 
     @Override
+    public List<org.domi.furnace.api.item.AttributeModifiers.Entry> defaultItemAttributeModifiers(String item) {
+        Integer id = item == null ? null : org.domi.furnace.server.item.ItemContext.id("minecraft:item", normalize(item));
+        if (id == null || id <= 0) return List.of();
+        var out = new java.util.ArrayList<org.domi.furnace.api.item.AttributeModifiers.Entry>();
+        for (var e : org.domi.furnace.server.item.ItemTools.attributeEntries(new org.domi.furnace.server.entity.ItemStack(id, 1))) {
+            out.add(new org.domi.furnace.api.item.AttributeModifiers.Entry(e.type(), e.id(), e.amount(),
+                    org.domi.furnace.api.item.AttributeModifiers.Operation.byId(e.operation()), e.slot()));
+        }
+        return out;
+    }
+
+    @Override
+    public String defaultItemRarity(String item) {
+        Integer id = item == null ? null : org.domi.furnace.server.item.ItemContext.id("minecraft:item", normalize(item));
+        if (id == null || id <= 0) return null;
+        return org.domi.furnace.server.item.ItemTools.component(new org.domi.furnace.server.entity.ItemStack(id, 1), "minecraft:rarity") instanceof String r ? r : null;
+    }
+
+    @Override
+    public List<org.domi.furnace.api.registry.EffectAttributeModifier> mobEffectAttributeModifiers(String effect) {
+        var e = effect == null ? null : org.domi.furnace.server.effect.MobEffect.byName(normalize(effect));
+        if (e == null) return List.of();
+        var out = new java.util.ArrayList<org.domi.furnace.api.registry.EffectAttributeModifier>();
+        for (Object[] m : e.attributeModifiers()) {
+            out.add(new org.domi.furnace.api.registry.EffectAttributeModifier((String) m[0], (String) m[1], ((Number) m[2]).doubleValue(), (Integer) m[3]));
+        }
+        return List.copyOf(out);
+    }
+
+    @Override
     public List<String> entries(String registry) { return List.copyOf(RegistrySet.current().entries(normalize(registry))); }
 
     @Override
     public List<String> builtIn(String registry) { return BuiltIn.TABLE.getOrDefault(normalize(registry), List.of()); }
 
     @Override
+    public java.util.Map<String, Double> defaultEntityAttributes(String entityType) {
+        return entityType == null ? null : org.domi.furnace.server.attribute.DefaultAttributes.of(normalize(entityType));
+    }
+
+    @Override
     public java.util.Map<String, String> worldgen(String registry) {
         return org.domi.furnace.server.world.gen.WorldgenIndex.entries(normalize(registry));
+    }
+
+    @Override
+    public Optional<String> worldgenJson(String registry, String id) {
+        return Optional.ofNullable(org.domi.furnace.server.world.gen.WorldgenIndex.json(normalize(registry), id == null ? null : normalize(id)));
     }
 
     @Override
@@ -70,6 +110,18 @@ final class GameRegistriesImpl implements GameRegistries {
         java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>(base);
         all.addAll(LateBiomeTags.addedTags());   // 시작 뒤 플러그인이 만든 바이옴 태그
         return java.util.Collections.unmodifiableSet(all);
+    }
+
+    @Override
+    public java.util.Map<String, java.util.Map<String, int[]>> networkTags() {
+        var set = currentTags();
+        var out = new java.util.LinkedHashMap<String, java.util.Map<String, int[]>>();
+        for (String reg : set.registries()) {
+            var tags = new java.util.LinkedHashMap<String, int[]>();
+            for (var e : set.tagsOf(reg).entrySet()) tags.put(e.getKey(), e.getValue().clone());
+            out.put(reg, java.util.Collections.unmodifiableMap(tags));
+        }
+        return java.util.Collections.unmodifiableMap(out);
     }
 
     @Override
@@ -168,7 +220,7 @@ final class GameRegistriesImpl implements GameRegistries {
 
         private static java.util.Map<String, List<String>> load() {
             var out = new java.util.LinkedHashMap<String, java.util.List<String>>();
-            try (var in = GameRegistriesImpl.class.getClassLoader().getResourceAsStream("registries/builtin-" + GameVersion.RESOURCE_TAG + ".txt")) {
+            try (var in = org.domi.furnace.server.data.BuiltinResources.stream("registries/builtin-" + GameVersion.RESOURCE_TAG + ".txt")) {
                 if (in == null) throw new IllegalStateException("registries/builtin-" + GameVersion.RESOURCE_TAG + ".txt is missing");
                 var r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
                 String line;
@@ -214,6 +266,17 @@ final class GameRegistriesImpl implements GameRegistries {
         if (t <= 0 || r <= 0) return false;
         return org.domi.furnace.server.item.RepairMaterials.isValidRepairItem(
                 new org.domi.furnace.server.entity.ItemStack(t, 1), new org.domi.furnace.server.entity.ItemStack(r, 1));
+    }
+
+    @Override
+    public int mobEffectColor(String effect) {
+        var e = effect == null ? null : org.domi.furnace.server.effect.MobEffect.byName(normalize(effect));
+        return e == null ? -1 : e.color() & 0xFFFFFF;
+    }
+
+    @Override
+    public int spawnEggColor(String entityType, int layer) {
+        return entityType == null ? -1 : org.domi.furnace.server.item.SpawnEggColors.color(normalize(entityType), layer);
     }
 
     @Override

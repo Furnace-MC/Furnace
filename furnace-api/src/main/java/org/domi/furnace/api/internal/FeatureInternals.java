@@ -87,6 +87,9 @@ public interface FeatureInternals {
 
         /** 조각 상자들(생성 차례, 6개씩 — minX, minY, minZ, maxX, maxY, maxZ). 바닐라 {@code StructureManager#structureHasPieceAt} 이 보는 값. */
         int[] pieceBoxes();
+
+        /** 저장 꼴(바닐라 {@code StructureStart.createTag} — 조각 전부, references 는 0). */
+        default org.domi.furnace.api.nbt.NbtCompound toNbt() { throw new UnsupportedOperationException("toNbt"); }
     }
 
     /**
@@ -113,16 +116,19 @@ public interface FeatureInternals {
      * sink 가 null 이면 서버 월드에 바로(/place structure 와 같은 반영), 아니면 통로로만 쓴다. levelRandom 은 그 레벨의 {@code getRandom()} 을 뽑을 때마다 부른다.
      *
      * @param box minX, minY, minZ, maxX, maxY, maxZ
+     * @param cause 구조물 생성 이벤트에 실을 까닭
      * @throws IllegalStateException 닿은 청크가 로드돼 있지 않거나 다른 region·범위 밖
      * @throws UnsupportedOperationException 플러그인 레벨 블록 엔티티 내용 바꾸기, 플러그인 레벨이 돌려준 닭에 아기 좀비 태우기 등 같은 결과를 낼 수 없는 자리
      */
     default void placeStructureNow(World world, StructureStartHandle start, int[] box, int chunkX, int chunkZ, Random random,
-                                   java.util.function.Supplier<Random> levelRandom, Object session, LevelSink sink) {
+                                   java.util.function.Supplier<Random> levelRandom, Object session, LevelSink sink,
+                                   org.domi.furnace.api.event.world.StructureGenerateEvent.Cause cause) {
         throw new UnsupportedOperationException("placeStructureNow");
     }
 
     /**
-     * 지형지물을 원점에 놓는다. placed 가 참이면 배치된 지형지물 표, 거짓이면 설정된 지형지물 표에서 id 를 찾는다(그 월드가 쓰는 표). sink 가 null 이면 서버 월드에 바로 놓고(바닐라 런타임 배치 — 블록 엔티티·생성 NBT 포함, 쓰기 플래그 그대로),
+     * 지형지물을 원점에 놓는다. placed 가 참이면 배치된 지형지물 표, 거짓이면 설정된 지형지물 표에서 id 를 찾는다(그 월드가 쓰는 표).
+     * id 가 "{" 로 시작하면 이름 없는(설정 안에 바로 적은) 배치된·설정된 지형지물의 JSON 글이다. sink 가 null 이면 서버 월드에 바로 놓고(바닐라 런타임 배치 — 블록 엔티티·생성 NBT 포함, 쓰기 플래그 그대로),
      * 아니면 쓰기를 sink 로만 보내고 서버 월드는 바꾸지 않는다(생성 NBT·엔티티·유체 예약 틱은 버린다 — Paper 의 populator 와 같다).
      * 난수는 random 에서 뽑을 때마다 그대로 뽑는다(원천 상태도 같이 나아간다).
      *

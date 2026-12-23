@@ -183,6 +183,230 @@ class PortBridgeLevelTest {
     }
 
     @Test
+    void blockEntityFieldRedirectReadsAndWritesTheServerField() {
+        // 필드 리다이렉트(=> server port): 플러그인의 GETFIELD/PUTFIELD 가 가는 접근자가 서버 블록 엔티티의 같은 이름 필드를 읽고 쓴다(2026-12-19)
+        BlockPos p = new BlockPos(baseX + 12, Y, baseZ + 8);
+        BlockEntity be = comparator(p);
+        run(p, () -> serverComparator(p).setOutputSignal(9));
+        assertEquals(9, (int) on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$ComparatorBlockEntity$output((net.minecraft.world.level.block.entity.ComparatorBlockEntity) be)));
+        run(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$ComparatorBlockEntity$output((net.minecraft.world.level.block.entity.ComparatorBlockEntity) be, 4));
+        assertEquals(4, (int) on(p, () -> serverComparator(p).getOutputSignal()));
+    }
+
+    @Test
+    void blockEntityPersistentDataContainerFieldIsLiveAndStable() {
+        // 필드 리다이렉트: Paper BlockEntity.persistentDataContainer — 월드의 보기는 그 칸의 살아 있는 영속 데이터, 읽을 때마다 같은 객체
+        BlockPos p = new BlockPos(baseX + 14, Y, baseZ + 8);
+        BlockEntity be = comparator(p);
+        var key = new org.bukkit.NamespacedKey("furnacetest", "v");
+        var pdc = org.domi.furnace.compat.nms.gen.FieldRedirects.get$BlockEntity$persistentDataContainer(be);
+        assertTrue(pdc == org.domi.furnace.compat.nms.gen.FieldRedirects.get$BlockEntity$persistentDataContainer(be), "same object each read");
+        run(p, () -> pdc.set(key, org.bukkit.persistence.PersistentDataType.STRING, "hello"));
+        assertEquals("hello", on(p, () -> pdc.get(key, org.bukkit.persistence.PersistentDataType.STRING)));
+        assertTrue(on(p, () -> serverComparator(p).bukkitValues(false)) != null, "stored on the server block entity");
+    }
+
+    @Test
+    void detachedBlockEntityPersistentDataContainerIsSavedWithItsContent() {
+        BlockPos p = new BlockPos(baseX + 16, Y, baseZ + 8);
+        var detached = new net.minecraft.world.level.block.entity.ComparatorBlockEntity(p, Blocks.COMPARATOR.defaultBlockState());
+        var key = new org.bukkit.NamespacedKey("furnacetest", "v");
+        var pdc = org.domi.furnace.compat.nms.gen.FieldRedirects.get$BlockEntity$persistentDataContainer(detached);
+        pdc.set(key, org.bukkit.persistence.PersistentDataType.INTEGER, 7);
+        assertTrue(detached.furnaceDetachedSave().getCompound("PublicBukkitValues").size() > 0, "saved form carries the container");
+        assertEquals(7, pdc.get(key, org.bukkit.persistence.PersistentDataType.INTEGER));
+    }
+
+    @Test
+    void structureBlockValueFieldsReachTheServerObject() {
+        BlockPos p = new BlockPos(baseX + 18, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.STRUCTURE_BLOCK.defaultBlockState(), 2 | 16));
+        var be = (net.minecraft.world.level.block.entity.StructureBlockEntity) on(p, () -> level.getBlockEntity(p));
+        run(p, () -> {
+            org.domi.furnace.compat.nms.gen.FieldRedirects.set$StructureBlockEntity$structureSize(be, new net.minecraft.core.Vec3i(3, 4, 5));
+            org.domi.furnace.compat.nms.gen.FieldRedirects.set$StructureBlockEntity$structureName(be, net.minecraft.resources.ResourceLocation.parse("test:house"));
+            org.domi.furnace.compat.nms.gen.FieldRedirects.set$StructureBlockEntity$author(be, "me");
+            org.domi.furnace.compat.nms.gen.FieldRedirects.set$StructureBlockEntity$mode(be, net.minecraft.world.level.block.state.properties.StructureMode.SAVE);
+            org.domi.furnace.compat.nms.gen.FieldRedirects.set$StructureBlockEntity$rotation(be, net.minecraft.world.level.block.Rotation.CLOCKWISE_90);
+        });
+        var server = (org.domi.furnace.server.block.entity.StructureBlockEntity) on(p, () -> serverLevel(p).getBlockEntity(pos(p)));
+        assertEquals(java.util.List.of(3, 4, 5), on(p, () -> java.util.List.of(server.structureSize()[0], server.structureSize()[1], server.structureSize()[2])));
+        assertEquals("test:house", on(p, () -> server.getStructureName()));
+        assertEquals("me", on(p, () -> server.author()));
+        assertEquals(org.domi.furnace.server.block.entity.StructureBlockEntity.Mode.SAVE, on(p, () -> server.mode()));
+        assertEquals(1, (int) on(p, () -> server.rotation()));
+        assertEquals(new net.minecraft.core.Vec3i(3, 4, 5), on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$StructureBlockEntity$structureSize(be)));
+        assertEquals("test:house", on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$StructureBlockEntity$structureName(be)).toString());
+        assertEquals(net.minecraft.world.level.block.Rotation.CLOCKWISE_90, on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$StructureBlockEntity$rotation(be)));
+    }
+
+    @Test
+    void containerItemsFieldIsALiveSlotList() {
+        BlockPos p = new BlockPos(baseX + 20, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.CHEST.defaultBlockState(), 2 | 16));
+        var be = (net.minecraft.world.level.block.entity.ChestBlockEntity) on(p, () -> level.getBlockEntity(p));
+        net.minecraft.core.NonNullList<net.minecraft.world.item.ItemStack> items = on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$ChestBlockEntity$items(be));
+        assertTrue(items == on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$ChestBlockEntity$items(be)), "same list each read");
+        assertEquals(27, items.size());
+        run(p, () -> items.set(3, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 5)));
+        assertEquals(5, (int) on(p, () -> be.getItem(3).getCount()));
+        assertEquals(net.minecraft.world.item.Items.DIAMOND, on(p, () -> items.get(3).getItem()));
+    }
+
+    @Test
+    void lecternBookFieldReadsTheServerBook() {
+        // 서버 독서대의 한 칸 인벤토리(CraftBukkit LecternInventory: setBook + has_book 상태)와 Lectern.book 필드 읽기
+        BlockPos p = new BlockPos(baseX + 22, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.LECTERN.defaultBlockState(), 2 | 16));
+        var be = (net.minecraft.world.level.block.entity.LecternBlockEntity) on(p, () -> level.getBlockEntity(p));
+        assertTrue(on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$LecternBlockEntity$book(be).isEmpty()), "no book yet");
+        on(p, () -> be.furnaceViewChunk().furnaceBlockInventory(be, "test", inv -> inv.set(0, org.domi.furnace.api.item.ItemStack.of("minecraft:writable_book")).join()));
+        assertEquals(net.minecraft.world.item.Items.WRITABLE_BOOK, on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$LecternBlockEntity$book(be).getItem()));
+        var server = (org.domi.furnace.server.block.entity.LecternBlockEntity) serverLevel(p).getBlockEntity(pos(p));
+        assertTrue(on(p, () -> server.hasBook()), "server lectern holds the book");
+        assertTrue(on(p, () -> org.domi.furnace.server.block.B.prop("has_book").is(serverLevel(p).getBlockState(pos(p)))), "has_book state follows setItem");
+    }
+
+    @Test
+    void containerNameAndLockKeyFieldsReachTheServerContainer() {
+        BlockPos p = new BlockPos(baseX + 24, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.CHEST.defaultBlockState(), 2 | 16));
+        var be = (net.minecraft.world.level.block.entity.ChestBlockEntity) on(p, () -> level.getBlockEntity(p));
+        var server = (org.domi.furnace.server.block.entity.ContainerBlockEntity) serverLevel(p).getBlockEntity(pos(p));
+        assertEquals(null, on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$BaseContainerBlockEntity$name(be)), "no custom name");
+        assertEquals("", on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$BaseContainerBlockEntity$lockKey(be).key()), "no lock");
+        run(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$BaseContainerBlockEntity$lockKey(be, new net.minecraft.world.LockCode("secret")));
+        assertEquals("secret", on(p, () -> server.lock), "server lock follows the field write");
+        assertEquals("secret", on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$BaseContainerBlockEntity$lockKey(be).key()));
+        run(p, () -> server.customName = "{\"text\":\"Vault\"}");
+        assertEquals("Vault", on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$BaseContainerBlockEntity$name(be).getString()));
+        run(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$BaseContainerBlockEntity$name(be, net.minecraft.network.chat.Component.literal("Other")));
+        assertTrue(on(p, () -> server.customName).contains("Other"), "server custom name follows the field write");
+        run(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$BaseContainerBlockEntity$name(be, null));
+        assertEquals(null, on(p, () -> server.customName));
+        run(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$BaseContainerBlockEntity$lockKey(be, new net.minecraft.world.LockCode("")));
+        assertEquals(null, on(p, () -> server.lock));
+    }
+
+    @Test
+    void bannerBeaconSkullNameFieldsReachTheServerBlockEntity() {
+        BlockPos p = new BlockPos(baseX + 28, Y, baseZ + 8);
+        BlockPos q = new BlockPos(baseX + 30, Y, baseZ + 8);
+        BlockPos r = new BlockPos(baseX + 32, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.WHITE_BANNER.defaultBlockState(), 2 | 16));
+        run(q, () -> level.setBlock(q, Blocks.BEACON.defaultBlockState(), 2 | 16));
+        run(r, () -> level.setBlock(r, Blocks.SKELETON_SKULL.defaultBlockState(), 2 | 16));
+        var banner = (net.minecraft.world.level.block.entity.BannerBlockEntity) on(p, () -> level.getBlockEntity(p));
+        var beacon = (net.minecraft.world.level.block.entity.BeaconBlockEntity) on(q, () -> level.getBlockEntity(q));
+        var skull = (net.minecraft.world.level.block.entity.SkullBlockEntity) on(r, () -> level.getBlockEntity(r));
+        var sBanner = (org.domi.furnace.server.block.entity.BannerBlockEntity) serverLevel(p).getBlockEntity(pos(p));
+        var sBeacon = (org.domi.furnace.server.block.entity.BeaconBlockEntity) serverLevel(q).getBlockEntity(pos(q));
+        assertEquals(null, on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$BannerBlockEntity$name(banner)), "no banner name");
+        run(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$BannerBlockEntity$name(banner, net.minecraft.network.chat.Component.literal("Flag")));
+        assertTrue(on(p, () -> sBanner.customName).contains("Flag"), "server banner name follows the field write");
+        run(q, () -> sBeacon.customName = "{\"text\":\"Lamp\"}");
+        assertEquals("Lamp", on(q, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$BeaconBlockEntity$name(beacon).getString()));
+        run(q, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$BeaconBlockEntity$lockKey(beacon, new net.minecraft.world.LockCode("key")));
+        assertEquals("key", on(q, () -> sBeacon.lock), "server beacon lock follows the field write");
+        run(r, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$SkullBlockEntity$customName(skull, net.minecraft.network.chat.Component.literal("Head")));
+        assertEquals("Head", on(r, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$SkullBlockEntity$customName(skull).getString()));
+    }
+
+    @Test
+    void intFieldsFollowTheServerBlockEntity() {
+        BlockPos p = new BlockPos(baseX + 34, Y, baseZ + 8);
+        BlockPos q = new BlockPos(baseX + 36, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.HOPPER.defaultBlockState(), 2 | 16));
+        run(q, () -> level.setBlock(q, Blocks.CRAFTER.defaultBlockState(), 2 | 16));
+        var hopper = (net.minecraft.world.level.block.entity.HopperBlockEntity) on(p, () -> level.getBlockEntity(p));
+        var crafter = (net.minecraft.world.level.block.entity.CrafterBlockEntity) on(q, () -> level.getBlockEntity(q));
+        var sHopper = (org.domi.furnace.server.block.entity.HopperBlockEntity) serverLevel(p).getBlockEntity(pos(p));
+        assertEquals(-1, on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$HopperBlockEntity$cooldownTime(hopper)));
+        run(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$HopperBlockEntity$cooldownTime(hopper, 5));
+        assertEquals(5, on(p, () -> sHopper.cooldownTime), "server hopper follows the field write");
+        run(p, () -> sHopper.cooldownTime = 3);
+        assertEquals(3, on(p, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$HopperBlockEntity$cooldownTime(hopper)));
+        assertEquals(0, on(q, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$CrafterBlockEntity$craftingTicksRemaining(crafter)));
+        run(q, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.set$CrafterBlockEntity$craftingTicksRemaining(crafter, 6));
+        assertEquals(6, on(q, () -> org.domi.furnace.compat.nms.gen.FieldRedirects.get$CrafterBlockEntity$craftingTicksRemaining(crafter)));
+        var d = new net.minecraft.world.level.block.entity.HopperBlockEntity(new BlockPos(baseX + 38, Y, baseZ + 8), Blocks.HOPPER.defaultBlockState());
+        assertEquals(-1, org.domi.furnace.compat.nms.NmsBlockEntityInts.hopperCooldown(d));
+        org.domi.furnace.compat.nms.NmsBlockEntityInts.hopperCooldown(d, 7);
+        assertEquals(7, org.domi.furnace.compat.nms.NmsBlockEntityInts.hopperCooldown(d));
+    }
+
+    @Test
+    void valueFieldsFollowTheServerBlockEntity() {
+        BlockPos p = new BlockPos(baseX + 40, Y, baseZ + 8);
+        BlockPos q = new BlockPos(baseX + 42, Y, baseZ + 8);
+        BlockPos r = new BlockPos(baseX + 44, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.SHULKER_BOX.defaultBlockState(), 2 | 16));
+        run(q, () -> level.setBlock(q, Blocks.COMMAND_BLOCK.defaultBlockState(), 2 | 16));
+        run(r, () -> level.setBlock(r, Blocks.CONDUIT.defaultBlockState(), 2 | 16));
+        var shulker = (net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity) on(p, () -> level.getBlockEntity(p));
+        var command = (net.minecraft.world.level.block.entity.CommandBlockEntity) on(q, () -> level.getBlockEntity(q));
+        var conduit = (net.minecraft.world.level.block.entity.ConduitBlockEntity) on(r, () -> level.getBlockEntity(r));
+        assertEquals(0f, (float) on(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.shulkerProgress(shulker)));
+        run(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.shulkerProgress(shulker, 0.5f));
+        assertEquals(0.5f, (float) on(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.shulkerProgress(shulker)));
+        assertFalse(on(q, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.commandBlockAuto(command)));
+        run(q, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.commandBlockAuto(command, true));
+        assertTrue(on(q, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.commandBlockAuto(command)));
+        run(r, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.conduitTickCount(conduit, 9));
+        assertEquals(9, on(r, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.conduitTickCount(conduit)));
+        var d = new net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity(new BlockPos(baseX + 46, Y, baseZ + 8), Blocks.SHULKER_BOX.defaultBlockState());
+        assertEquals(0, org.domi.furnace.compat.nms.NmsBlockEntityValues.shulkerOpenCount(d));   // 월드 밖 객체는 제 칸을 든다(2026-12-22 NmsDetachedFields)
+        org.domi.furnace.compat.nms.NmsBlockEntityValues.shulkerOpenCount(d, 2);
+        assertEquals(2, org.domi.furnace.compat.nms.NmsBlockEntityValues.shulkerOpenCount(d));
+    }
+
+    @Test
+    void directionAndStateFieldsFollowTheServerBlockEntity() {
+        BlockPos p = new BlockPos(baseX + 48, Y, baseZ + 8);
+        BlockPos q = new BlockPos(baseX + 50, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.BELL.defaultBlockState(), 2 | 16));
+        run(q, () -> level.setBlock(q, Blocks.SUSPICIOUS_SAND.defaultBlockState(), 2 | 16));
+        var bell = (net.minecraft.world.level.block.entity.BellBlockEntity) on(p, () -> level.getBlockEntity(p));
+        var brushable = (net.minecraft.world.level.block.entity.BrushableBlockEntity) on(q, () -> level.getBlockEntity(q));
+        assertEquals(null, on(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.bellClickDirection(bell)));
+        run(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.bellClickDirection(bell, net.minecraft.core.Direction.EAST));
+        assertEquals(net.minecraft.core.Direction.EAST, on(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.bellClickDirection(bell)));
+        assertEquals(null, on(q, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.brushableHitDirection(brushable)));
+        run(q, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.brushableHitDirection(brushable, net.minecraft.core.Direction.WEST));
+        assertEquals(net.minecraft.core.Direction.WEST, on(q, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.brushableHitDirection(brushable)));
+    }
+
+    @Test
+    void sculkRangeAndCrafterDataFollowTheServerBlockEntity() {
+        BlockPos p = new BlockPos(baseX + 52, Y, baseZ + 8);
+        BlockPos q = new BlockPos(baseX + 54, Y, baseZ + 8);
+        run(p, () -> level.setBlock(p, Blocks.SCULK_SENSOR.defaultBlockState(), 2 | 16));
+        run(q, () -> level.setBlock(q, Blocks.CRAFTER.defaultBlockState(), 2 | 16));
+        var sensor = (net.minecraft.world.level.block.entity.SculkSensorBlockEntity) on(p, () -> level.getBlockEntity(p));
+        var crafter = (net.minecraft.world.level.block.entity.CrafterBlockEntity) on(q, () -> level.getBlockEntity(q));
+        assertEquals(null, on(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.sculkRangeOverride(sensor)));
+        run(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.sculkRangeOverride(sensor, 3));
+        assertEquals(Integer.valueOf(3), on(p, () -> org.domi.furnace.compat.nms.NmsBlockEntityValues.sculkRangeOverride(sensor)));
+        var data = org.domi.furnace.compat.nms.NmsBlockEntityValues.crafterData(crafter);
+        assertEquals(10, data.getCount());
+        run(q, () -> { data.set(4, 1); data.set(9, 1); });
+        assertEquals(1, (int) on(q, () -> data.get(4)));
+        assertEquals(1, (int) on(q, () -> data.get(9)));
+        assertEquals(0, (int) on(q, () -> data.get(0)));
+    }
+
+    @Test
+    void detachedContainerNameAndLockKeyAreKeptInItsSavedForm() {
+        BlockPos p = new BlockPos(baseX + 26, Y, baseZ + 8);
+        var d = new net.minecraft.world.level.block.entity.ChestBlockEntity(p, Blocks.CHEST.defaultBlockState());
+        org.domi.furnace.compat.nms.NmsContainerNameLock.name(d, net.minecraft.network.chat.Component.literal("Box"));
+        org.domi.furnace.compat.nms.NmsContainerNameLock.lockKey(d, new net.minecraft.world.LockCode("k"));
+        assertEquals("Box", org.domi.furnace.compat.nms.NmsContainerNameLock.name(d).getString());
+        assertEquals("k", org.domi.furnace.compat.nms.NmsContainerNameLock.lockKey(d).key());
+        assertEquals("k", d.furnaceDetachedSave().getString("Lock"));
+    }
+
+    @Test
     void removedBlockEntityKeepsItsOwnObjectAndCreatesNothing() {
         BlockPos p = new BlockPos(baseX + 10, Y, baseZ + 8);
         BlockEntity be = comparator(p);

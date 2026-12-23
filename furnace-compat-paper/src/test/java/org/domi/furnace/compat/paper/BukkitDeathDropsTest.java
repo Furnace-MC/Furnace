@@ -47,6 +47,7 @@ class BukkitDeathDropsTest {
                 @Override public void onEnable() { getServer().getPluginManager().registerEvents(this, this); }
                 @EventHandler public void death(PlayerDeathEvent e) {
                     try {
+                        DeathProbe.SOURCES.add("psrc=" + DeathProbe.source(e.getDamageSource()));
                         StringBuilder sb = new StringBuilder("drops=");
                         for (ItemStack d : e.getDrops()) sb.append(d.getType().name()).append('x').append(d.getAmount()).append(';');
                         DeathProbe.LOG.add(sb + " exp=" + e.getDroppedExp() + " keep=" + e.getKeepInventory() + "," + e.getKeepLevel()
@@ -85,6 +86,14 @@ class BukkitDeathDropsTest {
                                 while (it.hasNext()) { ItemStack d = it.next(); if (d.getType() == Material.DIRT) { it.remove(); e.getItemsToKeep().add(d); } }
                                 e.setShouldDropExperience(false);
                             }
+                            case "sound" -> {
+                                DeathProbe.LOG.add("sound=" + e.shouldPlayDeathSound() + "," + e.getDeathSound().getKey() + "," + e.getDeathSoundCategory() + "," + e.getDeathSoundVolume());
+                                e.setDeathSound(Sound.ENTITY_COW_DEATH);
+                                e.setDeathSoundCategory(SoundCategory.MASTER);
+                                e.setDeathSoundVolume(2f);
+                                e.setDeathSoundPitch(0.5f);
+                            }
+                            case "mute" -> e.setShouldPlayDeathSound(false);
                             default -> { }
                         }
                     } catch (Throwable t) { DeathProbe.failure = t; }
@@ -92,6 +101,7 @@ class BukkitDeathDropsTest {
                 @EventHandler public void mobDeath(EntityDeathEvent e) {
                     if (e instanceof PlayerDeathEvent) return;
                     try {
+                        DeathProbe.SOURCES.add("msrc=" + DeathProbe.source(e.getDamageSource()));
                         StringBuilder sb = new StringBuilder("mob=" + e.getEntityType().name() + " drops=");
                         for (ItemStack d : e.getDrops()) sb.append(d.getType().name()).append('x').append(d.getAmount()).append(';');
                         DeathProbe.LOG.add(sb + " exp=" + e.getDroppedExp() + " revive=" + e.getReviveHealth());
@@ -102,6 +112,14 @@ class BukkitDeathDropsTest {
                                 e.setDroppedExp(5);
                             }
                             case "mob-cancel" -> e.setCancelled(true);
+                            case "sound" -> {
+                                DeathProbe.LOG.add("sound=" + e.shouldPlayDeathSound() + "," + e.getDeathSound().getKey() + "," + e.getDeathSoundCategory() + "," + e.getDeathSoundVolume());
+                                e.setDeathSound(Sound.ENTITY_COW_DEATH);
+                                e.setDeathSoundCategory(SoundCategory.MASTER);
+                                e.setDeathSoundVolume(2f);
+                                e.setDeathSoundPitch(0.5f);
+                            }
+                            case "mute" -> e.setShouldPlayDeathSound(false);
                             default -> { }
                         }
                     } catch (Throwable t) { DeathProbe.failure = t; }
@@ -343,5 +361,66 @@ class BukkitDeathDropsTest {
             assertEquals(true, pig[1], "안장 그대로");
             assertEquals(Map.of(), floor(server), "드롭 없음");
         }
+    }
+
+    @Test
+    void deathEventsCarryTheKillingDamageSourceLikePaper() throws Exception {
+        try (FurnaceTestServer server = start()) {
+            TestPlayer tp = joinWithItems(server);
+            killSaddledPig(server, tp);
+            assertTrue(DeathProbe.SOURCES.contains("msrc=minecraft:generic_kill causing=null direct=null at=null"), DeathProbe.SOURCES.toString());
+            server.execute("gamemode survival Dana");
+            server.tick(2);
+            var p = server.internals().playerByName("Dana");
+            server.execute(String.format(java.util.Locale.ROOT, "summon minecraft:pig %.2f %.2f %.2f {Tags:[\"boom\"]}", p.x() + 1, p.y(), p.z()));
+            server.tick(2);
+            var out = server.execute(String.format(java.util.Locale.ROOT, "damage @e[tag=boom,limit=1] 100 minecraft:explosion at %d %d %d", 1, 70, 2));   // 정수 좌표는 바닐라처럼 칸 가운데(x·z +0.5)
+            server.tick(3);
+            tp.sync();
+            assertTrue(DeathProbe.SOURCES.contains("msrc=minecraft:explosion causing=null direct=null at=1.5,70.0,2.5"), () -> DeathProbe.SOURCES + " " + out);
+            server.execute(String.format(java.util.Locale.ROOT, "summon minecraft:pig %.2f %.2f %.2f {Tags:[\"hit\"]}", p.x() + 1, p.y(), p.z()));
+            server.tick(2);
+            server.execute("damage @e[tag=hit,limit=1] 100 minecraft:player_attack by Dana");
+            server.tick(3);
+            tp.sync();
+            assertTrue(DeathProbe.SOURCES.contains("msrc=minecraft:player_attack causing=PLAYER direct=PLAYER at=null"), DeathProbe.SOURCES.toString());
+            die(server, tp);
+            assertTrue(DeathProbe.SOURCES.contains("psrc=minecraft:generic causing=null direct=null at=null"), DeathProbe.SOURCES.toString());
+            assertNull(DeathProbe.failure, () -> String.valueOf(DeathProbe.failure));
+        }
+    }
+
+    /** Paper EntityDeathEvent 의 사망 소리: 몹·플레이어 모두 소리·갈래·크기·높이를 바꾸거나 끌 수 있다. */
+    @Test
+    void deathSoundsCanBeChangedOrMutedLikePaper() throws Exception {
+        DeathProbe.mode = "sound";
+        try (FurnaceTestServer server = start()) {
+            TestPlayer tp = joinWithItems(server);
+            killSaddledPig(server, tp);
+            assertNull(DeathProbe.failure, () -> "리스너가 던졌다: " + DeathProbe.failure);
+            assertTrue(DeathProbe.LOG.contains("sound=true,minecraft:entity.pig.death,NEUTRAL,1.0"), DeathProbe.LOG.toString());
+            assertEquals(List.of("minecraft:entity.cow.death MASTER 2.0 0.5"), deathSounds(tp));
+            DeathProbe.mode = "mute";
+            tp.clearReceived();
+            killSaddledPig(server, tp);
+            assertEquals(List.of(), deathSounds(tp));
+
+            DeathProbe.mode = "sound";
+            server.execute("gamemode survival Dana");
+            TestPlayer bob = server.join("Bob");
+            server.tick(3);
+            bob.sync();
+            bob.clearReceived();
+            die(server, tp);
+            bob.sync();
+            assertNull(DeathProbe.failure, () -> "리스너가 던졌다: " + DeathProbe.failure);
+            assertTrue(DeathProbe.LOG.contains("sound=true,minecraft:entity.player.death,PLAYERS,1.0"), DeathProbe.LOG.toString());
+            assertEquals(List.of("minecraft:entity.cow.death MASTER 2.0 0.5"), deathSounds(bob), "죽은 사람이 아니라 둘레 사람이 듣는다");
+        }
+    }
+
+    private static List<String> deathSounds(TestPlayer tp) {
+        return tp.received(org.domi.furnace.api.packet.PacketTypes.Clientbound.SOUND).stream().filter(s -> s.sound().endsWith(".death"))
+                .map(s -> s.sound() + " " + s.category() + " " + s.volume() + " " + s.pitch()).toList();
     }
 }

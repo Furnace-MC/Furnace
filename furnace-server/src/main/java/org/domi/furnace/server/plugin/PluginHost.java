@@ -87,6 +87,12 @@ public final class PluginHost implements Furnace {
     public ServerCore core() { return core; }
 
     @Override
+    public java.util.concurrent.CompletableFuture<Void> reload() {
+        return scheduler().global().submit(() -> org.domi.furnace.server.ServerReload.all(core, java.nio.file.Path.of("furnace.properties")))
+                .thenCompose(f -> f).thenApply(r -> null);
+    }
+
+    @Override
     public java.util.concurrent.CompletableFuture<Void> saveOnlinePlayers() {
         java.util.List<java.util.concurrent.CompletableFuture<Void>> out = new java.util.ArrayList<>();
         for (var p : core.players()) out.add(p.requestSave());
@@ -94,11 +100,23 @@ public final class PluginHost implements Furnace {
         return java.util.concurrent.CompletableFuture.allOf(out.toArray(new java.util.concurrent.CompletableFuture[0]));
     }
 
+    private final ScoreboardsImpl scoreboards = new ScoreboardsImpl(this);
+
+    @Override
+    public org.domi.furnace.api.scoreboard.Scoreboards scoreboards() { return scoreboards; }
+
     @Override
     public org.domi.furnace.api.bossbar.ServerBossBars serverBossBars() { return new ServerBossBarsImpl(core, this); }
 
     @Override
     public org.domi.furnace.api.world.TickControl tickControl() { return new TickControlImpl(core); }
+
+    private final TickZonesImpl tickZones = new TickZonesImpl();
+
+    public TickZonesImpl tickZonesImpl() { return tickZones; }
+
+    @Override
+    public org.domi.furnace.api.world.TickZones tickZones() { return tickZones; }
 
     @Override
     public org.domi.furnace.api.entity.CustomMerchant createMerchant(org.domi.furnace.api.text.Text title) {
@@ -294,6 +312,12 @@ public final class PluginHost implements Furnace {
         return e != null && e.active() ? e.definition() : null;
     }
 
+    /** 그 키의 저장 백엔드 공급자(점검 묶음 마) — 없거나 플러그인이 꺼졌으면 null. 아무 스레드. */
+    public org.domi.furnace.api.storage.WorldStorageProvider worldStorage(String key) {
+        var store = plugins.storage();
+        return store == null ? null : store.world(key);
+    }
+
     /** 그 키의 월드젠 단계 훅(W3) — 없거나 플러그인이 꺼졌으면 null. 아무 스레드. */
     public org.domi.furnace.api.worldgen.ChunkGenerationHooks generationHooks(String key) {
         var store = plugins.generationHooks();
@@ -318,8 +342,62 @@ public final class PluginHost implements Furnace {
     @Override
     public DifficultySettingsImpl difficulty() { return difficulty; }
 
+    private final MapsImpl maps = new MapsImpl(this);
+
+    @Override
+    public org.domi.furnace.api.map.Maps maps() { return maps; }
+
     @Override
     public PluginRecipes recipes() { return recipes; }
+
+    private final BrewingRecipesImpl brewing = new BrewingRecipesImpl();
+    private final DispenseBehaviorsImpl dispenseBehaviors = new DispenseBehaviorsImpl(this);
+
+    @Override
+    public BrewingRecipesImpl brewing() { return brewing; }
+
+    @Override
+    public DispenseBehaviorsImpl dispenseBehaviors() { return dispenseBehaviors; }
+
+    private final ItemBehaviorsImpl itemBehaviors = new ItemBehaviorsImpl(this);
+
+    @Override
+    public ItemBehaviorsImpl itemBehaviors() { return itemBehaviors; }
+
+    private final EnchantmentBehaviorsImpl enchantmentBehaviors = new EnchantmentBehaviorsImpl(this);
+
+    @Override
+    public EnchantmentBehaviorsImpl enchantmentBehaviors() { return enchantmentBehaviors; }
+
+    private final BlockHooksImpl blockHooks = new BlockHooksImpl(this);
+
+    @Override
+    public BlockHooksImpl blockHooks() { return blockHooks; }
+
+    private final CustomItemsImpl customItems = new CustomItemsImpl(this);
+
+    @Override
+    public CustomItemsImpl customItems() { return customItems; }
+
+    private final CustomBlocksImpl customBlocks = new CustomBlocksImpl(this);
+
+    @Override
+    public CustomBlocksImpl customBlocks() { return customBlocks; }
+
+    private final ProtectionImpl protection = new ProtectionImpl(this);
+
+    @Override
+    public org.domi.furnace.api.protection.Protection protection() { return protection; }
+
+    private final AttributeLimitsImpl attributeLimits = new AttributeLimitsImpl();
+
+    @Override
+    public AttributeLimitsImpl attributeLimits() { return attributeLimits; }
+
+    private final SharedDataImpl sharedData = new SharedDataImpl();
+
+    @Override
+    public SharedDataImpl sharedData() { return sharedData; }
 
     private final ServiceRegistryImpl services = new ServiceRegistryImpl(this);
     private final AccessListsImpl access = new AccessListsImpl(this);
@@ -390,7 +468,7 @@ public final class PluginHost implements Furnace {
         if (!org.domi.furnace.server.players.GameProfile.isValidPlayerName(name)) {
             return java.util.concurrent.CompletableFuture.completedFuture(java.util.Optional.empty());
         }
-        return core.sessionService().lookupByName(name).thenApply(found -> {
+        return core.profileEvents().lookup(name, () -> core.sessionService().lookupByName(name)).thenApply(found -> {
             found.ifPresent(core.profileCache()::add);
             return found.map(PluginHost::profileData);
         });
@@ -565,6 +643,26 @@ public final class PluginHost implements Furnace {
     @Override
     public String name() { return "Furnace"; }
 
+    private final CustomEntitiesImpl customEntities = new CustomEntitiesImpl(this);
+
+    @Override
+    public CustomEntitiesImpl customEntities() { return customEntities; }
+
+    private volatile LootTablesImpl lootTables;
+
+    @Override
+    public org.domi.furnace.api.loot.LootTables lootTables() {
+        var l = lootTables;
+        if (l == null) lootTables = l = new LootTablesImpl(this, internals.chunksImpl());
+        return l;
+    }
+
+    /** 플러그인이 꺼질 때: 만든 적이 있으면 그 플러그인의 전리품 편집을 되돌린다. */
+    void removeLootEdits(org.domi.furnace.api.plugin.FurnacePlugin plugin) {
+        var l = lootTables;
+        if (l != null) l.removeAll(plugin);
+    }
+
     @Override
     public org.domi.furnace.api.world.LootableRules lootableRules() {
         var c = org.domi.furnace.server.config.LootableSettings.current();
@@ -653,6 +751,9 @@ public final class PluginHost implements Furnace {
     public boolean bungeeCordForwarding() { return core.bungeeCordForwarding(); }
 
     @Override
+    public boolean sendNamespacedCommands() { return org.domi.furnace.server.config.OperatorOptions.current().sendNamespacedCommands(); }
+
+    @Override
     public void consoleInputHandler(java.util.function.Consumer<String> handler) { core.consoleInputHandler(handler); }
 
     @Override
@@ -660,8 +761,7 @@ public final class PluginHost implements Furnace {
 
     @Override
     public boolean onlineMode() {
-        var s = core.settings();
-        return s != null && s.get().onlineMode;   // server.properties 가 없는 시험 서버는 오프라인 접속만 받는다
+        return core.onlineMode();
     }
 
     /** {@link org.domi.furnace.api.internal.Internals#compatOption} 의 값(다리 {@link InternalsImpl} 가 부른다). */
@@ -683,6 +783,12 @@ public final class PluginHost implements Furnace {
 
     @Override
     public void shutdown() { core.halt(); }
+
+    @Override
+    public void shutdown(int exitCode) {
+        if (exitCode < 0 || exitCode > 255) throw new IllegalArgumentException("exit code must be 0~255: " + exitCode);
+        core.halt(exitCode);
+    }
 
     @Override
     public long currentTick() { return core.serverTickCount(); }
@@ -712,6 +818,7 @@ public final class PluginHost implements Furnace {
 
     /** 서버 종료 마지막 — 비동기 실행기·접속 이벤트 실행기를 닫는다(도는 작업은 끝까지 간다). */
     public void close() {
+        attributeLimits.clear();
         async.shutdown();
         loginEvents.shutdown();
     }

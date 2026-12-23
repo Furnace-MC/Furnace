@@ -56,6 +56,8 @@ class CompatLinkTest {
             // Brigadier 메시지·기본 오류를 구현(5e-3c) — Brigadier 묶음이 붙은 뒤에만 올라간다(CompatFormat.sharedLibrariesReady, 명령 인자 shim)
             if (n.equals("net.minecraft.commands.BrigadierExceptions") || n.equals("org.domi.furnace.compat.nms.NmsBrigadier")
                     || n.startsWith("org.domi.furnace.compat.nms.NmsBrigadier$")) continue;
+            // 엔티티 선택자 손 조각(EntityArgument·EntitySelector)의 몸통 — Brigadier 오류 형을 쓰고, 그 조각(명령 인자 shim)에서만 불린다
+            if (n.equals("org.domi.furnace.compat.nms.NmsSelectors") || n.startsWith("org.domi.furnace.compat.nms.NmsSelectors$")) continue;
             // Paper Brigadier 명령 API(수명주기 COMMANDS) — 플러그인이 Brigadier 타입을 참조해야 부르고(그러면 서버가 묶음을 붙인다),
             // 등록기 BrigadierCommands 는 CompatFormat.brigadierVisible() 일 때만 만든다
             if (n.startsWith("io.papermc.paper.command.brigadier.argument.CustomArgumentType")
@@ -65,8 +67,19 @@ class CompatLinkTest {
                     || n.equals("org.domi.furnace.compat.command.BrigadierEvents") || n.equals("org.domi.furnace.compat.command.ClientTreeBridge")
                     || n.startsWith("org.domi.furnace.compat.command.ClientTreeBridge$")   // Brigadier 노드·인자 형을 직접 쓴다(그 이벤트를 쓰는 플러그인이 있어야 올라간다)
                     || n.equals("org.domi.furnace.compat.command.BrigadierCommands") || n.startsWith("org.domi.furnace.compat.command.BrigadierCommands$")) continue;
+            // authlib 인터페이스를 구현(MinecraftServer.services) — authlib 을 참조하는 플러그인이 있어 서버가 실은 뒤에만 올린다(NmsServices 가 Profiles.available 확인)
+            if (n.equals("org.domi.furnace.compat.nms.NmsServices") || n.startsWith("org.domi.furnace.compat.nms.NmsSessionService")
+                    || n.startsWith("org.domi.furnace.compat.nms.NmsServicesKeySet") || n.startsWith("org.domi.furnace.compat.nms.NmsProfileRepository")) continue;
+            if (n.equals("org.domi.furnace.compat.nms.NmsSpawnCodecs")) continue;   // DFU 의 DynamicOps 를 직접 씀 — NmsLinkedSpawner 가 스폰 데이터를 부를 때만 올라간다
+            if (n.equals("org.domi.furnace.compat.nms.NmsFeatureCodecs")) continue;   // DFU 의 DynamicOps·Codec 을 직접 씀 — 코덱 라이브러리가 보일 때만 지형지물 설정을 풀며 올라간다
+            if (n.equals("org.domi.furnace.compat.nms.NmsTrialCodecs")) continue;   // DFU 의 DynamicOps 를 직접 씀 — 시련 스포너 설정을 부를 때만 올라간다
+            if (n.equals("org.domi.furnace.compat.nms.NmsBlockEntityCodecs")) continue;   // DFU 의 DynamicOps 를 직접 씀 — 금고 설정·스컬크 진동을 부를 때만 올라간다
+            if (n.equals("org.domi.furnace.compat.nms.NmsBeeCodecs")) continue;   // DFU 의 DynamicOps 를 직접 씀 — 벌집 벌을 부를 때만 올라간다
+            if (n.equals("org.domi.furnace.compat.nms.NmsLevelCodecs")) continue;   // DFU 의 DynamicOps 를 직접 씀 — 드래곤 전투 저장 값·게임 이벤트 묶음을 부를 때만 올라간다
             if (n.equals("org.domi.furnace.compat.nms.NmsStateCodec")) continue;   // DataFixerUpper 의 MapCodec 을 상속 — NmsDfu.visible() 일 때만 올린다
             // DataFixerUpper 의 Codec 을 구현(5e-2) — BlockState.CODEC 은 NmsDfu.visible() 일 때만, 나머지는 DFU 를 쓰는 플러그인이 부를 때만 올린다
+            // 마우스 올림 글의 종류별 코덱 — Codec 을 구현, NmsHoverCodecs 가 DFU 가 보일 때만 올린다
+            if (n.equals("net.minecraft.network.chat.NmsHoverCodecs$Contents") || n.equals("net.minecraft.network.chat.NmsHoverCodecs$Legacy")) continue;
             if (n.equals("org.domi.furnace.compat.nms.NmsCodecs") || n.startsWith("org.domi.furnace.compat.nms.NmsCodecs$")) continue;
             try {
                 Class<?> c = Class.forName(n, false, loader);   // 상위 타입이 라이브러리면 여기서 실패한다

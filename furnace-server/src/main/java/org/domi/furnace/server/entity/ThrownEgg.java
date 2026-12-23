@@ -14,20 +14,25 @@ public class ThrownEgg extends ThrowableProjectile {
         Targetable owner = getOwner();
         Damage dmg = new Damage("thrown", false, false, false);
         if (hit.target() instanceof LivingEntity le) le.hurtByVia(dmg, 0.0F, owner, this);
-        else hit.target().hurtByMob(dmg, 0.0F, owner instanceof Mob m ? m : null);
+        else org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.direct(this), () -> hit.target().hurtByMob(dmg, 0.0F, owner instanceof Mob m ? m : null));   // 플레이어 등: 이벤트 직접 엔티티는 이 투사체(Paper)
     }
 
     @Override
     protected void onHit(Hit hit) {
         super.onHit(hit);
-        if (random.nextInt(8) == 0) {
-            int count = random.nextInt(32) == 0 ? 4 : 1;
-            for (int i = 0; i < count; i++) {
-                Chicken chicken = new Chicken(level, level.nextEntityId());
-                chicken.setAge(-24000);
-                chicken.moveTo(x(), y(), z(), yRot(), 0.0F);
-                level.addFreshEntity(chicken.spawnReason("EGG"));
-            }
+        // Paper ThrownEgg.onHit: 두 난수를 늘 뽑고 PlayerEggThrowEvent·ThrownEggHatchEvent 로 수와 종류를 정한 뒤 태어나게 한다
+        boolean hatching = random.nextInt(8) == 0;
+        int count = random.nextInt(32) == 0 ? 4 : 1;
+        var hatch = level.gameEvents().eggHatch(this, getOwner() instanceof Player p ? p : null,
+                new org.domi.furnace.server.plugin.GameEvents.EggHatch(hatching, hatching ? count : 0, "minecraft:chicken"));
+        for (int i = 0; hatch.hatching() && i < hatch.count(); i++) {
+            Entity born = PaperSpawnEntities.create(level, hatch.type(), x(), y(), z(), yRot(), 0.0F, true);
+            if (born == null) continue;
+            if (born instanceof Zombie zombie) zombie.setBaby(true);
+            else if (born instanceof AgeableMob young) young.setBaby(true);
+            born.moveTo(x(), y(), z(), yRot(), 0.0F);
+            if (!born.fudgePositionAfterSizeChange(0.0F, 0.0F)) break;
+            level.addFreshEntity(born.spawnReason("EGG"));
         }
         broadcastEntityEvent((byte) 3);
         discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.HIT);

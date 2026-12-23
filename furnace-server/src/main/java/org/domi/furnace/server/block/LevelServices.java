@@ -32,6 +32,9 @@ public interface LevelServices {
     /** 그 차원 레벨의 보더 {minX, minZ, maxX, maxZ}(바닐라 server.getLevel(key).getWorldBorder()). 모르는 차원·서버 없는 레벨은 이 레벨 것. */
     default double[] borderBoundsOf(String dimension) { return borderBounds(); }
 
+    /** 그 차원 레벨의 차원 타입. 기본 차원이 아닌데 모르는 이름이면 null. */
+    default org.domi.furnace.server.world.DimensionType dimensionTypeOf(String dimension) { return org.domi.furnace.server.world.DimensionType.byLevelKey(dimension); }
+
     boolean isRaining();
 
     boolean isThundering();
@@ -218,6 +221,9 @@ public interface LevelServices {
     /** 월드 스폰 지점 {x, y, z}. */
     default int[] sharedSpawnPos() { return new int[] {0, 64, 0}; }
 
+    /** 그 차원의 월드 스폰 지점(엔드 귀환 포털이 목적 월드의 것을 미리 본다). 모르는 차원이면 이 월드 것. */
+    default int[] sharedSpawnPosOf(String dimension) { return sharedSpawnPos(); }
+
     /** server.properties spawn-monsters / spawn-animals. */
     default boolean spawnMonsters() { return true; }
 
@@ -333,6 +339,7 @@ public interface LevelServices {
         public boolean withinBorder(int x, int z) { return d.withinBorder(x, z); }
         public double[] borderBounds() { return d.borderBounds(); }
         public double[] borderBoundsOf(String dimension) { return d.borderBoundsOf(dimension); }
+        public org.domi.furnace.server.world.DimensionType dimensionTypeOf(String dimension) { return d.dimensionTypeOf(dimension); }
         public boolean isRaining() { return d.isRaining(); }
         public boolean isThundering() { return d.isThundering(); }
         public float rainLevel() { return d.rainLevel(); }
@@ -390,6 +397,7 @@ public interface LevelServices {
         public boolean biomeIs(int x, int y, int z, String tag) { return d.biomeIs(x, y, z, tag); }
         public long seed() { return d.seed(); }
         public int[] sharedSpawnPos() { return d.sharedSpawnPos(); }
+        public int[] sharedSpawnPosOf(String dimension) { return d.sharedSpawnPosOf(dimension); }
         public boolean spawnMonsters() { return d.spawnMonsters(); }
         public boolean spawnAnimals() { return d.spawnAnimals(); }
         public boolean spawnNpcs() { return d.spawnNpcs(); }

@@ -151,6 +151,17 @@ public final class Commands {
             sendSyntaxFailure(source, e, command);
             return CompletableFuture.completedFuture(null);
         }
+        if (!server.events().hasSubscribers(org.domi.furnace.api.event.server.CommandExecutedEvent.class)) return enqueue(source, command, chain);
+        CommandResult.Recorder rec = new CommandResult.Recorder();
+        CommandSource tracked = source.withCallback(rec, ResultCallback::chain);
+        return enqueue(tracked, command, chain).whenComplete((v, ex) -> {
+            CommandResult r = rec.snapshot();
+            org.domi.furnace.api.entity.Player who = tracked.entity() instanceof org.domi.furnace.server.entity.Player p ? server.plugins().player(p) : null;
+            server.events().call(new org.domi.furnace.api.event.server.CommandExecutedEvent(tracked.getTextName(), who, command, ex == null && r.success(), r.result()));
+        });
+    }
+
+    private CompletableFuture<Void> enqueue(CommandSource source, String command, ContextChain<CommandSource> chain) {
         return queue.enqueue(source, command,
                 ctx -> ExecutionContext.queueInitialCommandExecution(ctx, command, chain, source, ResultCallback.EMPTY));
     }
@@ -164,24 +175,46 @@ public final class Commands {
         throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.dispatcherUnknownArgument().createWithContext(parse.getReader());
     }
 
-    /** 바닐라 finishParsing 의 실패 표시: 사유 + "...입력<빨간 밑줄 나머지>[HERE]". */
-    private static void sendSyntaxFailure(CommandSource source, CommandSyntaxException e, String command) {
-        source.sendFailure(e.getRawMessage());
+    /**
+     * 바닐라 finishParsing 의 실패 표시: 사유 + "...입력<빨간 밑줄 나머지>[HERE]" Paper 처럼 한 문구(줄바꿈으로 이음)로
+     * 보낸다. UnknownCommandEvent 구독자가 있으면 그 문구를 이벤트에 거친다(처리기가 null 로 바꾸면 보내지 않는다).
+     */
+    private void sendSyntaxFailure(CommandSource source, CommandSyntaxException e, String command) {
+        Text context = null;
         if (e.getInput() != null && e.getCursor() >= 0) {
             int i = Math.min(e.getInput().length(), e.getCursor());
-            Text context = Text.empty().color(org.domi.furnace.api.text.NamedTextColor.GRAY).clickEvent(new org.domi.furnace.api.text.ClickEvent(org.domi.furnace.api.text.ClickEvent.Action.SUGGEST_COMMAND, "/" + command));
+            context = Text.empty().color(org.domi.furnace.api.text.NamedTextColor.GRAY).clickEvent(new org.domi.furnace.api.text.ClickEvent(org.domi.furnace.api.text.ClickEvent.Action.SUGGEST_COMMAND, "/" + command));
             if (i > 10) context = context.append(Text.text("..."));
             context = context.append(Text.text(e.getInput().substring(Math.max(0, i - 10), i)));
             if (i < e.getInput().length()) {
                 context = context.append(Text.text(e.getInput().substring(i)).color(org.domi.furnace.api.text.NamedTextColor.RED).decoration(org.domi.furnace.api.text.TextDecoration.UNDERLINED, true));
             }
             context = context.append(Text.translatable("command.context.here").color(org.domi.furnace.api.text.NamedTextColor.RED).decoration(org.domi.furnace.api.text.TextDecoration.ITALIC, true));
-            source.sendFailure(context);
         }
+        // Paper 와 같게 한 문구(사유 + 줄바꿈 + 문맥)로 보낸다. 이벤트는 구독자가 있을 때만 만든다
+        Text message = Text.empty().color(org.domi.furnace.api.text.NamedTextColor.RED).append(e.getRawMessage());
+        if (context != null) message = message.append(Text.text("\n")).append(context);
+        Text out = server.events().hasSubscribers(org.domi.furnace.api.event.server.UnknownCommandEvent.class)
+                ? server.gameEvents().unknownCommand(source, command, message) : message;
+        if (out != null) source.sendFailure(out);
     }
 
     /** 플레이어가 쓸 수 있는 노드만 담은 명령 트리를 보낸다. */
     public void sendCommands(Player player) {
+        // Paper: 트리는 비동기 스레드에서 만들고 PlayerCommandSendEvent 는 메인 스레드에서 — 네트워크·비동기 스레드에서 불렀으면 전역 스레드로 넘긴다
+        var events = server.events();
+        if (!server.scheduler().isTickThread()
+                && (events.hasSubscribers(org.domi.furnace.api.event.player.PlayerCommandSendEvent.class)
+                || events.hasSubscribers(org.domi.furnace.api.event.player.AsyncPlayerSendCommandsEvent.class))) {
+            try {
+                server.scheduler().global().execute(() -> {
+                    if (!player.isDisconnected()) player.send(treeFor(CommandSource.player(server, player)));
+                });
+                return;
+            } catch (java.util.concurrent.RejectedExecutionException closed) {
+                // 서버가 멈추는 중 — 이 스레드에서 보낸다
+            }
+        }
         player.send(treeFor(CommandSource.player(server, player)));
     }
 

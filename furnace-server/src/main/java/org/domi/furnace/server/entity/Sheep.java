@@ -18,6 +18,14 @@ import org.domi.furnace.server.net.protocol.play.SetEntityData;
 public class Sheep extends Animal {
     public static final int DATA_WOOL_ID = EntityDataIds.Sheep_DATA_WOOL_ID;
     private EatBlockGoal eatBlockGoal;
+    /** 바닐라 eatAnimationTick: 풀 뜯기 목표의 남은 틱(매 틱 옮겨 적는다). */
+    public int eatAnimationTick;
+
+    @Override
+    protected void customServerAiStep() {
+        eatAnimationTick = eatBlockGoal.getEatAnimationTick();
+        super.customServerAiStep();
+    }
 
     /** 염료 섞기 레시피(순서 무관 2칸): 바닐라 crafting_shapeless 중 재료 2개짜리. */
     private static final Map<Long, DyeColor> MIX = Map.of(
@@ -98,6 +106,7 @@ public class Sheep extends Animal {
 
     /** Sheep.ate: Mob.ate(eat 게임 이벤트) 뒤 양털이 다시 자란다(아기는 나이 -60 으로 앞당긴다). */
     private void ate() {
+        if (!level.gameEvents().sheepRegrowWool(this)) return;   // SheepRegrowWoolEvent
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.EAT);
         setSheared(false);
         if (isBaby()) ageUp(60);
@@ -107,6 +116,7 @@ public class Sheep extends Animal {
     public boolean interact(Player p, int hand, ItemStack held, org.domi.furnace.server.world.Region region) {
         if (!held.isEmpty() && ItemTools.itemName(held).equals("minecraft:shears")) {
             if (readyForShearing()) {
+                if (!level.gameEvents().playerShearEntity(p, this, held, hand)) return false;
                 shear("players");
                 gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.SHEAR, p);   // 바닐라: shear 뒤 플레이어가 원인
                 var inv = p.inventory();
@@ -118,15 +128,42 @@ public class Sheep extends Animal {
             }
             return false;
         }
+        // Mob.checkAndHandleImportantInteractions 의 아이템 상호작용(DyeItem.interactLivingEntity): 내가 맨 끈 풀기가 먼저
+        if (!held.isEmpty() && ItemTools.itemName(held).endsWith("_dye") && getLeashHolder() != p && dye(p, hand, held)) return true;
         return super.interact(p, hand, held, region);
     }
 
-    public void shear(String source) {
+    /** 바닐라 DyeItem.interactLivingEntity(+Paper SheepDyeWoolEvent): 살아 있고 깎이지 않았고 색이 다를 때만. 크리에이티브는 염료가 안 줄어든다. */
+    private boolean dye(Player p, int hand, ItemStack held) {
+        String n = ItemTools.itemName(held);
+        DyeColor dye = null;
+        for (DyeColor c : DyeColor.values()) if (n.equals("minecraft:" + c.key() + "_dye")) dye = c;
+        if (dye == null || !isAlive() || isSheared() || getColor() == dye) return false;
+        var inv = p.inventory();
+        PlayerActor actor = new PlayerActor(p, hand == 0 ? held : ItemStack.EMPTY, hand == 1 ? held : ItemStack.EMPTY, 0);
+        level.playSound(actor, this, "item.dye.use", "players", 1.0F, 1.0F);
+        int color = level.gameEvents().sheepDyeWool(p, this, dye.id());
+        if (color < 0) return false;   // Paper: 취소하면 PASS(소리는 이미 났다)
+        setColor(DyeColor.byId(color));
+        if (!p.vitals().isCreative()) inv.set(hand == 0 ? inv.heldWindowSlot() : 45, held.withCount(held.count() - 1));
+        return true;
+    }
+
+    public void shear(String source) { shear(source, defaultDrops()); }
+
+    /** 깎으면 나오는 양털 1~3개(개체 난수를 쓴다). */
+    java.util.List<ItemStack> defaultDrops() {
+        int n = 1 + random.nextInt(3);
+        var out = new java.util.ArrayList<ItemStack>(n);
+        for (int i = 0; i < n; i++) out.add(new ItemStack(ItemContext.id("minecraft:item", getColor().key() + "_wool"), 1));
+        return out;
+    }
+
+    void shear(String source, java.util.List<ItemStack> drops) {
         level.playSound(null, this, "entity.sheep.shear", source, 1.0F, 1.0F);
         setSheared(true);
-        int n = 1 + random.nextInt(3);
-        for (int i = 0; i < n; i++) {
-            ItemEntity ie = spawnAtLocation(new ItemStack(ItemContext.id("minecraft:item", getColor().key() + "_wool"), 1));
+        for (ItemStack drop : drops) {
+            ItemEntity ie = spawnAtLocation(drop);
             if (ie != null) {
                 ie.setDeltaMovement(ie.vx() + (random.nextFloat() - random.nextFloat()) * 0.1F, ie.vy() + random.nextFloat() * 0.05F,
                         ie.vz() + (random.nextFloat() - random.nextFloat()) * 0.1F);

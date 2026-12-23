@@ -109,7 +109,7 @@ public final class Regionizer {
         this.tickNanos = tickNanos;
         if (STATS) log.info(Lang.t("world.tickstats-on"));
         // 차원마다 작업 스레드가 따로다(오버월드 furnace-region-N, 네더 furnace-region-the_nether-N …)
-        String dim = world.dimensionType() == DimensionType.OVERWORLD ? "" : world.dimension().substring(world.dimension().indexOf(':') + 1) + "-";
+        String dim = world.dimensionType().sameLevel(DimensionType.OVERWORLD) ? "" : world.dimension().substring(world.dimension().indexOf(':') + 1) + "-";
         this.pool = new SharedScheduler(threads, "furnace-region-" + dim);
         this.ownsPool = true;
         pool.register(this);
@@ -393,7 +393,7 @@ public final class Regionizer {
      * 결과를 기다리는 쪽이 있는 작업(World#submitAtChunk 등). region 이 닫혀 돌지 못한 채 버려지면 {@link #reject} 로 그 쪽에 알린다 —
      * 닫힌 월드(임시 월드 등)의 작업을 기다리다 영영 멈추지 않게.
      */
-    interface Rejectable {
+    public interface Rejectable {
         void reject(Throwable why);
     }
 
@@ -604,11 +604,14 @@ public final class Regionizer {
      * 살아 있는 region 마다 한 번씩 작업(저장·종료 정리). 그 region 큐에 바로 넣는다 — 합쳐지면 흡수한 쪽에서 돌고,
      * 돌기 전에 나뉘면 나뉜 조각마다 한 번씩 돈다(future 는 모든 조각이 끝나야 완료).
      */
-    List<java.util.concurrent.CompletableFuture<Void>> forEachRegion(java.util.function.Consumer<Region> task) {
+    List<java.util.concurrent.CompletableFuture<Void>> forEachRegion(java.util.function.Consumer<Region> task) { return forEachRegion(r -> true, task); }
+
+    private List<java.util.concurrent.CompletableFuture<Void>> forEachRegion(java.util.function.Predicate<Region> which, java.util.function.Consumer<Region> task) {
         List<java.util.concurrent.CompletableFuture<Void>> out = new ArrayList<>();
         lock.lock();
         try {
             for (Region r : regions) {
+                if (!which.test(r)) continue;
                 long sk = r.sections.isEmpty() ? 0 : r.sections.iterator().next();
                 RegionWide w = new RegionWide(task);
                 boolean command = CommandDrainGate.inScope();
@@ -621,6 +624,38 @@ public final class Regionizer {
             lock.unlock();
         }
         return out;
+    }
+
+    /** {@link #forEachRegion} 과 같되 이 스레드가 이미 가진 region 은 그 자리에서 돌린다 — 부른 쪽이 결과를 기다려야 하는 읽기용(남은 region 이 없으면 모두 끝난 채 돌려준다). */
+    List<java.util.concurrent.CompletableFuture<Void>> forEachRegionOwnedNow(java.util.function.Consumer<Region> task) {
+        List<Region> mine = new ArrayList<>();
+        List<java.util.concurrent.CompletableFuture<Void>> out;
+        lock.lock();
+        try {
+            for (Region r : regions) if (r.isOwnerThread()) mine.add(r);
+            out = forEachRegion(r -> !mine.contains(r), task);
+        } finally {
+            lock.unlock();
+        }
+        for (Region r : mine) {   // 이 스레드가 가진 동안은 합쳐지거나 나뉘지 않는다
+            RegionWide w = new RegionWide(task);
+            w.accept(r);
+            out.add(w.done);
+        }
+        return out;
+    }
+
+    /** region 마다 그 안의 청크 하나({@link RegionBorrow#claimAll} 이 하나씩 빌린다). */
+    long[] oneChunkPerRegion() {
+        lock.lock();
+        try {
+            return regions.stream().filter(r -> !r.sections.isEmpty()).mapToLong(r -> {
+                long sk = r.sections.iterator().next();
+                return chunkKey(chunkX(sk) << shift, chunkZ(sk) << shift);
+            }).toArray();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /** region 단위 작업: 청크 주인을 따지지 않고 받은 region 에서 돈다. 나누기 때 조각마다 복제된다. */
@@ -796,6 +831,7 @@ public final class Regionizer {
         tickWindows.record(start, took);
         r.tickStarts.record(start);
         r.observedPlayers = r.players().size();
+        r.noteScheduledTicks();
         r.lastTickNanos = took;
         if (took > r.maxTickNanos) r.maxTickNanos = took;
     }
@@ -1532,6 +1568,18 @@ public final class Regionizer {
             lock.unlock();
         }
         return out;
+    }
+
+    /** 이 차원의 예약 틱 수(바닐라 LevelTicks#count) — region 마다 마지막 게임 틱 끝에 잰 값의 합. 아무 스레드. */
+    public int observedScheduledTicks(boolean fluid) {
+        int n = 0;
+        lock.lock();
+        try {
+            for (Region r : regions) n += fluid ? r.observedFluidTicks : r.observedBlockTicks;
+        } finally {
+            lock.unlock();
+        }
+        return n;
     }
 
     /** region 하나의 관측 사본(잠금 안). */

@@ -36,6 +36,31 @@ public final class AdvancementManager {
         this.advancements = Collections.unmodifiableMap(advancements);
     }
 
+    /** 과제 원문 JSON(읽어 받아들인 것만 — NMS ServerAdvancementManager 다리가 Paper 코덱으로 다시 읽는다). 데이터 팩 것 다음 플러그인이 더한 차례. */
+    private final Map<ResourceId, JsonElement> sources = new LinkedHashMap<>();
+    /** 플러그인이 더한 과제(UnsafeValues.loadAdvancement), 더한 차례. */
+    private final Set<ResourceId> added = new LinkedHashSet<>();
+    private volatile org.domi.furnace.server.data.JsonSources sourceView;
+
+    /** 원문 한 벌(이 매니저마다 한 객체 — 다시 읽기·더하기는 새 매니저라 새 객체). */
+    public org.domi.furnace.server.data.JsonSources sources() {
+        var v = sourceView;
+        if (v == null) {
+            synchronized (this) {
+                if ((v = sourceView) == null) {
+                    List<String> order = new ArrayList<>(sources.size());
+                    Map<String, String> json = new LinkedHashMap<>();
+                    for (var e : sources.entrySet()) if (!added.contains(e.getKey())) order.add(e.getKey().toString());
+                    int fromPacks = order.size();
+                    for (ResourceId id : added) order.add(id.toString());
+                    for (var e : sources.entrySet()) json.put(e.getKey().toString(), e.getValue().toString());
+                    sourceView = v = new org.domi.furnace.server.data.JsonSources(List.copyOf(order), fromPacks, Collections.unmodifiableMap(json));
+                }
+            }
+        }
+        return v;
+    }
+
     /** 발전 과제 하나의 네트워크 바이트(바닐라 AdvancementHolder.STREAM_CODEC) — 배치가 끝난 뒤 한 번 만든다. */
     private final Map<ResourceId, byte[]> encoded = new HashMap<>();
 
@@ -104,14 +129,17 @@ public final class AdvancementManager {
             }
         }
         Map<ResourceId, Advancement> all = new LinkedHashMap<>();
+        Map<ResourceId, JsonElement> sources = new LinkedHashMap<>();
         for (var e : prepared.entrySet()) {
             try {
                 all.put(e.getKey(), Advancement.parse(e.getKey(), e.getValue(), regs));
+                sources.put(e.getKey(), e.getValue());
             } catch (RuntimeException ex) {
                 log.error("Parsing error loading custom advancement {}: {}", e.getKey(), ex.getMessage());
             }
         }
         AdvancementManager m = new AdvancementManager(all);
+        m.sources.putAll(sources);
         m.regs = regs;
         m.buildTree();
         for (AdvancementNode root : m.roots) if (root.advancement().display() != null) TreeNodePosition.run(root);
@@ -185,6 +213,37 @@ public final class AdvancementManager {
         nodes.put(a.id(), node);
         if (parent == null) roots.add(node);
         return true;
+    }
+
+    /** 이 매니저의 레지스트리로 과제 JSON 하나를 읽는다(바닐라 Advancement.CODEC). 틀리면 RuntimeException(코덱 오류 문구). */
+    public Advancement parse(ResourceId id, JsonElement json) { return Advancement.parse(id, json, regs); }
+
+    /**
+     * Paper UnsafeValues#loadAdvancement: 과제 하나를 더한 새 매니저(json 은 그 원문). 옛 트리는 같은 순서로 다시 넣어 같은 모양이 되고,
+     * 새 과제는 AdvancementTree.addAll(List.of(과제)) 처럼 넣는다(부모가 없으면 오류 로그, 표에는 남음). 넣었고 뿌리에 화면이 있으면 그 트리 배치를 다시 한다.
+     */
+    public AdvancementManager withAdded(Advancement a, JsonElement json, org.domi.furnace.server.loot.NetworkComponents items) {
+        Map<ResourceId, Advancement> all = new LinkedHashMap<>(advancements);
+        all.put(a.id(), a);
+        AdvancementManager m = new AdvancementManager(all);
+        m.sources.putAll(sources);
+        m.added.addAll(added);
+        m.sources.remove(a.id());
+        m.added.remove(a.id());
+        m.sources.put(a.id(), json);
+        m.added.add(a.id());
+        m.regs = regs;
+        List<Advancement> old = new ArrayList<>(advancements.values());
+        while (!old.isEmpty() && old.removeIf(m::tryInsert)) { }   // 옛 고아는 load 때 이미 알렸다
+        if (m.tryInsert(a)) {
+            AdvancementNode root = m.nodes.get(a.id()).root();
+            if (root.advancement().display() != null) TreeNodePosition.run(root);
+        } else {
+            log.error("Couldn't load advancements: {}", List.of(a.id()));
+        }
+        log.info("Loaded {} advancements", m.nodes.size());
+        for (Advancement x : m.advancements.values()) m.encoded.put(x.id(), encode(x, items));
+        return m;
     }
 
     public Advancement get(ResourceId id) { return advancements.get(id); }

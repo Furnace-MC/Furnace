@@ -12,12 +12,52 @@ import org.bukkit.craftbukkit.inventory.CraftInventoryPlayer;
 @org.bukkit.configuration.serialization.DelegateDeserialization(org.bukkit.craftbukkit.CraftOfflinePlayer.class)
 public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.furnace.compat.paper.FurnacePermissibleSource {
 
+    // 플레이어는 엔티티 상태 손잡이가 없어 LivingEntity 것 대신 플레이어 손잡이를 쓴다.
+    @Override
+    public void setCollidable(boolean collidable) { handle.setCollidable(collidable); }
+
+    @Override
+    public boolean isCollidable() { return handle.isCollidable(); }
+
     private final org.domi.furnace.api.entity.Player handle;
 
     /** 호환 모듈 전용(Compat 캐시가 만든다). 접속마다 새 Furnace 플레이어 핸들이므로 새 CraftPlayer 다. */
     public CraftPlayer(org.domi.furnace.api.entity.Player handle) {
         super(handle);
         this.handle = handle;
+    }
+
+    /**
+     * Paper {@code CraftPlayer(server, entity)}: 플러그인이 만든 {@code ServerPlayer} 하위 객체의 Bukkit 쪽을 플러그인 하위 클래스로 만든다. 월드 밖
+     * 플레이어면 이 객체가 그 플레이어의 CraftPlayer 가 된다(이벤트의 플레이어 칸·{@code getBukkitEntity} 도 이것).
+     */
+    public CraftPlayer(org.bukkit.craftbukkit.CraftServer server, net.minecraft.server.level.ServerPlayer entity) {
+        super(server, entity);
+        this.handle = (org.domi.furnace.api.entity.Player) super.furnaceHandle();
+        if (entity.furnaceOutsideWorld()) {
+            ((CraftPlayer) entity.furnaceBukkitRaw()).clearPermissionState();   // 앞 객체와 equals 가 같아 구독 칸을 함께 쓴다 — 걷고 다시 셈한다
+            Compat.adoptDetachedPlayer(this);
+            recalculatePermissions();
+        }
+    }
+
+    /**
+     * Paper {@code setExtraData}: 저장 태그에 CraftBukkit·Paper 묶음(처음·마지막 접속, 마지막 이름, 죽음 경험치)을 넣는다. 플러그인이 재정의한다.
+     * 이미 있는 묶음에는 그 키들만 덧쓴다.
+     */
+    public void setExtraData(net.minecraft.nbt.CompoundTag tag) {
+        var extra = net.minecraft.nbt.CompoundTag.fromFurnace(org.domi.furnace.compat.nms.NmsPlayerFiles.port().extraData(handle));
+        for (String k : extra.getAllKeys()) {
+            var into = tag.getCompound(k);
+            var from = extra.getCompound(k);
+            for (String key : from.getAllKeys()) into.put(key, from.get(key));
+            tag.put(k, into);
+        }
+    }
+
+    /** Paper {@code readExtraData}: 저장 태그의 처음·마지막 접속과 죽음 경험치를 읽는다. */
+    public void readExtraData(net.minecraft.nbt.CompoundTag tag) {
+        org.domi.furnace.compat.nms.NmsPlayerFiles.port().loadExtraData(handle, tag.furnace());
     }
 
     @Override
@@ -115,6 +155,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
         return sp;
     }
 
+    /** Paper {@code CraftPlayer#getProfile}: 서버 플레이어의 GameProfile(바닐라 {@code getGameProfile} 과 같은 객체). */
+    public com.mojang.authlib.GameProfile getProfile() { return getHandle().getGameProfile(); }
+
     @Override
     protected net.minecraft.world.entity.Entity createHandle() { return new net.minecraft.server.level.ServerPlayer(this); }
 
@@ -122,6 +165,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
 
     @Override
     public org.bukkit.inventory.Inventory getEnderChest() {
+        if (furnaceOutsideWorld()) return super.getEnderChest();
         var e = enderChest;
         if (e == null) enderChest = e = new org.bukkit.craftbukkit.inventory.CraftInventory(furnaceHandle().enderChest(),
                 org.bukkit.event.inventory.InventoryType.ENDER_CHEST, () -> this);
@@ -132,6 +176,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
 
     @Override
     public org.bukkit.inventory.PlayerInventory getInventory() {
+        if (furnaceOutsideWorld()) return super.getInventory();
         CraftInventoryPlayer i = inventory;
         if (i == null) inventory = i = new CraftInventoryPlayer(this);
         return i;
@@ -149,12 +194,15 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     @Override
     public org.bukkit.inventory.InventoryView openInventory(org.bukkit.inventory.Inventory inventory) {
         java.util.Objects.requireNonNull(inventory, "inventory");
+        if (furnaceOutsideWorld()) return null;   // Paper: connection 이 null 이면 null
         return org.bukkit.craftbukkit.inventory.CraftInventoryCustom.open(this, inventory);
     }
 
     @Override
     public void openInventory(org.bukkit.inventory.InventoryView view) {
         com.google.common.base.Preconditions.checkArgument(this.equals(view.getPlayer()), "InventoryView must belong to the opening player");
+        if (furnaceOutsideWorld()) return;
+        if (org.domi.furnace.compat.paper.LazyMenuView.openIfLazy(view)) return;   // MenuType#create 의 아직 열리지 않은 창
         // Paper: 지금 창을 OPEN_NEW 로 닫고(열기가 알아서 바꿈) 그 창의 위 인벤토리를 그 창의 제목으로 연다
         org.bukkit.inventory.InventoryView opened = org.bukkit.craftbukkit.inventory.CraftInventoryCustom.open(this, view.getTopInventory());
         String title = view.getTitle();
@@ -171,6 +219,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     @Override
     public org.bukkit.inventory.InventoryView openMerchant(org.bukkit.inventory.Merchant merchant, boolean force) {
         java.util.Objects.requireNonNull(merchant, "merchant");
+        if (furnaceOutsideWorld()) return null;
         org.domi.furnace.api.inventory.MerchantLink link;
         boolean opened;
         String title = org.bukkit.event.inventory.InventoryType.MERCHANT.getDefaultTitle();
@@ -196,10 +245,15 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     }
 
     @Override
-    public void closeInventory() { handle.closeContainer(); }
+    public void closeInventory() {
+        if (furnaceOutsideWorld()) super.closeInventory();
+        else handle.closeContainer();
+    }
 
     @Override
-    public org.bukkit.inventory.InventoryView getOpenInventory() { return org.bukkit.craftbukkit.inventory.CraftInventoryCustom.openView(this); }
+    public org.bukkit.inventory.InventoryView getOpenInventory() {
+        return furnaceOutsideWorld() ? super.getOpenInventory() : org.bukkit.craftbukkit.inventory.CraftInventoryCustom.openView(this);
+    }
 
     @Override
     public String getName() { return handle.name(); }
@@ -579,6 +633,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     @Override public void setSleepingIgnored(boolean isSleeping) { handle.setSleepingIgnored(isSleeping); }
 
     @Override public double getHealthScale() { return handle.healthScale(); }
+    /** Paper: 화면에 보일 체력(배율을 켰으면 배율로). */
+    public float getScaledHealth() { return (float) (isHealthScaled() ? getHealth() * getHealthScale() / getMaxHealth() : getHealth()); }
+
     @Override public boolean isHealthScaled() { return handle.isHealthScaled(); }
 
     @Override
@@ -588,6 +645,39 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     }
 
     @Override public void setHealthScaled(boolean scale) { handle.setHealthScaled(scale); }
+
+    /** Paper: 비율을 켠 플레이어에게 최대 체력 속성을 비율 값으로 바꿔 속성 묶음과 체력을 다시 보낸다(서버가 한 번에 한다). */
+    public void updateScaledHealth() { handle.updateScaledHealth(); }
+
+    /** Paper: 보낼 속성 묶음에서 최대 체력을 빼고, 비율이면 비율 값(아니면 진짜 최대 체력)으로 새 최대 체력 속성을 넣는다. 비율 꺼짐·강제 아님이면 그대로. */
+    public void injectScaledMaxHealth(java.util.Collection<net.minecraft.world.entity.ai.attributes.AttributeInstance> collection, boolean force) {
+        if (!isHealthScaled() && !force) return;
+        for (var attribute : collection) {
+            if (attribute.getAttribute() == net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH) {
+                collection.remove(attribute);
+                break;
+            }
+        }
+        var dummy = new net.minecraft.world.entity.ai.attributes.AttributeInstance(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH, attribute -> {});
+        double healthMod = isHealthScaled() ? getHealthScale() : getMaxHealth();
+        if (healthMod >= Float.MAX_VALUE || healthMod <= 0) {
+            healthMod = 20; // Reset health
+            getServer().getLogger().warning(getName() + " tried to crash the server with a large health attribute");
+        }
+        dummy.setBaseValue(healthMod);
+        collection.add(dummy);
+    }
+
+    /** Paper: 바닐라 상대 이동 표시를 API 상대 표시로 바꾼다(위치 X·Y·Z, 각도 X_ROT=PITCH·Y_ROT=YAW). */
+    public static io.papermc.paper.entity.TeleportFlag.Relative toApiRelativeFlag(net.minecraft.world.entity.RelativeMovement relativeMovement) {
+        // enum switch 는 합성 클래스(CraftPlayer$N)를 만들어 Paper 의 익명 클래스 번호와 어긋나므로 비교로 쓴다.
+        if (relativeMovement == net.minecraft.world.entity.RelativeMovement.X) return io.papermc.paper.entity.TeleportFlag.Relative.X;
+        if (relativeMovement == net.minecraft.world.entity.RelativeMovement.Y) return io.papermc.paper.entity.TeleportFlag.Relative.Y;
+        if (relativeMovement == net.minecraft.world.entity.RelativeMovement.Z) return io.papermc.paper.entity.TeleportFlag.Relative.Z;
+        if (relativeMovement == net.minecraft.world.entity.RelativeMovement.X_ROT) return io.papermc.paper.entity.TeleportFlag.Relative.PITCH;
+        if (relativeMovement == net.minecraft.world.entity.RelativeMovement.Y_ROT) return io.papermc.paper.entity.TeleportFlag.Relative.YAW;
+        throw new MatchException(null, null);
+    }
 
     /** Paper unlistedEntities: 이 플레이어의 탭 목록에서 뺀 플레이어. */
     private final java.util.Set<java.util.UUID> unlistedEntities = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -693,6 +783,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
 
     @Override
     public void setGameMode(GameMode mode) {
+        if (furnaceOutsideWorld()) return;   // Paper: 접속 처리기가 없으면 아무것도 하지 않는다
         handle.setGameMode(org.domi.furnace.api.entity.GameMode.valueOf(mode.name()));
     }
 
@@ -788,6 +879,18 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
         // 선 이름("bungeecord:main")으로 바꿔 찾는다 — getListeningPluginChannels().contains(channel) 과 같은 결과, 집합을 만들지 않는다
         String wire = org.bukkit.plugin.messaging.StandardMessenger.validateAndCorrectChannel(channel);
         if (handle.listeningPluginChannels().contains(wire)) handle.sendPluginMessage(wire, message);
+    }
+
+    /** Paper CraftPlayer.addChannel — 클라이언트가 알리지 않은 채널도 듣는 것으로 친다(채널 128개를 넘으면 IllegalStateException). */
+    public void addChannel(String channel) {
+        com.google.common.base.Preconditions.checkState(System.getProperty("paper.disableChannelLimit") != null
+                || handle.listeningPluginChannels().size() < 128, "Cannot register channel. Too many channels registered!");
+        handle.addListeningPluginChannel(org.bukkit.plugin.messaging.StandardMessenger.validateAndCorrectChannel(channel));
+    }
+
+    /** Paper CraftPlayer.removeChannel. */
+    public void removeChannel(String channel) {
+        handle.removeListeningPluginChannel(org.bukkit.plugin.messaging.StandardMessenger.validateAndCorrectChannel(channel));
     }
 
     /** 클라이언트가 minecraft:register 로 알린 채널(Bukkit 이름 — "bungeecord:main" 은 "BungeeCord", Bukkit 이 받지 않는 이름은 뺀다). */
@@ -946,6 +1049,12 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
 
     @Override
     public boolean canSee(org.bukkit.entity.Entity entity) { return equals(entity) || handle.canSee(furnace(entity)); }
+
+    /** CraftBukkit: 그 UUID 의 접속자가 보이는가. 접속 안 했으면 false. */
+    public boolean canSeePlayer(java.util.UUID uuid) {
+        Player other = getServer().getPlayer(uuid);
+        return other != null && canSee(other);
+    }
 
     // ---- Adventure Audience(Paper CraftPlayer 와 같은 몸통·같은 패킷 순서). 접속이 없으면 아무 일도 없다
 
@@ -1439,7 +1548,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     @Override
     public void sendRawMessage(java.util.UUID sender, String message) {
         if (message == null) throw new IllegalArgumentException("message cannot be null");   // CraftPlayer 와 같다
-        handle.sendMessage(Compat.message(message));
+        for (var line : Compat.messageLines(message)) handle.sendMessage(line);
     }
 
     @Override
@@ -1473,10 +1582,23 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     }
 
     @Override
-    public void sendHurtAnimation(float yaw) {
+    public void sendHurtAnimation(float yaw) { sendHurtAnimation(yaw, this); }
+
+    /** Paper: target 이 맞는 흔들림을 이 플레이어에게만. */
+    public void sendHurtAnimation(float yaw, org.bukkit.entity.Entity target) {
         if (!handle.isOnline()) return;
-        handle.sendPacket(new org.domi.furnace.api.packet.clientbound.ClientboundHurtAnimationPacket(getEntityId(), yaw));
+        handle.sendPacket(new org.domi.furnace.api.packet.clientbound.ClientboundHurtAnimationPacket(target.getEntityId(), yaw + 90.0F));
     }
+
+    @Override
+    public void sendEntityEffect(org.bukkit.EntityEffect effect, org.bukkit.entity.Entity target) {
+        if (!handle.isOnline() || !effect.isApplicableTo(target)) return;
+        handle.sendPacket(new org.domi.furnace.api.packet.clientbound.ClientboundEntityEventPacket(target.getEntityId(), effect.getData()));
+    }
+
+    /** Paper: 고개만 돌리는 패킷(그 방향의 먼 곳을 눈으로 보게 한다). */
+    @Override
+    public void setRotation(float yaw, float pitch) { handle.setRotation(yaw, pitch); }
 
     @Override
     public void sendBlockDamage(org.bukkit.Location loc, float progress) { sendBlockDamage(loc, progress, getEntityId()); }
@@ -1622,11 +1744,17 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
 
     /** Paper saveData: 플레이어 파일(통계·발전 과제 빼고)을 쓰고 돌아온다 — 돌아온 뒤 파일을 읽어도 지금 상태다. */
     @Override
-    public void saveData() { await(handle.saveData(), "saveData"); }
+    public void saveData() {
+        if (furnaceOutsideWorld()) org.domi.furnace.compat.nms.NmsPlayerFiles.save(getHandle());
+        else await(handle.saveData(), "saveData");
+    }
 
     /** Paper loadData: 플레이어 파일을 다시 읽어 입히고 돌아온다(파일이 없으면 그대로). */
     @Override
-    public void loadData() { await(handle.loadData(), "loadData"); }
+    public void loadData() {
+        if (furnaceOutsideWorld()) org.domi.furnace.compat.nms.NmsPlayerFiles.load(getHandle());
+        else await(handle.loadData(), "loadData");
+    }
 
     /** 소유 스레드·IO 로 넘긴 일을 Paper 처럼 끝날 때까지(10초) 기다린다. */
     private static <T> T await(java.util.concurrent.CompletableFuture<T> f, String what) {
@@ -1658,7 +1786,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
         return out;
     }
 
-    @Override public boolean isChunkSent(long chunkKey) { return handle.sentChunkKeys().contains(chunkKey); }
+    @Override public boolean isChunkSent(long chunkKey) { return handle.hasSentChunk((int) chunkKey, (int) (chunkKey >> 32)); }
 
     @Override public int getExpCooldown() { return handle.expCooldown(); }
 
@@ -1881,6 +2009,18 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     // ---- 불·명령 태그(플레이어는 상태 손잡이가 없어 Furnace Player 로)
 
     @Override
+    public boolean isInvulnerable() { return handle.isInvulnerable(); }
+
+    @Override
+    public void setInvulnerable(boolean flag) { handle.setInvulnerable(flag); }
+
+    @Override
+    public boolean isGlowing() { return handle.isGlowing(); }
+
+    @Override
+    public void setGlowing(boolean flag) { handle.setGlowingTag(flag); }
+
+    @Override
     public int getFireTicks() { return handle.fireTicks(); }
 
     @Override
@@ -1899,7 +2039,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     public org.bukkit.advancement.AdvancementProgress getAdvancementProgress(org.bukkit.advancement.Advancement advancement) {
         com.google.common.base.Preconditions.checkArgument(advancement != null, "advancement");
         var craft = (org.bukkit.craftbukkit.advancement.CraftAdvancement) advancement;
-        var progress = org.domi.furnace.compat.paper.Compat.furnace().advancements().progress(handle, craft.key());
+        var progress = org.domi.furnace.compat.paper.Compat.furnace().advancements().progress(handle, craft.getKey().toString());
         com.google.common.base.Preconditions.checkState(progress != null, "advancement %s has no progress for %s", craft.key(), getName());
         return new org.bukkit.craftbukkit.advancement.CraftAdvancementProgress(craft, handle, progress);
     }
@@ -1983,7 +2123,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
 
     /** block_entity_data: 사본 NBT 에서 위치·영속 데이터·종류 표지를 뺀 갱신 태그(Paper getUpdatePacket). 패킷이 없는 종류면 보내지 않는다. */
     private void sendTileData(int x, int y, int z, org.bukkit.craftbukkit.block.CraftBlockEntityState tile) {
-        org.domi.furnace.api.nbt.NbtCompound tag = tile.getSnapshotNBT();
+        org.domi.furnace.api.nbt.NbtCompound tag = tile.furnaceSnapshotCopy();
         String type = tag.contains("id") ? tag.getString("id") : null;
         if (type == null || !TILES_WITH_UPDATE_PACKET.contains(type)) return;
         for (String k : new String[] {"id", "x", "y", "z", "PublicBukkitValues", "components", "SpawnPotentials"}) tag.remove(k);

@@ -60,7 +60,9 @@ public class SnowGolem extends AbstractGolem implements RangedAttackMob {
     protected void aiStep() {
         super.aiStep();
         Pos pos = blockPosition();
-        if (BiomeTags.is(level.biomeAt(pos.x(), pos.y(), pos.z()), "minecraft:snow_golem_melts")) hurt(new Damage("on_fire", true, false, false), 1.0F);
+        if (BiomeTags.is(level.biomeAt(pos.x(), pos.y(), pos.z()), "minecraft:snow_golem_melts")) {
+            org.domi.furnace.server.entity.damage.DamageContext.run(org.domi.furnace.server.entity.damage.DamageContext.Extras.flags(org.domi.furnace.server.entity.damage.DamageContext.MELTING), () -> hurt(new Damage("on_fire", true, false, false), 1.0F));   // Paper melting()
+        }
         if (!level.gameRule("mobGriefing")) return;
         int snow = B.defaultState(B.id("minecraft:snow"));
         for (int i = 0; i < 4; i++) {
@@ -68,7 +70,7 @@ public class SnowGolem extends AbstractGolem implements RangedAttackMob {
             int by = (int) Math.floor(y());
             int bz = (int) Math.floor(z() + (i / 2 % 2 * 2 - 1) * 0.25F);
             Pos p = new Pos(bx, by, bz);
-            if (B.isAir(level.getBlockState(p)) && B.behavior(snow).canSurvive(snow, level, p)) level.setBlock(p, snow, 3);
+            if (B.isAir(level.getBlockState(p)) && B.behavior(snow).canSurvive(snow, level, p) && B.formBy(level, p, snow, this)) level.gameEventFrom("minecraft:block_place", p, this, snow);
         }
     }
 
@@ -89,6 +91,7 @@ public class SnowGolem extends AbstractGolem implements RangedAttackMob {
     @Override
     public boolean interact(Player p, int hand, ItemStack held, org.domi.furnace.server.world.Region region) {
         if (!held.isEmpty() && ItemTools.itemName(held).equals("minecraft:shears") && readyForShearing()) {
+            if (!level.gameEvents().playerShearEntity(p, this, held, hand)) return false;
             shear("players");
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.SHEAR, p);   // 바닐라: shear 뒤 플레이어가 원인
             hurtHeldItem(p, hand, held, 1);
@@ -97,10 +100,14 @@ public class SnowGolem extends AbstractGolem implements RangedAttackMob {
         return false;
     }
 
-    public void shear(String source) {
+    public void shear(String source) { shear(source, defaultDrops()); }
+
+    java.util.List<ItemStack> defaultDrops() { return java.util.List.of(new ItemStack(ItemContext.id("minecraft:item", "carved_pumpkin"), 1)); }
+
+    void shear(String source, java.util.List<ItemStack> drops) {
         level.playSound(null, this, "entity.snow_golem.shear", source, 1.0F, 1.0F);
         setPumpkin(false);
-        spawnAtLocation(new ItemStack(ItemContext.id("minecraft:item", "carved_pumpkin"), 1), 1.7F);
+        for (ItemStack drop : drops) spawnAtLocation(drop, 1.7F);
     }
 
     public boolean readyForShearing() { return isAlive() && hasPumpkin(); }

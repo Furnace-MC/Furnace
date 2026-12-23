@@ -33,6 +33,7 @@ public final class RegionLevel extends ChunkLevel {
         this.world = world;
         this.minY = world.dimensionType().minY();
         this.maxY = world.dimensionType().maxY();
+        this.voidAir = blocks.defaultState("minecraft:void_air");
         this.chest = blocks.block("minecraft:chest");
         this.trappedChest = blocks.block("minecraft:trapped_chest");
     }
@@ -46,10 +47,10 @@ public final class RegionLevel extends ChunkLevel {
     @Override
     public boolean isOwnerThread() { return region.isOwnerThread(); }
 
-    /** 엔티티 틱 청크(바닐라 canPositionTick): 이 region 이 가진 로드된 청크이고 서버 시야 거리·엔티티 틱 티켓 안(Region.naturalSpawningAllowed). */
+    /** 엔티티 틱 청크(바닐라 canPositionTick): 이 region 이 가진 로드된 청크이고 서버 시야 거리·엔티티 틱 티켓 안(Region.naturalSpawningAllowed)이며 둘레 2 청크가 올라와 그 단계에 올랐다. */
     @Override
     public boolean isNaturalSpawningAllowed(int chunkX, int chunkZ) {
-        return chunk(chunkX, chunkZ) != null && region.naturalSpawningAllowed(chunkX, chunkZ);
+        return chunk(chunkX, chunkZ) != null && region.naturalSpawningAllowed(chunkX, chunkZ) && region.readyLevel(chunkX, chunkZ) >= 3;
     }
 
     @Override
@@ -64,6 +65,21 @@ public final class RegionLevel extends ChunkLevel {
             cacheCol[i] = c;
         }
         return c;
+    }
+
+    @Override
+    public int getBlockState(int x, int y, int z) {
+        ChunkColumn c = y < minY || y >= maxY ? null : chunk(x >> 4, z >> 4);
+        return c == null ? voidAir : c.getBlock(x & 15, y, z & 15);
+    }
+
+    /** 청크를 한 번만 찾는다(기본 구현은 있는지 묻고 읽느라 두 번 찾는다). */
+    @Override
+    public int getBlockStateIfLoaded(Pos pos) {
+        int y = pos.y();
+        if (y < minY || y >= maxY) return voidAir;
+        ChunkColumn c = chunk(pos.x() >> 4, pos.z() >> 4);
+        return c == null ? -1 : c.getBlock(pos.x() & 15, y, pos.z() & 15);
     }
 
     /** Region 이 쓰는 같은 조회(캐시 경유) — 이 region 소유 로드 청크, 아니면 null. */
@@ -100,6 +116,7 @@ public final class RegionLevel extends ChunkLevel {
 
     // 월드의 차원 타입은 만들 때 정해지고 바뀌지 않는다 — 블록 읽기마다 world → 타입 → 값을 따라가지 않도록 높이 범위를 들고 있는다(X1).
     private final int minY, maxY;
+    private final int voidAir;
 
     @Override public int minBuildHeight() { return minY; }
 
@@ -265,6 +282,9 @@ public final class RegionLevel extends ChunkLevel {
 
     // ------------------------------------------------------------------ 합치기·나누기
 
+    @Override
+    protected boolean hasPlayer(Player p) { return region.ownsPlayer(p); }
+
     void absorbFrom(RegionLevel o) {
         absorb(o);
         for (var e : o.pendingAcks.entrySet()) pendingAcks.merge(e.getKey(), e.getValue(), Math::max);
@@ -331,14 +351,24 @@ public final class RegionLevel extends ChunkLevel {
      * @param entitySectionTicking 그 청크의 엔티티 섹션이 ENTITY_TICKING(시야 거리)인가 — 엔티티 버리기·사라짐 검사
      * @param entityTicking 그 청크의 엔티티가 tick 을 받는가(inEntityTickingRange — 시뮬레이션 거리) — 엔티티 tick·추적
      * @param regionPlayers 이 region 의 플레이어(inRegion 을 만족하는 것과 같다) — 엔티티 활성 범위
+     * @param zones 플러그인 틱 구역(없으면 null): 얼린 구역은 예약 틱·블록 엔티티·엔티티가 /tick freeze 처럼 멈추고(청크 틱은 Region 이 이미 뺐다),
+     *              무작위 틱 속도는 구역 값을 쓴다
      */
     void tickBlocks(long[] tickingChunks, int count, int spawnCount, int capChunkCount, java.util.function.LongPredicate randomTicking,
                     java.util.function.LongPredicate blockTicking, java.util.function.LongPredicate blockEventTicking,
                     java.util.function.LongPredicate entitySectionTicking,
-                    java.util.function.LongPredicate entityTicking, java.util.function.Predicate<Player> inRegion, Iterable<Player> regionPlayers, boolean frozen) {
+                    java.util.function.LongPredicate entityTicking, java.util.function.Predicate<Player> inRegion, Iterable<Player> regionPlayers, boolean frozen,
+                    TickZoneSet zones) {
         clearChunkCache();   // 틱 사이에 합치기·나누기가 있었을 수 있다
+        java.util.function.LongPredicate zoneFrozen = null;
+        if (zones != null && zones.anyFrozen()) {   // 얼린 구역의 청크는 블록 틱 범위 밖처럼 — 예약은 남아 있다가 풀리면 돈다
+            zoneFrozen = zones::frozenAt;
+            java.util.function.LongPredicate inRange = blockTicking, frozenZone = zoneFrozen;
+            blockTicking = k -> inRange.test(k) && !frozenZone.test(k);
+        }
+        java.util.function.LongPredicate blockTickingZ = blockTicking;
         // 예약 틱(·아래 블록 이벤트): 이 region 이 갖지 않은(내려간) 청크의 것은 예전처럼 그대로 돌려 버린다(블록이 달라 아무 일도 없다) — 남겨 두면 쌓이기만 한다.
-        java.util.function.LongPredicate runHere = k -> chunk((int) (k >> 32), (int) k) == null || blockTicking.test(k);
+        java.util.function.LongPredicate runHere = k -> chunk((int) (k >> 32), (int) k) == null || blockTickingZ.test(k);
         if (!frozen) {   // /tick freeze: 예약 틱·습격·청크 틱·스폰은 멈춘다(count 도 0 으로 온다)
             runScheduledTicks(runHere);
             raids().tick();   // 바닐라 ServerLevel.tick: 예약 틱 → 습격 → 청크(스폰·무작위 틱)
@@ -353,13 +383,14 @@ public final class RegionLevel extends ChunkLevel {
                 spawnState = org.domi.furnace.server.entity.spawn.NaturalSpawner.createState(capChunkCount, entities().tickSnapshot(), this, world.spawnPolicy());
             }
             boolean spawnPassives = gameTime() % 400L == 0L;
+            java.util.function.LongPredicate spawnNear = frozen || !gameEvents().listensNaturalSpawn() ? null : naturalSpawnNear(gameEvents(), regionPlayers, world.viewDistance());
             for (int i = 0; i < count; i++) {
                 long k = tickingChunks[i];
                 int cx = Regionizer.chunkX(k), cz = Regionizer.chunkZ(k);
-                if (spawnState != null && i < spawnCount && withinBorder(new org.domi.furnace.server.block.Pos(cx * 16 + 8, 64, cz * 16 + 8))) {
+                if (spawnState != null && i < spawnCount && (spawnNear == null || spawnNear.test(k)) && withinBorder(new org.domi.furnace.server.block.Pos(cx * 16 + 8, 64, cz * 16 + 8))) {
                     org.domi.furnace.server.entity.spawn.NaturalSpawner.spawnForChunk(this, cx, cz, spawnState, spawnAnimals, spawnMonsters, spawnPassives);
                 }
-                if (randomTicking.test(k)) tickChunk(cx, cz, speed);   // ServerLevel.shouldTickBlocksAt
+                if (randomTicking.test(k)) tickChunk(cx, cz, zones == null ? speed : zones.randomTickSpeedAt(cx, cz, speed));   // ServerLevel.shouldTickBlocksAt
             }
             // ServerLevel.tickCustomSpawners: 청크 스폰·틱 뒤 팬텀 등 특수 스포너(doMobSpawning 일 때)
             if (spawnCount > 0 && gameRule("doMobSpawning")) {
@@ -379,7 +410,30 @@ public final class RegionLevel extends ChunkLevel {
         if (world.emptyIdle()) return;   // 바닐라 emptyTime: 플레이어·/forceload 없이 300 틱이 지난 차원은 이 셋을 쉰다(위 예약 틱·블록 이벤트는 돈다)
         world.tickDragonFight(region, this);   // 바닐라 ServerLevel.tick: 엔티티 틱 바로 앞
         activateRange(regionPlayers);   // Spigot ActivationRange.activateEntities(드래곤 전투 뒤, 엔티티 틱 앞)
-        tickEntities(entitySection, entityTick);
+        tickEntities(entitySection, entityTick, zoneFrozen);
         tickBlockEntities(blockTicking);
+    }
+
+    /**
+     * Paper ServerChunkCache.tickChunks: 플레이어마다 PlayerNaturallySpawnCreaturesEvent 를 부르고, 청크 가운데가 그 반경 안인 플레이어가 있을 때만
+     * 스폰한다. 아무도 바꾸지 않았으면 null(늘 하던 128 블록 판정 그대로).
+     */
+    static java.util.function.LongPredicate naturalSpawnNear(org.domi.furnace.server.plugin.GameEvents events, Iterable<Player> players, int viewDistance) {
+        int radius = Math.min(8, viewDistance);
+        java.util.List<double[]> near = new java.util.ArrayList<>();
+        boolean changed = false;
+        for (Player p : players) {
+            int r = events.naturalSpawnRadius(p, radius);
+            changed |= r != radius;
+            if (r < 0 || p.gameMode() == org.domi.furnace.server.world.GameMode.SPECTATOR) continue;
+            double blocks = r == radius ? 128.0 : r * 16.0;
+            near.add(new double[] {p.x(), p.z(), blocks * blocks});
+        }
+        if (!changed) return null;
+        return k -> {
+            double mx = Regionizer.chunkX(k) * 16 + 8, mz = Regionizer.chunkZ(k) * 16 + 8;
+            for (double[] n : near) if ((mx - n[0]) * (mx - n[0]) + (mz - n[1]) * (mz - n[1]) < n[2]) return true;
+            return false;
+        };
     }
 }

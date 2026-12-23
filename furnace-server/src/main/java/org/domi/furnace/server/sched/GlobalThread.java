@@ -45,6 +45,9 @@ public final class GlobalThread implements GlobalScheduler, ThreadOwner, AutoClo
         CompletableFuture.delayedExecutor(1, TimeUnit.MILLISECONDS).execute(() -> {});
     }
 
+    /** 이 전역 스레드(생성자에서 미리 만든다). */
+    public Thread thread() { return thread; }
+
     private static final ThreadLocal<Boolean> GLOBAL = ThreadLocal.withInitial(() -> false);
 
     /** 지금 스레드가 (어느 서버든) 전역 스레드인가 — 명령이 region 에 보내는 작업을 가려낼 때 쓴다. */
@@ -58,6 +61,9 @@ public final class GlobalThread implements GlobalScheduler, ThreadOwner, AutoClo
     /** 전역 스레드에서 region 빌림 구간(RegionBorrow)을 연다. 전역 스레드가 아니면 빈 손잡이(어느 서버의 전역이든 — 빌림은 region 의 차원이 맡는다). */
     @Override
     public RegionAccess openRegionAccess() { return org.domi.furnace.server.world.RegionBorrow.open(); }
+
+    @Override
+    public RegionAccess openRegionAccess(long maxWaitMillis) { return org.domi.furnace.server.world.RegionBorrow.open(maxWaitMillis); }
 
     /** 관측: 실행을 기다리는 작업 수(박동·벽시계 지연처럼 아직 때가 안 된 예약은 세지 않는다). */
     public int queueLength() {

@@ -37,7 +37,7 @@ import org.domi.furnace.compat.paper.UnsupportedFeature;
 
 // Paper 의 CraftMetaItem 처럼 {@code ==: ItemMeta} 로 저장되고 SerializableMeta 가 되읽는다(ItemMetaSerialization)
 @DelegateDeserialization(SerializableMeta.class)
-class CraftMetaItem implements ItemMeta, Damageable, Repairable {
+class CraftMetaItem implements ItemMeta, Damageable, Repairable, org.bukkit.inventory.meta.BlockDataMeta {
 
     ItemStack work;
     final EnumSet<ItemFlag> flags;
@@ -71,6 +71,7 @@ class CraftMetaItem implements ItemMeta, Damageable, Repairable {
         if (w.has(ItemComponents.HIDE_ADDITIONAL_TOOLTIP)) flags.add(ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
         DyedColor dye = w.get(ItemComponents.DYED_COLOR);
         if (dye != null && !dye.showInTooltip()) flags.add(ItemFlag.HIDE_DYE);
+        CraftMetaEnchantedBook.flagsOf(w, flags);
         if (!adventureShows(w, "minecraft:can_break")) flags.add(ItemFlag.HIDE_DESTROYS);
         if (!adventureShows(w, "minecraft:can_place_on")) flags.add(ItemFlag.HIDE_PLACED_ON);
         return create(kind, w, flags, new ItemPdc(stack.persistentData()));
@@ -105,6 +106,23 @@ class CraftMetaItem implements ItemMeta, Damageable, Repairable {
         if (kind == MetaKind.LEATHER_ARMOR) return new CraftMetaLeatherArmor(work, flags, pdc);
         if (kind == MetaKind.POTION) return new CraftMetaPotion(work, flags, pdc);
         if (kind == MetaKind.COLORABLE_ARMOR) return new CraftMetaColorableArmor(work, flags, pdc);
+        if (kind == MetaKind.FIREWORK) return new CraftMetaFirework(work, flags, pdc);
+        if (kind == MetaKind.FIREWORK_EFFECT) return new CraftMetaCharge(work, flags, pdc);
+        if (kind == MetaKind.WRITABLE_BOOK) return new CraftMetaBook(work, flags, pdc);
+        if (kind == MetaKind.WRITTEN_BOOK) return new CraftMetaBookSigned(work, flags, pdc);
+        if (kind == MetaKind.KNOWLEDGE_BOOK) return new CraftMetaKnowledgeBook(work, flags, pdc);
+        if (kind == MetaKind.ENCHANTED) return new CraftMetaEnchantedBook(work, flags, pdc);
+        if (kind == MetaKind.BUNDLE) return new CraftMetaBundle(work, flags, pdc);
+        if (kind == MetaKind.COMPASS) return new CraftMetaCompass(work, flags, pdc);
+        if (kind == MetaKind.CROSSBOW) return new CraftMetaCrossbow(work, flags, pdc);
+        if (kind == MetaKind.SUSPICIOUS_STEW) return new CraftMetaSuspiciousStew(work, flags, pdc);
+        if (kind == MetaKind.SPAWN_EGG) return new CraftMetaSpawnEgg(work, flags, pdc);
+        if (kind == MetaKind.TROPICAL_FISH_BUCKET) return new CraftMetaTropicalFishBucket(work, flags, pdc);
+        if (kind == MetaKind.AXOLOTL_BUCKET) return new CraftMetaAxolotlBucket(work, flags, pdc);
+        if (kind == MetaKind.OMINOUS_BOTTLE) return new CraftMetaOminousBottle(work, flags, pdc);
+        if (kind == MetaKind.MUSIC_INSTRUMENT) return new CraftMetaMusicInstrument(work, flags, pdc);
+        if (kind == MetaKind.SHIELD) return new CraftMetaShield(work, flags, pdc);
+        if (kind == MetaKind.BLOCK_STATE) return new CraftMetaBlockState(work, flags, pdc);
         return new CraftMetaItem(work, flags, pdc);
     }
 
@@ -125,7 +143,8 @@ class CraftMetaItem implements ItemMeta, Damageable, Repairable {
 
         ItemEnchantments ench = r.get(ItemComponents.ENCHANTMENTS);
         if (flags.contains(ItemFlag.HIDE_ENCHANTS)) {
-            r = r.with(ItemComponents.ENCHANTMENTS, (ench == null ? ItemEnchantments.EMPTY : ench).withShowInTooltip(false));
+            // Paper: 마법 부여 칸이 없으면 숨김 플래그만으로는 빈 칸을 만들지 않는다
+            if (ench != null) r = r.with(ItemComponents.ENCHANTMENTS, ench.withShowInTooltip(false));
         } else if (ench != null && !ench.showInTooltip()) {
             r = ench.isEmpty() ? r.without(ItemComponents.ENCHANTMENTS) : r.with(ItemComponents.ENCHANTMENTS, ench.withShowInTooltip(true));
         }
@@ -849,6 +868,35 @@ class CraftMetaItem implements ItemMeta, Damageable, Repairable {
     @Override
     public void setRepairCost(int cost) { work = work.with(ItemComponents.REPAIR_COST, cost); }
 
+    // ------------------------------------------------------------------ 블록 상태(minecraft:block_state)
+
+    @Override
+    public boolean hasBlockData() { return work.components().containsKey("minecraft:block_state"); }
+
+    /** 그 재료의 기본 상태에 담긴 속성 가운데 그 블록이 받는 것만 입힌다(바닐라 BlockItemStateProperties#apply). */
+    @Override
+    public org.bukkit.block.data.BlockData getBlockData(org.bukkit.Material material) {
+        var data = (org.domi.furnace.compat.paper.CompatBlockData) org.bukkit.craftbukkit.block.data.CraftBlockData.newData(material, null);
+        String raw = work.components().get("minecraft:block_state");
+        if (raw != null && org.domi.furnace.api.nbt.Snbt.parse(raw) instanceof org.domi.furnace.api.nbt.NbtCompound tag) {
+            for (String name : tag.keys()) {
+                if (data.hasProp(name) && data.propValues(name).contains(tag.getString(name))) data.setRawProp(name, tag.getString(name));
+            }
+        }
+        return data;
+    }
+
+    @Override
+    public void setBlockData(org.bukkit.block.data.BlockData blockData) {
+        if (blockData == null) {
+            clearComponent("minecraft:block_state");
+            return;
+        }
+        var tag = new org.domi.furnace.api.nbt.NbtCompound();
+        ((org.domi.furnace.compat.paper.CompatBlockData) blockData).furnace().properties().forEach(tag::putString);
+        setComponent("minecraft:block_state", org.domi.furnace.api.nbt.Snbt.write(tag));
+    }
+
     // ------------------------------------------------------------------ 직렬화
 
     @Override
@@ -899,6 +947,7 @@ class CraftMetaItem implements ItemMeta, Damageable, Repairable {
             comps.keySet().removeAll(kind().handledComponents());
             for (String id : target.handledComponents()) if (work.components().containsKey(id)) comps.put(id, work.components().get(id));
             w = new ItemStack(w.type(), w.amount(), comps, w.removedComponents());
+            w = CraftMetaBook.convertPages(kind(), target, work, w);
         }
         return create(target, w, EnumSet.copyOf(flags), pdc.copy());
     }

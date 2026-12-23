@@ -38,39 +38,41 @@ class ConsoleCommandsTest {
         return List.copyOf(out);
     }
 
-    /** 바닐라 GameProfileCache.get 은 오프라인 서버에서 처음 보는 이름을 소문자로 바꿔 오프라인 프로필을 만든다. */
+    /** Paper 는 오프라인 서버에서 처음 보는 이름을 친 그대로 오프라인 프로필로 만든다(바닐라는 소문자). */
     @Test
     void opDeopAndFiles() throws Exception {
-        assertEquals(List.of("Made notch a server operator"), run("op Notch"));
-        assertTrue(Files.readString(tmp.resolve("ops.json")).contains("\"name\": \"notch\""));
+        assertEquals(List.of("Made Notch a server operator"), run("op Notch"));
+        assertTrue(Files.readString(tmp.resolve("ops.json")).contains("\"name\": \"Notch\""));
+        // Paper: 접속한 적 없는 이름도 친 대소문자 그대로의 오프라인 UUID 로 op 한다
+        assertTrue(core.lists().isOp(org.domi.furnace.server.players.GameProfile.offline("Notch")));
         assertEquals(List.of("Nothing changed. The player already is an operator"), run("op Notch"));
-        assertEquals(List.of("Made notch no longer a server operator"), run("/deop Notch"));
+        assertEquals(List.of("Made Notch no longer a server operator"), run("/deop Notch"));
         assertEquals(List.of("Nothing changed. The player is not an operator"), run("deop Notch"));
     }
 
     @Test
     void whitelistFlow() throws Exception {
         assertEquals(List.of("There are no whitelisted players"), run("whitelist list"));
-        assertEquals(List.of("Added steve to the whitelist"), run("whitelist add Steve"));
+        assertEquals(List.of("Added Steve to the whitelist"), run("whitelist add Steve"));
         assertEquals(List.of("Player is already whitelisted"), run("whitelist add Steve"));
-        assertEquals(List.of("There are 1 whitelisted player(s): steve"), run("whitelist list"));
+        assertEquals(List.of("There are 1 whitelisted player(s): Steve"), run("whitelist list"));
         assertEquals(List.of("Whitelist is now turned on"), run("whitelist on"));
         assertTrue(Files.readString(tmp.resolve("server.properties")).contains("white-list=true"));
         assertEquals(List.of("Whitelist is already turned on"), run("whitelist on"));
-        assertEquals(List.of("Removed steve from the whitelist"), run("whitelist remove Steve"));
+        assertEquals(List.of("Removed Steve from the whitelist"), run("whitelist remove Steve"));
         assertEquals(List.of("Whitelist is now turned off"), run("whitelist off"));
     }
 
     @Test
     void banFlow() {
         assertEquals(List.of("There are no bans"), run("banlist"));
-        assertEquals(List.of("Banned alex: griefing the spawn"), run("ban Alex griefing the spawn"));
+        assertEquals(List.of("Banned Alex: griefing the spawn"), run("ban Alex griefing the spawn"));
         assertEquals(List.of("Nothing changed. The player is already banned"), run("ban Alex"));
         assertEquals(List.of("Banned IP 10.0.0.7: Banned by an operator."), run("ban-ip 10.0.0.7"));
         assertEquals(List.of("Invalid IP address or unknown player"), run("ban-ip nobody"));
-        assertEquals(List.of("There are 2 ban(s):", "alex was banned by Server: griefing the spawn",
+        assertEquals(List.of("There are 2 ban(s):", "Alex was banned by Server: griefing the spawn",
                 "10.0.0.7 was banned by Server: Banned by an operator."), run("banlist"));
-        assertEquals(List.of("Unbanned alex"), run("pardon Alex"));
+        assertEquals(List.of("Unbanned Alex"), run("pardon Alex"));
         assertEquals(List.of("Unbanned IP 10.0.0.7"), run("pardon-ip 10.0.0.7"));
         assertEquals(List.of("Invalid IP address"), run("pardon-ip 999.1.1.1"));
     }
@@ -83,7 +85,7 @@ class ConsoleCommandsTest {
         assertEquals(List.of("Set the time to 3500"), run("time add 2000t"));
         assertEquals(List.of("Set the time to 3500"), run("time add 1d"));
         assertEquals(List.of("The time is 1"), run("time query day"));
-        assertEquals(List.of("Invalid unit", "...me set 10x<--[HERE]"), run("time set 10x"));
+        assertEquals(List.of("Invalid unit\n...me set 10x<--[HERE]"), run("time set 10x"));
         assertEquals(List.of("Set the weather to rain"), run("weather rain 10s"));
         assertTrue(core.clock().rainingFlag());
         assertEquals(200, core.clock().rainTime());
@@ -95,7 +97,7 @@ class ConsoleCommandsTest {
         assertEquals(List.of("Gamerule doDaylightCycle is now set to: false"), run("gamerule doDaylightCycle false"));
         assertFalse(core.gameRules().getBoolean("doDaylightCycle"));
         assertEquals(List.of("Gamerule randomTickSpeed is now set to: 10"), run("gamerule randomTickSpeed 10"));
-        assertEquals(List.of("Integer must not be more than 32, found 40", "...unkRadius 40<--[HERE]"), run("gamerule spawnChunkRadius 40"));
+        assertEquals(List.of("Integer must not be more than 32, found 40\n...unkRadius 40<--[HERE]"), run("gamerule spawnChunkRadius 40"));
         // 시간 정지면 SetTime 의 하루 시간이 음수
         assertTrue(core.clock().timePacket(core.gameRules()).dayTime() < 0);
     }
@@ -108,9 +110,9 @@ class ConsoleCommandsTest {
         assertEquals(List.of("/whitelist on", "/whitelist off", "/whitelist list", "/whitelist add <targets>",
                 "/whitelist remove <targets>", "/whitelist reload"), help, "바닐라 /help <명령> 은 하위 명령마다 한 줄");
         assertTrue(run("help").contains("/op <targets>"));
-        assertEquals(List.of("Unknown or incomplete command, see below for error", "foo<--[HERE]"), run("foo"));
-        assertEquals(List.of("Incorrect argument for command", "whitelist xyz<--[HERE]"), run("whitelist xyz"));
-        assertEquals(List.of("Integer must not be less than 0, found -1", "...letimeout -1<--[HERE]"), run("setidletimeout -1"));
+        assertEquals(List.of("Unknown or incomplete command, see below for error\nfoo<--[HERE]"), run("foo"));
+        assertEquals(List.of("Incorrect argument for command\nwhitelist xyz<--[HERE]"), run("whitelist xyz"));
+        assertEquals(List.of("Integer must not be less than 0, found -1\n...letimeout -1<--[HERE]"), run("setidletimeout -1"));
         assertEquals(List.of("No player was found"), run("kick Nobody"));
         // 바닐라 콘솔 /say: 서명 없는 시스템 메시지라 "[Not Secure] [Server] ..." 로 로그
         assertEquals(List.of("[Not Secure] [Server] hello world"), run("say hello world"));
@@ -155,8 +157,8 @@ class ConsoleCommandsTest {
                 run("worldborder center ~5 ~-5"));
         assertEquals((double) rx, core.border().getCenterX());
         assertEquals((double) rz, core.border().getCenterZ());
-        assertEquals(List.of("Incomplete (expected 2 coordinates)", "...er center 5<--[HERE]"), run("worldborder center 5"));
-        assertEquals(List.of("Cannot mix world & local coordinates (everything must either use ^ or not)", "...er center ^ ^<--[HERE]"),
+        assertEquals(List.of("Incomplete (expected 2 coordinates)\n...er center 5<--[HERE]"), run("worldborder center 5"));
+        assertEquals(List.of("Cannot mix world & local coordinates (everything must either use ^ or not)\n...er center ^ ^<--[HERE]"),
                 run("worldborder center ^ ^"));
         // 피해
         // 0.2f 는 double 0.2 와 달라서 바닐라도 "같다"고 보지 않는다(float 비교)
@@ -168,7 +170,7 @@ class ConsoleCommandsTest {
         assertEquals(List.of("Nothing changed. The world border damage buffer is already that distance"), run("worldborder damage buffer 5"));
         assertEquals(List.of("Set the world border damage buffer to 10.00 block(s)"), run("worldborder damage buffer 10"));
         assertEquals(10.0, core.border().getDamageSafeZone());
-        assertEquals(List.of("Float must not be less than 0.0, found -1.0", "...ge amount -1<--[HERE]"), run("worldborder damage amount -1"));
+        assertEquals(List.of("Float must not be less than 0.0, found -1.0\n...ge amount -1<--[HERE]"), run("worldborder damage amount -1"));
         // 경고
         assertEquals(List.of("Nothing changed. The world border warning is already that distance"), run("worldborder warning distance 5"));
         assertEquals(List.of("Set the world border warning distance to 12 block(s)"), run("worldborder warning distance 12"));
@@ -179,7 +181,7 @@ class ConsoleCommandsTest {
         // 권한 레벨 2 필요: 1 이면 명령 자체를 모른다
         out.clear();
         core.commands().performPrefixedCommandAsync(CommandSource.console(core).withPermission(1), "worldborder get").join();
-        assertEquals(List.of("Unknown or incomplete command, see below for error", "worldborder get<--[HERE]"), List.copyOf(out));
+        assertEquals(List.of("Unknown or incomplete command, see below for error\nworldborder get<--[HERE]"), List.copyOf(out));
     }
 
     @Test

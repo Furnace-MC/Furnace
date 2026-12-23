@@ -16,9 +16,6 @@ ref net.minecraft.advancements.DisplayInfo
   shouldShowToast
   shouldAnnounceChat
 
-# 바닐라 명령 감싸개 생성자가 받는 형식(몸통은 안 부른다)
-ref net.minecraft.commands.Commands
-
 # CrashReport 손 몸통(Paper CrashReport 바이트코드)이 부르는 형식. 새 SystemReport 는 지연 생성(얇은 껍데기 시험에서 던지지 않게)
 ref net.minecraft.CrashReportCategory
   <init>(Ljava/lang/String;)V
@@ -54,3 +51,65 @@ ref net.minecraft.world.item.crafting.CookingBookCategory
   FOOD
   BLOCKS
   MISC
+
+# CraftMerchantRecipe(MerchantOffer)·toMinecraft 가 이름으로 쓰는 상인 거래 형식
+ref net.minecraft.world.item.trading.MerchantOffer
+  <init>(Lnet/minecraft/world/item/trading/ItemCost;Ljava/util/Optional;Lnet/minecraft/world/item/ItemStack;IIIFIZLorg/bukkit/craftbukkit/inventory/CraftMerchantRecipe;)V
+  baseCostA
+  costB
+  result
+  uses
+  maxUses
+  rewardExp
+  specialPriceDiff
+  demand
+  priceMultiplier
+  xp
+  ignoreDiscounts
+  getSpecialPriceDiff
+  <init>(Lnet/minecraft/world/item/trading/ItemCost;Ljava/util/Optional;Lnet/minecraft/world/item/ItemStack;IIIFI)V
+  getItemCostA
+  getItemCostB
+  getResult
+  getUses
+  getMaxUses
+  getXp
+  getPriceMultiplier
+  shouldRewardExp
+  getDemand
+  increaseUses
+ref net.minecraft.world.item.trading.ItemCost
+  <init>(Lnet/minecraft/core/Holder;ILnet/minecraft/core/component/DataComponentPredicate;Lnet/minecraft/world/item/ItemStack;)V
+  itemStack()Lnet/minecraft/world/item/ItemStack;
+ref net.minecraft.core.component.DataComponentPredicate
+  allOf
+  builder
+  EMPTY
+  test(Lnet/minecraft/core/component/DataComponentMap;)Z
+ref net.minecraft.core.component.DataComponentPredicate$Builder
+  expect
+  build
+
+# StackedContentsExtraMap(손 복사)이 부르는 형식. 몸통은 전체 껍데기가 정한다
+ref net.minecraft.world.item.ItemStackLinkedSet
+  TYPE_AND_TAG
+
+# CraftBlockInventoryHolder 가 받는 블록 창 접근(몸통은 전체 껍데기가 정한다)
+ref net.minecraft.world.inventory.ContainerLevelAccess
+  isBlock
+  getWorld
+  getPosition
+  evaluate(Ljava/util/function/BiFunction;)Ljava/util/Optional;   # 플러그인 모루의 접근 자리(월드·칸)를 읽는다(NmsPluginMenus.pair)
+# 엔티티 선택자 손 조각(EntitySelector)의 바닐라 생성자·필드가 받는 범위 형(2026-12-19)
+ref net.minecraft.advancements.critereon.MinMaxBounds
+ref net.minecraft.advancements.critereon.MinMaxBounds$Doubles
+  ANY
+# 선택자 읽개 손 조각(EntitySelectorParser)의 필드 형과 기본값
+ref net.minecraft.advancements.critereon.MinMaxBounds$Ints
+  ANY
+ref net.minecraft.advancements.critereon.WrappedMinMaxBounds
+  ANY
+ref net.minecraft.world.LockCode
+  <init>(Ljava/lang/String;)V
+  key()Ljava/lang/String;
+  NO_LOCK

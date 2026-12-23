@@ -61,7 +61,7 @@ public class ArmorStand extends LivingEntity {
     @Override
     protected void createAttributes(AttributeMap map) {
         super.createAttributes(map);
-        map.add(Attribute.MOVEMENT_SPEED, 0.0);
+        map.add(Attribute.STEP_HEIGHT, 0.0);   // ArmorStand.createAttributes
     }
 
     @Override
@@ -106,6 +106,21 @@ public class ArmorStand extends LivingEntity {
     }
 
     public boolean canUseSlot(EquipmentSlot slot) { return slot != EquipmentSlot.BODY; }
+
+    // ------------------------------------------------------------------ 투명
+
+    /** 바닐라 ArmorStand.invisible: 마지막으로 정한 투명 — 효과가 바뀌어도 거치대는 투명 효과가 아니라 이 값으로 돌아간다. */
+    private boolean invisible;
+
+    @Override
+    public void setInvisible(boolean v) {
+        invisible = v;
+        super.setInvisible(v);
+    }
+
+    /** ArmorStand.updateInvisibilityStatus: 투명 효과·효과 입자를 보지 않는다. */
+    @Override
+    protected void updateInvisibilityStatus() { setInvisible(invisible); }
 
     // ------------------------------------------------------------------ 플래그
 
@@ -180,8 +195,8 @@ public class ArmorStand extends LivingEntity {
 
     /** Paper ArmorStand.move: canMove 가 거짓이면 움직이지 않는다. */
     @Override
-    public void move(int mover, double dx, double dy, double dz) {
-        if (canMove) super.move(mover, dx, dy, dz);
+    protected void moveBody(int mover, double dx, double dy, double dz) {
+        if (canMove) super.moveBody(mover, dx, dy, dz);
     }
 
     @Override public boolean isPickable() { return !isMarker(); }
@@ -219,11 +234,11 @@ public class ArmorStand extends LivingEntity {
             EquipmentSlot byHeight = slotAt(hitY);
             // 손이 비었으면 높이로 고른 칸을 시도하고, 막혔으면 빈 손 기본 칸(주 손)을 쓴다
             EquipmentSlot chosen = isDisabled(byHeight) ? target : byHeight;
-            return canUseSlot(chosen) && swapSlot(p, chosen, held, ws);
+            return canUseSlot(chosen) && swapSlot(p, chosen, held, ws, hand);
         }
         if (isDisabled(target)) return false;
         if (target.type() == EquipmentSlot.Type.HAND && !showArms()) return false;
-        return swapSlot(p, target, held, ws);
+        return swapSlot(p, target, held, ws, hand);
     }
 
     private EquipmentSlot slotAt(double hitY) {
@@ -257,10 +272,14 @@ public class ArmorStand extends LivingEntity {
         };
     }
 
-    private boolean swapSlot(Player p, EquipmentSlot slot, ItemStack held, int windowSlot) {
+    private boolean swapSlot(Player p, EquipmentSlot slot, ItemStack held, int windowSlot, int hand) {
         ItemStack cur = getItemBySlot(slot);
         if (!cur.isEmpty() && (disabledSlots & 1 << slotBit(slot) + 8) != 0) return false;
         if (cur.isEmpty() && (disabledSlots & 1 << slotBit(slot) + 16) != 0) return false;
+        if (level != null && !level.gameEvents().armorStandManipulate(p, this, held, cur, slot, hand)) {
+            org.domi.furnace.server.plugin.ClientResync.hand(p, hand);
+            return true;
+        }
         var inv = p.inventory();
         if (p.vitals().isCreative() && cur.isEmpty() && !held.isEmpty()) {
             setItemSlot(slot, held.withCount(1));
@@ -280,16 +299,18 @@ public class ArmorStand extends LivingEntity {
     // ------------------------------------------------------------------ 피해
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isDeadOrDying() || isRemoved()) return false;
         if (source.bypassesInvulnerability()) {
-            kill();
+            if (nonLivingDamageCancelled(source, amount, attacker, true, false)) return false;   // Paper 피해 이벤트(BASE 하나)
+            kill(source, attacker);
             return false;
         }
-        if (isInvulnerableTo(source) || isInvisible() || isMarker()) return false;
+        if (isInvulnerableTo(source) || isMarker()) return false;
+        // Paper: 보이지 않는 거치대는 처음부터 취소된 이벤트로 부른다 — 플러그인이 취소를 풀면 부서진다(아무도 안 풀면 바닐라처럼 무시)
+        if (nonLivingDamageCancelled(source, amount, attacker, true, isInvisible())) return false;
         if (source.explosion()) {
-            brokenByAnything();
-            kill();
+            if (brokenByAnything(source, attacker, null)) finishKill();
             return false;
         }
         if (DamageType.keyHasTag(source.type(), "ignites_armor_stands")) {
@@ -304,12 +325,12 @@ public class ArmorStand extends LivingEntity {
         boolean canBreak = DamageType.keyHasTag(source.type(), "can_break_armor_stand");
         boolean alwaysKills = DamageType.keyHasTag(source.type(), "always_kills_armor_stands");
         if (!canBreak && !alwaysKills) return false;
-        Targetable direct = pendingDirectOrAttacker(attacker);
-        if (direct instanceof Player pl && (pl.gameMode() == org.domi.furnace.server.world.GameMode.ADVENTURE || pl.gameMode() == org.domi.furnace.server.world.GameMode.SPECTATOR)) return false;
-        if (direct instanceof Player pl && pl.vitals().isCreative()) {
+        // 바닐라·Paper 는 source.getEntity()(원인 엔티티 — 창조 모드 플레이어가 쏜 화살도 창조 모드 파괴)로 본다
+        if (attacker instanceof Player pl && (pl.gameMode() == org.domi.furnace.server.world.GameMode.ADVENTURE || pl.gameMode() == org.domi.furnace.server.world.GameMode.SPECTATOR)) return false;
+        if (attacker instanceof Player pl && pl.vitals().isCreative()) {
             playBrokenSound();
             showBreakingParticles();
-            kill();
+            kill(source, attacker);
             return true;
         }
         long now = level.gameTime();
@@ -318,51 +339,57 @@ public class ArmorStand extends LivingEntity {
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, attacker);   // ciw:301 source.getEntity()
             lastHit = now;
         } else {
-            brokenByPlayer(attacker);
+            boolean broken = brokenByPlayer(source, attacker);
             showBreakingParticles();
-            kill();
+            if (broken) finishKill();
         }
         return true;
-    }
-
-    private Targetable pendingDirectOrAttacker(Targetable attacker) {
-        Entity d = directCause();
-        return d == null ? attacker : d instanceof Targetable t ? t : attacker;
     }
 
     private void causeDamage(Damage source, float amount, Targetable attacker) {
         float h = health() - amount;
         if (h <= 0.5F) {
-            brokenByAnything();
-            kill();
+            if (brokenByAnything(source, attacker, null)) finishKill();
         } else {
             setHealth(h);
             gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, attacker);   // ciw:41 source.getEntity()
         }
     }
 
-    private void brokenByPlayer(Targetable attacker) {
+    private boolean brokenByPlayer(Damage source, Targetable attacker) {
         ItemStack item = new ItemStack(ItemContext.id("minecraft:item", "minecraft:armor_stand"), 1);
         if (hasCustomName()) item = org.domi.furnace.server.item.ItemTools.with(item, "minecraft:custom_name", getCustomName().toJson());
-        level.popResource(blockPosition(), item);
-        brokenByAnything();
+        return brokenByAnything(source, attacker, item);
     }
 
-    private void brokenByAnything() {
+    /**
+     * brokenByAnything: 부서지는 소리 → 든 것·입은 것(과 self = 거치대 아이템)을 드롭으로 모아 EntityDeathEvent → 떨군다. 막히면 false(거치대는 남는다).
+     * Paper 는 이벤트 앞에 칸을 비워 막히면 든 것이 사라지지만, 여기서는 막히면 그대로 들고 있는다.
+     */
+    private boolean brokenByAnything(Damage source, Targetable attacker, ItemStack self) {
         playBrokenSound();
-        Pos above = blockPosition().above();
-        for (int i = 0; i < handItems.length; i++) {
-            if (!handItems[i].isEmpty()) {
-                level.popResource(above, handItems[i]);
-                handItems[i] = ItemStack.EMPTY;
+        java.util.List<ItemStack> drops = new java.util.ArrayList<>();
+        if (self != null) drops.add(self);
+        for (ItemStack s : handItems) if (!s.isEmpty()) drops.add(s);
+        for (ItemStack s : armorItems) if (!s.isEmpty()) drops.add(s);
+        var mine = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ItemStack, Boolean>());
+        mine.addAll(drops);
+        var out = killEvent(source, attacker, drops, false);
+        if (out.cancelled()) return false;
+        java.util.Arrays.fill(handItems, ItemStack.EMPTY);
+        java.util.Arrays.fill(armorItems, ItemStack.EMPTY);
+        Pos at = blockPosition(), above = at.above();
+        for (ItemStack s : out.drops()) {
+            if (mine.contains(s)) {
+                level.popResource(s == self ? at : above, s);
+            } else {   // 처리기가 바꾸거나 넣은 것: CraftWorld.dropItem(몸 위치)
+                ItemEntity ie = new ItemEntity(level, level.nextEntityId(), x(), y(), z(), s);
+                ie.setDefaultPickUpDelay();
+                level.addFreshEntity(ie);
             }
         }
-        for (int i = 0; i < armorItems.length; i++) {
-            if (!armorItems[i].isEmpty()) {
-                level.popResource(above, armorItems[i]);
-                armorItems[i] = ItemStack.EMPTY;
-            }
-        }
+        if (out.droppedExp() > 0) ExperienceOrb.award(level, x(), y(), z(), out.droppedExp(), ExperienceOrb.ENTITY_DEATH, ExperienceOrb.uuidOf(attacker), uuid());
+        return true;
     }
 
     /** showBreakingParticles: 참나무 널빤지 블록 입자 10개(몸 높이 2/3 지점, 퍼짐 너비/4·높이/4). */
@@ -372,10 +399,22 @@ public class ArmorStand extends LivingEntity {
                 bbWidth() / 4.0F, bbHeight() / 4.0F, bbWidth() / 4.0F, 0.05);
     }
 
+    @Override protected String getHurtSound(Damage source) { return "entity.armor_stand.hit"; }
+
+    /** 부서질 때 Paper 는 부서지는 소리와 별개로 사망 이벤트의 소리로 한 번 더 낸다. */
+    @Override protected String getDeathSound() { return "entity.armor_stand.break"; }
+
     private void playBrokenSound() { level.playSound(null, x(), y(), z(), "minecraft:entity.armor_stand.break", soundSource(), 1.0F, 1.0F); }
 
     @Override
-    public void kill() {
+    public void kill() { kill(Damage.GENERIC_KILL, null); }
+
+    /** CraftBukkit ArmorStand.kill(source): 드롭 없는 EntityDeathEvent 를 묻고 막히지 않으면 사라진다(든 것은 떨구지 않는다). */
+    private void kill(Damage source, Targetable attacker) {
+        if (!killEvent(source, attacker, java.util.List.of(), false).cancelled()) finishKill();
+    }
+
+    private void finishKill() {
         remove(RemovalReason.KILLED, org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DIE);
     }

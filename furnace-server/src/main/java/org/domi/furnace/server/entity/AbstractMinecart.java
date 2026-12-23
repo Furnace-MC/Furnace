@@ -140,9 +140,12 @@ public abstract class AbstractMinecart extends Entity {
     @Override public boolean isPickable() { return !isRemoved(); }
 
     /** canCollideWith = Boat.canVehicleCollide. */
-    @Override public boolean canCollideWith(Entity e) { return (e.canBeCollidedWith() || e.isPushable()) && !isPassengerOfSameVehicle(e); }
+    @Override public boolean canCollideWith(Entity e) { return (e.canBeCollidedWith() || e.isPushable()) && !isPassengerOfSameVehicle(e) && collides(e); }
 
-    @Override public boolean canCollideWithPlayer(Player p) { return p.isPushableByEntities() && !isPassengerOfSameVehicle(p); }
+    @Override public boolean canCollideWithPlayer(Player p) { return p.isPushableByEntities() && !isPassengerOfSameVehicle(p) && collides(p); }
+
+    /** VehicleEntityCollisionEvent. */
+    private boolean collides(Rider other) { return level.gameEvents().vehicleEntityCollision(this, other); }
 
     @Override public boolean collidesOnlyWithHardColliders() { return false; }
 
@@ -174,13 +177,14 @@ public abstract class AbstractMinecart extends Entity {
 
     // ------------------------------------------------------------------ 피해(VehicleEntity.hurt)
 
-    @Override
-    public boolean hurt(Damage source, float amount) { return hurtBy(source, amount, null); }
+    @Override protected boolean hurtBody(Damage source, float amount) { return hurtBy(source, amount, null); }
 
     @Override
-    public boolean hurtBy(Damage source, float amount, Targetable attacker) {
+    protected boolean hurtByBody(Damage source, float amount, Targetable attacker) {
         if (isRemoved()) return true;
         if (isInvulnerableTo(source)) return false;
+        amount = level.gameEvents().vehicleDamage(this, attacker, amount);   // Paper VehicleDamageEvent: 취소(NaN)면 피해 없음
+        if (Float.isNaN(amount)) return false;
         setHurtDir(-getHurtDir());
         setHurtTime(10);
         markHurt();
@@ -188,8 +192,12 @@ public abstract class AbstractMinecart extends Entity {
         gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.ENTITY_DAMAGE, attacker);   // VehicleEntity.hurt: source.getEntity()
         boolean creative = attacker instanceof Player p && p.vitals().isCreative();
         if ((creative || !(getDamage() > 40.0F)) && !shouldSourceDestroy(source)) {
-            if (creative) discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
+            if (creative) {
+                if (!level.gameEvents().vehicleDestroy(this, attacker)) { setDamage(40.0F); return true; }   // Paper VehicleDestroyEvent
+                discard(org.domi.furnace.api.event.entity.EntityRemoveEvent.Cause.DEATH);
+            }
         } else {
+            if (!level.gameEvents().vehicleDestroy(this, attacker)) { setDamage(40.0F); return true; }
             destroy(source, attacker);
         }
         return true;
@@ -212,7 +220,7 @@ public abstract class AbstractMinecart extends Entity {
         if (stack.isEmpty()) return;
         var ie = new ItemEntity(level, level.nextEntityId(), x(), y(), z(), stack);
         ie.setDefaultPickUpDelay();
-        level.addFreshEntity(ie);
+        dropItemEntity(ie);
     }
 
     /** animateHurt 의 서버 쪽 몫은 없다(클라이언트 전용). */
@@ -221,10 +229,12 @@ public abstract class AbstractMinecart extends Entity {
 
     @Override
     public void tick() {
+        double fx = x(), fy = y(), fz = z();   // Paper VehicleMoveEvent: 틱 시작 위치·방향
+        float fyaw = yRot(), fpitch = xRot();
         if (getHurtTime() > 0) setHurtTime(getHurtTime() - 1);
         if (getDamage() > 0.0F) setDamage(getDamage() - 1.0F);
         checkBelowWorld();
-        handlePortal();
+        handlePortalEntry();
         applyGravity();
         int i = floor(x()), j = floor(y()), k = floor(z());
         if (B.isTag(level.getBlockState(new Pos(i, j - 1, k)), "minecraft:rails")) j--;
@@ -251,20 +261,31 @@ public abstract class AbstractMinecart extends Entity {
         }
         setYRot(yRot() % 360.0F);   // setRot
         setXRot(xRot() % 360.0F);
+        var events = level.gameEvents();
+        if (events.vehicleTracked()) {   // Paper: setRot 뒤 VehicleUpdateEvent, 위치·방향이 달라졌으면 VehicleMoveEvent
+            events.vehicleUpdate(this);
+            if (Double.doubleToLongBits(fx) != Double.doubleToLongBits(x()) || Double.doubleToLongBits(fy) != Double.doubleToLongBits(y())
+                    || Double.doubleToLongBits(fz) != Double.doubleToLongBits(z()) || Float.floatToIntBits(fyaw) != Float.floatToIntBits(yRot())
+                    || Float.floatToIntBits(fpitch) != Float.floatToIntBits(xRot())) events.vehicleMove(this, fx, fy, fz, fyaw, fpitch);
+        }
         AABB box = boundingBox().inflate(0.2F, 0.0, 0.2F);
         if (getMinecartType() == Type.RIDEABLE && vx() * vx() + vz() * vz() > 0.01) {
-            List<Entity> list = level.getEntities(this, box, en -> !en.isSpectator() && en.isPushable());
+            List<Entity> list = level.getEntities(this, box, en -> !en.isSpectator() && en.isPushable() && !en.collisionExempt(this));
             for (Entity en : list) {
-                if (!(en instanceof IronGolem) && !(en instanceof AbstractMinecart) && !isVehicle() && !en.isPassenger()) en.startRiding(this);
-                else en.push(this);
+                if (!(en instanceof IronGolem) && !(en instanceof AbstractMinecart) && !isVehicle() && !en.isPassenger()) {
+                    if (collides(en)) en.startRiding(this);
+                } else if (isPassengerOfSameVehicle(en) || collides(en)) {
+                    en.push(this);
+                }
             }
             // 플레이어는 태우지 않고 Player.push(this)(일반 Entity.push): 수레만 밀린다. 바닐라 목록 안 순서와 달리 엔티티 뒤에 둔다.
             List<Player> players = new java.util.ArrayList<>();
             level.forEachPlayerIn(box, players::add);
-            for (Player p : players) if (p.isAlive() && p.gameMode() != org.domi.furnace.server.world.GameMode.SPECTATOR) pushedByPlayer(p);
+            for (Player p : players) if (p.isAlive() && p.gameMode() != org.domi.furnace.server.world.GameMode.SPECTATOR
+                    && (isPassengerOfSameVehicle(p) || collides(p))) pushedByPlayer(p);
         } else {
             for (Entity en : level.getEntities(this, box, en -> !en.isSpectator())) {
-                if (!hasPassenger(en) && en.isPushable() && en instanceof AbstractMinecart) en.push(this);
+                if (!hasPassenger(en) && en.isPushable() && en instanceof AbstractMinecart && collides(en)) en.push(this);
             }
         }
         updateInWaterStateAndDoFluidPushing();
@@ -277,7 +298,7 @@ public abstract class AbstractMinecart extends Entity {
 
     /** Player 가 나를 미는 일반 Entity.push(this) 의 수레 쪽 몫(플레이어 쪽 속도는 클라이언트 권위라 버린다). */
     private void pushedByPlayer(Player p) {
-        if (p.vehicle() != null && Entity.rootVehicleOf(p) == rootVehicle() || noPhysics) return;
+        if (isPassengerOfSameVehicle(p) || noPhysics) return;
         double dx = x() - p.x(), dz = z() - p.z();
         double d = Math.max(Math.abs(dx), Math.abs(dz));
         if (d >= 0.01F) {
@@ -484,7 +505,7 @@ public abstract class AbstractMinecart extends Entity {
     @Override
     public void push(Entity en) {
         if (en.noPhysics || noPhysics) return;
-        if (hasPassenger(en)) return;
+        if (hasPassenger(en) || !collides(en)) return;
         double dx = en.x() - x(), dz = en.z() - z();
         double dd = dx * dx + dz * dz;
         if (!(dd >= 1.0E-4F)) return;
@@ -536,7 +557,7 @@ public abstract class AbstractMinecart extends Entity {
     public void pushByPlayer(Player p) { pushedBy(p); }
 
     public void pushedBy(Player p) {
-        if (noPhysics || hasPassenger(p)) return;
+        if (noPhysics || hasPassenger(p) || !collides(p)) return;
         double dx = p.x() - x(), dz = p.z() - z();
         double dd = dx * dx + dz * dz;
         if (!(dd >= 1.0E-4F)) return;

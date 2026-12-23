@@ -50,6 +50,19 @@ public final class PaperRegistries {
         add(RegistryKey.POTION, org.bukkit.potion.PotionType.class, () -> Registry.POTION);
         add(RegistryKey.SOUND_EVENT, org.bukkit.Sound.class, () -> Registry.SOUNDS);
         add(RegistryKey.FLUID, org.bukkit.Fluid.class, () -> Registry.FLUID);
+        add(RegistryKey.DAMAGE_TYPE, org.bukkit.damage.DamageType.class, () -> Registry.DAMAGE_TYPE);
+        add(RegistryKey.INSTRUMENT, org.bukkit.MusicInstrument.class, () -> Registry.INSTRUMENT);
+        add(RegistryKey.JUKEBOX_SONG, org.bukkit.JukeboxSong.class, () -> Registry.JUKEBOX_SONG);
+        add(RegistryKey.MENU, org.bukkit.inventory.MenuType.class, () -> Registry.MENU);
+        addMemory();
+        add(RegistryKey.FROG_VARIANT, org.bukkit.entity.Frog.Variant.class, () -> Registry.FROG_VARIANT);
+        add(RegistryKey.MAP_DECORATION_TYPE, org.bukkit.map.MapCursor.Type.class, () -> Registry.MAP_DECORATION_TYPE);
+    }
+
+    /** MemoryKey 는 제네릭 형식이라 형식 확인 없이 더한다(Paper 의 Registry.MEMORY_MODULE_TYPE 도 원시 형식이다). */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void addMemory() {
+        add((RegistryKey) RegistryKey.MEMORY_MODULE_TYPE, (Class) org.bukkit.entity.memory.MemoryKey.class, () -> (Registry) Registry.MEMORY_MODULE_TYPE);
     }
 
     private PaperRegistries() {}

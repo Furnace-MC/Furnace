@@ -10,6 +10,7 @@ import java.util.Map;
 import org.domi.furnace.server.VanillaPort;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.BlockActor;
+import org.domi.furnace.server.block.BlockBehaviors;
 import org.domi.furnace.server.block.BlockLevel;
 import org.domi.furnace.server.block.Dir;
 import org.domi.furnace.server.block.PlaceContext;
@@ -61,7 +62,7 @@ public class PistonBaseBlock extends DirectionalBlock {
         return EXTENDED.with(withFacing(defaultState(), Dir.opposite(ctx.nearestLookingDirection())), false);
     }
 
-    private void checkIfExtend(BlockLevel level, Pos pos, int state) {
+    public void checkIfExtend(BlockLevel level, Pos pos, int state) {
         int dir = facing(state);
         boolean signal = getNeighborSignal(level, pos, dir);
         if (signal && !EXTENDED.is(state)) {
@@ -147,6 +148,7 @@ public class PistonBaseBlock extends DirectionalBlock {
         if (b == OBSIDIAN || b == CRYING_OBSIDIAN || b == RESPAWN_ANCHOR || b == REINFORCED_DEEPSLATE) return false;
         if (motionDir == Dir.DOWN && pos.y() == level.minBuildHeight()) return false;
         if (motionDir == Dir.UP && pos.y() == level.maxBuildHeight() - 1) return false;
+        if (BlockBehaviors.isCustomAt(level, pos, state)) return false;   // 사용자 블록은 밀리지 않는다(밀면 칸 표시를 잃는다)
         if (b != PISTON && b != STICKY_PISTON) {
             if (B.INFO.destroyTime(b) == -1.0F) return false;
             switch (B.INFO.pushReaction(b)) {
@@ -191,7 +193,7 @@ public class PistonBaseBlock extends DirectionalBlock {
             Pos p = toDestroy.get(k);
             int s = level.getBlockState(p);
             Object be = B.INFO.hasBlockEntity(s) ? level.getBlockEntity(p) : null;
-            level.dropResources(s, p, be, null, ItemStack.EMPTY);
+            level.dropResourcesFromSource(s, p, be, pos);   // Paper: BlockBreakBlockEvent
             level.setBlock(p, B.defaultState("minecraft:air"), 18);
             level.gameEvent("minecraft:block_destroy", p, null, s);
             // addDestroyBlockEffect 는 클라이언트 쪽(서버 Level 은 아무것도 안 한다)

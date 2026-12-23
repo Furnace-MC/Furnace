@@ -11,6 +11,9 @@ public interface LivingValues extends EntityValues {
 
     default void setAir(int ticks) { throw new UnsupportedOperationException("setAir"); }
 
+    /** 바닐라 LivingEntity.knockback(세기, 때린 쪽 x, z 방향): 넉백 저항을 적용해 밀친다. */
+    default void knockback(double strength, double x, double z) { throw new UnsupportedOperationException("knockback"); }
+
     /** 최대 공기(Paper maxAirTicks — 기본은 종류 값, NBT Bukkit.MaxAirSupply). */
     default int maxAir() { throw new UnsupportedOperationException("maxAir"); }
 
@@ -86,8 +89,11 @@ public interface LivingValues extends EntityValues {
     /** 몸에 박힌 화살 수(바닐라 getArrowCount, 엔티티 데이터 12). */
     default int arrowCount() { throw new UnsupportedOperationException("arrowCount"); }
 
-    /** 바닐라 setArrowCount(이벤트 없이 값만 바꾼다 — 화살 수 변경 이벤트는 호출 쪽이 낸다). */
+    /** 바닐라 setArrowCount(이벤트 없이 값만 바꾼다. 이벤트를 거치려면 changeArrowCount). */
     default void setArrowCount(int count) { throw new UnsupportedOperationException("setArrowCount"); }
+
+    /** ArrowBodyCountChangeEvent 를 먼저 알리고, 취소되지 않으면 그 이벤트의 새 수로 바꾼다. */
+    default void changeArrowCount(int count) { throw new UnsupportedOperationException("changeArrowCount"); }
 
     /** 다음 화살이 빠질 때까지 남은 틱(바닐라 removeArrowTime). */
     default int removeArrowTime() { throw new UnsupportedOperationException("removeArrowTime"); }
@@ -168,6 +174,12 @@ public interface LivingValues extends EntityValues {
     /** 바닐라 setAbsorptionAmount: NaN 이면 0, 0 ~ 최대 흡수(generic.max_absorption) 로 자른다. */
     default void setAbsorption(float amount) { throw new UnsupportedOperationException("setAbsorption"); }
 
+    /** 바닐라 ItemStack.hurtAndBreak(칸): 칸 이름은 mainhand·offhand·feet·legs·chest·head·body. */
+    default void damageEquipment(String slot, int amount) { throw new UnsupportedOperationException("damageEquipment"); }
+
+    /** 칸에 없는 아이템의 내구를 깎은 결과(내구성 인챈트·플러그인 이벤트 포함). */
+    default org.domi.furnace.api.item.ItemStack damageItemStack(org.domi.furnace.api.item.ItemStack stack, int amount) { throw new UnsupportedOperationException("damageItemStack"); }
+
     /** 바닐라 swing(손, true): 휘두르고 보는 플레이어(플레이어면 본인도)에게 animate. */
     default void swing(boolean offHand) { throw new UnsupportedOperationException("swing"); }
 
@@ -176,4 +188,16 @@ public interface LivingValues extends EntityValues {
 
     /** Paper attack(Entity): 플레이어는 근접 공격(Player.attack), 몹은 doHurtTarget, 그 밖은 아무 일도 없다. 같은 월드에서 못 찾으면 아무 일도 없다. */
     default void attack(java.util.UUID target) { throw new UnsupportedOperationException("attack"); }
+
+    /**
+     * 밀림 예외 목록(Paper getCollidableExemptions)의 사본. 저장되지 않는다. 둘 중 한쪽 목록에 상대가 있으면 서로 밀지 않는다.
+     * {@code isCollidable} 이 꺼진 엔티티는 목록과 상관없이 밀리지 않는다.
+     */
+    default java.util.Set<java.util.UUID> collisionExemptions() { throw new UnsupportedOperationException("collisionExemptions"); }
+
+    /** 밀림 예외 목록에 other 를 넣거나(true) 뺀다(false). 다음 틱부터 듣는다. 목록이 바뀌었으면 true. */
+    default boolean setCollisionExempt(java.util.UUID other, boolean exempt) { throw new UnsupportedOperationException("setCollisionExempt"); }
+
+    /** 마지막으로 맞은 방향(도, 바닐라 getHurtDir). 플레이어만 값이 있고 그 밖은 0. */
+    default float hurtDirection() { return 0.0F; }
 }

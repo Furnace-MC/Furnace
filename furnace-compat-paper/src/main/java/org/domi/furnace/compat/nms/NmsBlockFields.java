@@ -58,7 +58,11 @@ public final class NmsBlockFields {
     public static net.minecraft.resources.ResourceKey<?> drops(BlockBehaviour self) {
         String id = NmsBlockStates.bridge().blockLootTable(stateId(self));
         if (id == null) throw new IllegalStateException("no loot table for " + self);
-        // Registries.LOOT_TABLE 은 껍데기 멤버라 손 코드가 이름으로 못 부른다 — 열쇠는 내부 표로 같은 객체가 된다
+        return lootTable(id);
+    }
+
+    /** 전리품 표 열쇠. Registries.LOOT_TABLE 은 껍데기 멤버라 손 코드가 이름으로 못 부른다 — 열쇠는 내부 표로 같은 객체가 된다. */
+    static net.minecraft.resources.ResourceKey<?> lootTable(String id) {
         return net.minecraft.resources.ResourceKey.create(LOOT_TABLE, net.minecraft.resources.ResourceLocation.parse(id));
     }
 
@@ -105,6 +109,78 @@ public final class NmsBlockFields {
         if (d == null) throw new IllegalStateException("unknown dye color " + c + " of " + self);
         return d;
     }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Block, net.minecraft.world.level.block.MultifaceSpreader> SPREADERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 바닐라 GlowLichenBlock.spreader: 생성자가 만드는 {@code new MultifaceSpreader(this)}(블록마다 같은 객체). */
+    public static net.minecraft.world.level.block.MultifaceSpreader lichenSpreader(Block self) {
+        return SPREADERS.computeIfAbsent(self, b -> new net.minecraft.world.level.block.MultifaceSpreader((net.minecraft.world.level.block.MultifaceBlock) b));
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Block, Object[]> VEIN_SPREADERS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static net.minecraft.world.level.block.MultifaceSpreader veinSpreader(Block self) {
+        return (net.minecraft.world.level.block.MultifaceSpreader) veinSpreaders(self)[0];
+    }
+
+    public static net.minecraft.world.level.block.MultifaceSpreader sameSpaceSpreader(Block self) {
+        return (net.minecraft.world.level.block.MultifaceSpreader) veinSpreaders(self)[1];
+    }
+
+    /** 바닐라 SculkVeinBlock 생성자의 퍼짐 둘. 설정 클래스는 Paper 몸통 그대로인 안쪽 클래스라 반사로 만든다. */
+    private static Object[] veinSpreaders(Block self) {
+        return VEIN_SPREADERS.computeIfAbsent(self, b -> {
+            try {
+                ClassLoader loader = b.getClass().getClassLoader();
+                String vein = "net.minecraft.world.level.block.SculkVeinBlock";
+                Class<?> veinClass = Class.forName(vein, false, loader);
+                Class<?> typeClass = Class.forName("net.minecraft.world.level.block.MultifaceSpreader$SpreadType", false, loader);
+                Class<?> configClass = Class.forName("net.minecraft.world.level.block.MultifaceSpreader$SpreadConfig", false, loader);
+                var config = Class.forName(vein + "$SculkVeinSpreaderConfig", true, loader)
+                        .getDeclaredConstructor(veinClass, veinClass, typeClass.arrayType());
+                config.setAccessible(true);
+                var spreader = Class.forName("net.minecraft.world.level.block.MultifaceSpreader", true, loader).getConstructor(configClass);
+                Object all = java.lang.reflect.Array.newInstance(typeClass, typeClass.getEnumConstants().length);
+                for (int i = 0; i < typeClass.getEnumConstants().length; i++) java.lang.reflect.Array.set(all, i, typeClass.getEnumConstants()[i]);
+                Object samePosition = java.lang.reflect.Array.newInstance(typeClass, 1);
+                java.lang.reflect.Array.set(samePosition, 0, typeClass.getEnumConstants()[0]);
+                return new Object[] {
+                        spreader.newInstance(config.newInstance(b, b, all)),
+                        spreader.newInstance(config.newInstance(b, b, samePosition))};
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("SculkVeinBlock spreaders", e);
+            }
+        });
+    }
+
+    public static float amethystHeight(Block self) { return Float.parseFloat(param(self, "height")); }
+
+    public static float amethystAabbOffset(Block self) { return Float.parseFloat(param(self, "aabb_offset")); }
+
+    /** 담장·유리판의 모양 번호 기억표. 값은 Paper 몸통이 상태에서 계산해 넣으므로 빈 표면 된다. */
+    public static it.unimi.dsi.fastutil.objects.Object2IntMap<net.minecraft.world.level.block.state.BlockState> crossIndexes(Block self) {
+        return new it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap<>();
+    }
+
+    /** 바닐라 LiquidBlock.stateCache: level 0..8 의 유체 상태. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static java.util.List<net.minecraft.world.level.material.FluidState> liquidStates(Block self) {
+        net.minecraft.world.level.block.state.properties.Property level = self.getStateDefinition().getProperty("level");
+        java.util.List<net.minecraft.world.level.material.FluidState> out = new java.util.ArrayList<>(9);
+        for (int n = 0; n <= 8; n++) out.add(((net.minecraft.world.level.block.state.BlockState) self.defaultBlockState().setValue(level, (Comparable) n)).getFluidState());
+        return out;
+    }
+
+    /** 정의 인자 falling_dust_color({@code #AARRGGBB}). */
+    public static net.minecraft.util.ColorRGBA dustColor(Block self) {
+        return new net.minecraft.util.ColorRGBA(Integer.parseUnsignedInt(param(self, "falling_dust_color").substring(1), 16));
+    }
+
+    public static net.minecraft.world.level.block.CandleBlock candleBlock(Block self) { return (net.minecraft.world.level.block.CandleBlock) blockParam(self, "candle"); }
+
+    /** 바닐라 1.21.1 덩굴·발광 이끼·스컬크 정맥은 {@code isFaceSupported} 가 모든 면에 참이라 돌리기·뒤집기가 다 된다. */
+    public static boolean multifaceTurns(Block self) { return true; }
 
     /** 인자가 가리키는 블록(감염 블록의 숙주·콘크리트 가루의 굳은 블록·죽은 산호·덫줄 갈고리·후렴 줄기·솔질 뒤 블록 등). */
     private static Block blockParam(Block self, String name) { return NmsBlocks.get(param(self, name)); }
@@ -235,6 +311,41 @@ public final class NmsBlockFields {
         return it.unimi.dsi.fastutil.objects.Object2IntMaps.unmodifiable(m);
     }
 
+    /**
+     * 바닐라 ComposterBlock.COMPOSTABLES(아이템 → 단계가 오를 확률, 없으면 -1): 바닐라는 부트스트랩이 채운다. 클래스 초기화는 블록 표를 만드는 도중일 수 있어
+     * 서버 퇴비 표에서 처음 쓸 때 짠다. 읽기 전용 — 플러그인이 넣어도 서버 퇴비통에 닿지 않으므로 조용히 따로 적히지 않게 던진다.
+     */
+    @SuppressWarnings("unchecked")
+    public static it.unimi.dsi.fastutil.objects.Object2FloatMap<net.minecraft.world.level.ItemLike> compostables() {
+        class Lazy implements java.lang.reflect.InvocationHandler {
+            private volatile it.unimi.dsi.fastutil.objects.Object2FloatMap<net.minecraft.world.level.ItemLike> table;
+
+            @Override
+            public Object invoke(Object proxy, java.lang.reflect.Method m, Object[] args) throws Throwable {
+                var t = table;
+                if (t == null) table = t = compostTable();
+                try {
+                    return m.invoke(t, args);
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    throw e.getCause();
+                }
+            }
+        }
+        return (it.unimi.dsi.fastutil.objects.Object2FloatMap<net.minecraft.world.level.ItemLike>) java.lang.reflect.Proxy.newProxyInstance(
+                NmsBlockFields.class.getClassLoader(), new Class<?>[] {it.unimi.dsi.fastutil.objects.Object2FloatMap.class}, new Lazy());
+    }
+
+    private static it.unimi.dsi.fastutil.objects.Object2FloatMap<net.minecraft.world.level.ItemLike> compostTable() {
+        var m = new it.unimi.dsi.fastutil.objects.Object2FloatOpenHashMap<net.minecraft.world.level.ItemLike>();
+        m.defaultReturnValue(-1F);
+        var server = org.domi.furnace.compat.paper.Compat.furnace().gameRegistries();
+        for (var item : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
+            float chance = server.compostChance(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(item).toString());
+            if (chance >= 0F) m.put(item, chance);
+        }
+        return it.unimi.dsi.fastutil.objects.Object2FloatMaps.unmodifiable(m);
+    }
+
     /** 바닐라 Door·TrapDoor·Button·PressurePlate 블록의 type: 정의 인자 block_set_type 이름의 바닐라 블록 묶음 종류. */
     public static net.minecraft.world.level.block.state.properties.BlockSetType blockSetType(Block self) {
         String n = param(self, "block_set_type");
@@ -315,6 +426,97 @@ public final class NmsBlockFields {
         return v;
     }
 
+    /** 바닐라 FlowerPotBlock.POTTED_BY_CONTENT(생성자가 넣는 내용물 → 화분 표, 빈 화분은 공기): 화분 블록마다 정의 인자 potted. */
+    public static java.util.Map<Block, Block> pottedByContent() {
+        return new NmsLazyMap<>(() -> {
+            java.util.Map<Block, Block> m = new java.util.HashMap<>();
+            for (Block b : net.minecraft.core.registries.BuiltInRegistries.BLOCK)
+                if (b instanceof net.minecraft.world.level.block.FlowerPotBlock pot) m.put(potted(pot), b);
+            return m;
+        });
+    }
+
+    /** 바닐라 InfestedBlock.BLOCK_BY_HOST_BLOCK(생성자가 넣는 숙주 → 감염 블록 표, 같음 비교). */
+    public static java.util.Map<Block, Block> infestedByHost() {
+        return new NmsLazyMap<>(() -> {
+            java.util.Map<Block, Block> m = new java.util.IdentityHashMap<>();
+            for (Block b : net.minecraft.core.registries.BuiltInRegistries.BLOCK)
+                if (b instanceof net.minecraft.world.level.block.InfestedBlock) m.put(hostBlock(b), b);
+            return m;
+        });
+    }
+
+    /** 바닐라 DropExperienceBlock.xpRange: 정의 인자 experience(수 하나 = 고정, 묶음 = minecraft:uniform 범위). */
+    public static net.minecraft.util.valueproviders.IntProvider xpRange(Block self) {
+        if (self instanceof net.minecraft.world.level.block.SculkBlock) return net.minecraft.util.valueproviders.ConstantInt.of(1);   // 바닐라 SculkBlock 생성자 상수(정의 인자 없음)
+        String type = NmsBlockStates.bridge().blockParam(stateId(self), "experience/type");
+        if (type == null) return net.minecraft.util.valueproviders.ConstantInt.of(Integer.parseInt(param(self, "experience")));
+        if (!type.equals("minecraft:uniform")) throw new IllegalStateException("unknown experience provider " + type + " of " + self);
+        return net.minecraft.util.valueproviders.UniformInt.of(Integer.parseInt(param(self, "experience/min_inclusive")),
+                Integer.parseInt(param(self, "experience/max_inclusive")));
+    }
+
+    /** 바닐라 PistonBaseBlock.isSticky: 정의 인자 sticky. */
+    public static boolean pistonSticky(Block self) { return Boolean.parseBoolean(param(self, "sticky")); }
+
+    /** 바닐라 SaplingBlock.treeGrower: 정의 인자 tree 의 이름 — 정적 상수(TreeGrower.OAK …)와 같은 객체. */
+    public static net.minecraft.world.level.block.grower.TreeGrower treeGrower(Block self) {
+        String n = param(self, "tree");
+        try {   // 나무 이름과 상수 이름이 같다(oak → OAK) — Paper 처럼 == 로 견줄 수 있는 같은 객체
+            return (net.minecraft.world.level.block.grower.TreeGrower) Class.forName("net.minecraft.world.level.block.grower.TreeGrower", true,
+                    NmsBlockFields.class.getClassLoader()).getField(n.toUpperCase(java.util.Locale.ROOT)).get(null);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("unknown tree " + n + " of " + self, e);
+        }
+    }
+
+    /** 바닐라 AbstractCauldronBlock.interactions: 물·가루눈은 정의 인자 interactions, 빈 가마솥·용암은 생성자 상수. */
+    public static net.minecraft.core.cauldron.CauldronInteraction.InteractionMap cauldronInteractions(Block self) {
+        return switch (self.furnaceKey().toString()) {
+            case "minecraft:cauldron" -> NmsCauldrons.constant("EMPTY");
+            case "minecraft:lava_cauldron" -> NmsCauldrons.constant("LAVA");
+            default -> {
+                String n = param(self, "interactions");
+                var map = NmsCauldrons.named(n);
+                if (map == null) throw new IllegalStateException("unknown cauldron table " + n + " of " + self);
+                yield map;
+            }
+        };
+    }
+
+    /** 바닐라 LayeredCauldronBlock.precipitationType: 정의 인자 precipitation(rain·snow). */
+    public static net.minecraft.world.level.biome.Biome.Precipitation precipitation(Block self) {
+        String n = param(self, "precipitation");
+        for (var p : net.minecraft.world.level.biome.Biome.Precipitation.values()) if (p.name().toLowerCase(java.util.Locale.ROOT).equals(n)) return p;
+        throw new IllegalStateException("unknown precipitation " + n + " of " + self);
+    }
+
+    /** 바닐라 FlowerBlock.suspiciousStewEffects: 정의 인자 suspicious_stew_effects 의 효과·길이(길이 없으면 코덱 기본 160틱), 차례 그대로. */
+    public static net.minecraft.world.item.component.SuspiciousStewEffects stewEffects(Block self) {
+        var bridge = NmsBlockStates.bridge();
+        java.util.List<net.minecraft.world.item.component.SuspiciousStewEffects.Entry> out = new java.util.ArrayList<>();
+        for (int i = 0; ; i++) {
+            String id = bridge.blockParam(stateId(self), "suspicious_stew_effects/" + i + "/id");
+            if (id == null) break;
+            String d = bridge.blockParam(stateId(self), "suspicious_stew_effects/" + i + "/duration");
+            var effect = net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getHolder(net.minecraft.resources.ResourceLocation.parse(id))
+                    .orElseThrow(() -> new IllegalStateException("unknown effect " + id + " of " + self));
+            out.add(new net.minecraft.world.item.component.SuspiciousStewEffects.Entry(effect, d == null ? 160 : Integer.parseInt(d)));
+        }
+        if (out.isEmpty()) throw new IllegalStateException("flower " + self + " has no suspicious stew effects");
+        return new net.minecraft.world.item.component.SuspiciousStewEffects(out);
+    }
+
     /** 바닐라 BlockStateBase.isRandomlyTicking 캐시: 블록 동작의 isRandomlyTicking(state) 값(서버 블록 동작 표). */
     public static boolean stateRandomlyTicking(BlockBehaviour.BlockStateBase self) { return self.isRandomlyTicking(); }
+
+    /** 바닐라 CrossCollisionBlock.PROPERTY_BY_DIRECTION: 수평 네 방향 → 같은 이름의 불리언 속성(PipeBlock 표의 수평 부분). */
+    public static java.util.Map<net.minecraft.core.Direction, net.minecraft.world.level.block.state.properties.BooleanProperty> horizontalProperties() {
+        var map = new java.util.EnumMap<net.minecraft.core.Direction, net.minecraft.world.level.block.state.properties.BooleanProperty>(net.minecraft.core.Direction.class);
+        map.put(net.minecraft.core.Direction.NORTH, net.minecraft.world.level.block.state.properties.BlockStateProperties.NORTH);
+        map.put(net.minecraft.core.Direction.EAST, net.minecraft.world.level.block.state.properties.BlockStateProperties.EAST);
+        map.put(net.minecraft.core.Direction.SOUTH, net.minecraft.world.level.block.state.properties.BlockStateProperties.SOUTH);
+        map.put(net.minecraft.core.Direction.WEST, net.minecraft.world.level.block.state.properties.BlockStateProperties.WEST);
+        return java.util.Collections.unmodifiableMap(map);
+    }
 }
