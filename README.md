@@ -41,7 +41,7 @@ cd Furnace
 
 1. 결과 파일은 `furnace-server/build/libs/furnace-server.jar` 입니다.
 2. 빈 폴더에서 `java -jar furnace-server.jar` 를 한 번 실행해 생긴 `eula.txt` 를 읽고 동의한 뒤 다시 실행합니다. 로그에 `Extracted … vanilla data files` 와 `Done` 이 나오면 됩니다.
-3. `plugins/` 에 Bukkit·Paper 플러그인을 넣고 켜면 `Plugin compatibility classes are ready` 가 한 번 나옵니다.
+3. `plugins/bukkit-plugins/` 에 Bukkit·Paper 플러그인을 넣고 켜면 `Plugin compatibility classes are ready` 가 한 번 나옵니다.
 
 ### 지원해 준 곳
 
@@ -97,7 +97,7 @@ cd Furnace
 
 1. The result is `furnace-server/build/libs/furnace-server.jar`.
 2. Run `java -jar furnace-server.jar` in an empty folder, read and accept `eula.txt`, and run it again. The log should show `Extracted … vanilla data files` and `Done`.
-3. With a Bukkit or Paper plugin in `plugins/`, the log shows `Plugin compatibility classes are ready` once.
+3. With a Bukkit or Paper plugin in `plugins/bukkit-plugins/`, the log shows `Plugin compatibility classes are ready` once.
 
 ### Supporters
 
