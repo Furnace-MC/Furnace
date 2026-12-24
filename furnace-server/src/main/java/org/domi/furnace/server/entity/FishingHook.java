@@ -262,7 +262,7 @@ public class FishingHook extends Projectile {
         double best = ent == null ? Double.MAX_VALUE : sq(ent.x() - fx, ent.y() - fy, ent.z() - fz);
         ItemEntity item = null;
         AABB box = boundingBox().expandTowards(vx(), vy(), vz()).inflate(1.0);
-        for (Entity e : level.getEntities(this, box, x -> x instanceof ItemEntity && x.isAlive())) {
+        for (Entity e : level.getEntitiesOfType(ItemEntity.class, box, Entity::isAlive)) {
             AABB bb = e.boundingBox().inflate(0.3F);
             double[] p = bb.contains(fx, fy, fz) ? new double[] {fx, fy, fz} : bb.clip(fx, fy, fz, tx, ty, tz);
             if (p == null) continue;
@@ -296,7 +296,7 @@ public class FishingHook extends Projectile {
     public void setHookedInField(Object e) { hookedIn = e; }
 
     private void setHookedEntity(Object e) {
-        hookedIn = e;
+        hookedIn = EntityTarget.unwrap(e);
         entityData.set(DATA_HOOKED_ENTITY, e == null ? 0 : hId() + 1);
     }
 

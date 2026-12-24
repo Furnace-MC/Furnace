@@ -10,7 +10,6 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.WeakHashMap;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -31,9 +30,9 @@ import net.minecraft.world.scores.ScoreAccess;
 import net.minecraft.world.scores.ScoreHolder;
 import net.minecraft.world.scores.Team;
 import net.minecraft.world.scores.criteria.ObjectiveCriteria;
-import org.domi.furnace.api.internal.Internals;
 import org.domi.furnace.api.internal.ScoreboardInternals;
 import org.domi.furnace.api.text.Text;
+import org.domi.furnace.compat.CompatInternals;
 
 /**
  * NMS {@code MinecraftServer#getScoreboard}: 서버 주 점수판(바닐라 ServerScoreboard 이식)에 잇는 손 하위 클래스. 목표·점수·팀·표시 칸은 전부 서버 값이고,
@@ -47,7 +46,7 @@ import org.domi.furnace.api.text.Text;
 public final class NmsLinkedScoreboard extends ServerScoreboard {
 
     /** 서버 주 점수판(같은 서버 점수판이면 같은 객체). */
-    public static NmsLinkedScoreboard main() { return of(Internals.get().scoreboards().main()); }
+    public static NmsLinkedScoreboard main() { return of(CompatInternals.get().scoreboards().main()); }
 
     /** 서버 점수판 하나에 잇는 NMS 점수판(Paper CraftScoreboard#getHandle — 같은 점수판이면 같은 객체). */
     public static NmsLinkedScoreboard of(ScoreboardInternals.Board b) {
@@ -55,8 +54,6 @@ public final class NmsLinkedScoreboard extends ServerScoreboard {
     }
 
     final ScoreboardInternals.Board board;
-    private final Map<ScoreboardInternals.Objective, LinkedObjective> objectives = new WeakHashMap<>();
-    private final Map<ScoreboardInternals.Team, LinkedTeam> teams = new WeakHashMap<>();
 
     private NmsLinkedScoreboard(ScoreboardInternals.Board board) {
         super(MinecraftServer.getServer());
@@ -191,21 +188,11 @@ public final class NmsLinkedScoreboard extends ServerScoreboard {
 
     /** 서버 목표의 NMS 목표(같은 목표면 같은 객체). */
     public LinkedObjective wrap(ScoreboardInternals.Objective o) {
-        if (o == null) return null;
-        synchronized (objectives) {
-            LinkedObjective x = objectives.get(o);
-            if (x == null) objectives.put(o, x = new LinkedObjective(this, o));
-            return x;
-        }
+        return o == null ? null : o.view(LinkedObjective.class, () -> new LinkedObjective(this, o));
     }
 
     LinkedTeam wrap(ScoreboardInternals.Team t) {
-        if (t == null) return null;
-        synchronized (teams) {
-            LinkedTeam x = teams.get(t);
-            if (x == null) teams.put(t, x = new LinkedTeam(this, t));
-            return x;
-        }
+        return t == null ? null : t.view(LinkedTeam.class, () -> new LinkedTeam(this, t));
     }
 
     private ScoreboardInternals.Objective unwrap(Objective o) {

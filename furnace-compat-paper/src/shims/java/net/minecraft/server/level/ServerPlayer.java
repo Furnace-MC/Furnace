@@ -13,7 +13,9 @@ import org.bukkit.craftbukkit.entity.CraftPlayer;
 class ServerPlayer {
 
     /** 바닐라 생성자로 만든, 월드·접속자 목록에 없는 플레이어인가. */
-    private final boolean furnaceDetached;
+    private volatile boolean furnaceDetached;
+    /** 플러그인이 만들어 placeNewPlayer 로 접속시킨 플레이어인가. */
+    private volatile boolean furnacePluginMade;
 
     /** 바닐라처럼 공개 필드(Paper 도 같다): 게임 모드·블록 부수기(NMS shim 3번 묶음). */
     public final ServerPlayerGameMode gameMode;
@@ -29,23 +31,100 @@ class ServerPlayer {
         super(org.domi.furnace.compat.nms.ShimCtor.carrying(bukkit));
         this.furnaceDetached = false;
         this.gameMode = new ServerPlayerGameMode(this);
-        this.connection = new net.minecraft.server.network.ServerGamePacketListenerImpl(this);
-        this.transferCookieConnection = this.connection;
+        if (org.domi.furnace.compat.paper.Compat.isEntering(bukkit.furnaceHandle())) {
+            var login = org.domi.furnace.compat.nms.ServerChannels.loginListener(bukkit.furnaceHandle());
+            if (login != null) login.authenticatedProfile = getGameProfile();
+            transferCookieConnection = login;
+        } else {
+            furnaceEntered();
+        }
+    }
+
+    /** 호환 모듈 전용: 플레이 단계의 연결을 단다. 로그인·구성 단계의 플레이어는 Paper 처럼 {@link #connection} 이 null 이고 월드에 들어갈 때 불린다. */
+    public void furnaceEntered() {
+        if (connection != null) return;
+        connection = new net.minecraft.server.network.ServerGamePacketListenerImpl(this);
+        transferCookieConnection = connection;
     }
 
     /**
      * 바닐라 생성자(T-212 다 묶음). Paper 처럼 서버에 플레이어를 만들되 월드·접속자 목록에는 넣지 않는다: 그 월드의 공용 스폰 자리·각도에 서고,
      * {@code getBukkitEntity()} 는 이 객체를 {@code getHandle()} 로 주는 {@link CraftPlayer}({@code isOnline()} 거짓)이며, {@link #connection} 은
      * null 이다(바닐라도 목록에 넣을 때 정한다). 이 플레이어로 낸 이벤트의 플레이어 칸도 같은 CraftPlayer 다.
-     * <p>Paper 와 다른 점: 통계·발전 과제를 들지 않고 그 UUID 의 파일을 읽거나 쓰지 않는다(결정 S3). clientInformation(언어·주 손 등)은 쓰지 않는다
-     * — 바닐라는 {@code updateOptions} 로 넣는데, 이 shim 에는 그 값을 읽는 멤버가 없다.
+     * <p>Paper 와 다른 점: 통계·발전 과제를 들지 않고 그 UUID 의 파일을 읽거나 쓰지 않는다(결정 S3). clientInformation(언어·주 손 등)은 바닐라처럼 넣는다.
      */
     public ServerPlayer(net.minecraft.server.MinecraftServer server, ServerLevel level, com.mojang.authlib.GameProfile profile, ClientInformation clientInformation) {
         super(org.domi.furnace.compat.nms.ShimCtor.carrying(detachedCraftPlayer(level, profile)));
         this.furnaceDetached = true;
         this.gameMode = new ServerPlayerGameMode(this);
         getBukkitEntity().adoptHandle(this);   // 플러그인 하위 클래스가 재정의했으면 제 CraftPlayer 를 여기서 만든다(Paper 생성자도 부른다)
+        if (clientInformation != null) furnaceApply(clientInformation);   // 바닐라 생성자의 updateOptions
         furnaceRefreshMenus();   // 바닐라처럼 inventoryMenu·containerMenu 가 처음부터 있다(제 칸의 인벤토리 창)
+    }
+
+    /**
+     * 호환 모듈 전용 — Paper {@code PlayerList#placeNewPlayer}: 플러그인이 만든(월드 밖) 플레이어를 접속자로 만든다. 이 객체와 그 CraftPlayer 가 그대로 접속자의 손잡이다.
+     * 틱 스레드(전역·region)에서 부르면 돌아올 때 접속 이벤트와 접속자 목록까지 끝나 있고 월드 편입은 곧 뒤따른다. 다른 스레드는 전역 스레드가 끝낼 때까지 기다린다.
+     * 넘긴 {@code Connection} 객체는 {@code send} 를 재정의했을 때만 서버 패킷을 받는다({@code PluginConnectionTap}).
+     */
+    public synchronized void furnacePlace(net.minecraft.network.Connection given) {
+        if (!furnaceDetached) throw new IllegalStateException("only a player made with the ServerPlayer constructor can be placed: " + getBukkitEntity().getName());
+        org.domi.furnace.compat.nms.NmsEntityOverrides.warnPlacedPlayer(getClass());
+        CraftPlayer cp = getBukkitEntity();
+        boolean hadSave = cp.hasPlayedBefore();
+        var old = furnaceForgetContainers();
+        menuToken = null;
+        furnaceDetached = false;
+        furnacePluginMade = true;
+        // Paper placeNewPlayer 는 늘 새 처리기를 단다(플러그인이 미리 단 것은 갈아 끼운다)
+        connection = new net.minecraft.server.network.ServerGamePacketListenerImpl(this);
+        transferCookieConnection = connection;
+        org.domi.furnace.compat.CompatInternals.get().lifecycle().drive(cp.furnaceHandle(), furnaceBody(),
+                org.domi.furnace.compat.nms.NmsEntityOverrides.playerHooks(this));
+        var placed = org.domi.furnace.compat.CompatInternals.get().lifecycle().place(cp.furnaceHandle());
+        if (placed.isCompletedExceptionally()) placed.join();   // Paper 처럼 부른 쪽으로 던진다
+        var tap = org.domi.furnace.compat.nms.PluginConnectionTap.of(given, this);
+        // 보통은 여기서 이미 끝났다 — 그 자리에서 해 오류가 부른 쪽에 보이게 한다. 앞 사람을 내보내야 했던 때처럼 늦게 끝나면 뒤에서 한다.
+        if (placed.isDone()) {
+            furnaceAfterPlaced(old, hadSave, tap);
+        } else {
+            placed.thenRun(() -> furnaceAfterPlaced(old, hadSave, tap)).exceptionally(e -> {
+                org.slf4j.LoggerFactory.getLogger("furnace.compat").warn("placeNewPlayer {} failed", cp.getName(), e);
+                return null;
+            });
+        }
+    }
+
+    /** region 틱마다 도는 몸통: 이 객체의 {@code tick()}(하위 클래스의 재정의). 만든 플러그인이 꺼졌으면 내보낸다 — 닫힌 클래스 로더를 부르지 않게(Paper 에는 없는 안전장치). */
+    private Runnable furnaceBody() {
+        org.bukkit.plugin.Plugin owner = null;
+        if (getClass() != ServerPlayer.class) {
+            try {
+                owner = org.bukkit.plugin.java.JavaPlugin.getProvidingPlugin(getClass());
+            } catch (IllegalArgumentException | IllegalStateException notAPluginClass) {
+                // 플러그인 로더 밖의 하위 클래스(시험 등) — 끌 플러그인이 없다
+            }
+        }
+        org.bukkit.plugin.Plugin made = owner;
+        return () -> {
+            if (made != null && !made.isEnabled()) getBukkitEntity().kickPlayer("Plugin disabled");
+            else tick();
+        };
+    }
+
+    /** 접속이 끝난 뒤: 저장이 없던 플레이어는 접속 전에 플러그인이 넣어 둔 물건을 서버 인벤토리에 옮긴다(Paper 는 같은 인벤토리 객체다). */
+    private void furnaceAfterPlaced(net.minecraft.world.entity.player.Inventory old, boolean hadSave, org.domi.furnace.compat.nms.PluginConnectionTap tap) {
+        if (tap != null) {
+            var net = org.domi.furnace.compat.CompatInternals.get().connection(getBukkitEntity().furnaceHandle());
+            if (net != null) net.tap(tap);
+        }
+        if (old != null && !hadSave) {
+            var live = getInventory();
+            for (int i = 0; i < old.getContainerSize(); i++) {
+                var stack = old.getItem(i);
+                if (!stack.isEmpty()) live.setItem(i, stack);
+            }
+        }
     }
 
     /**
@@ -54,10 +133,17 @@ class ServerPlayer {
      */
     public void updateOptionsNoEvents(ClientInformation info) {
         if (furnaceDetached) return;
+        furnaceApply(info);
+    }
+
+    private void furnaceApply(ClientInformation info) {
         getBukkitEntity().furnaceHandle().applyClientInformation(info.language(), info.viewDistance(), info.chatVisibility().ordinal(),
                 info.chatColors(), info.modelCustomisation(), info.mainHand() == net.minecraft.world.entity.HumanoidArm.LEFT ? 0 : 1,
                 info.textFilteringEnabled(), info.allowsListing());
     }
+
+    /** Paper: 인벤토리 창에 리스너·동기기를 잇는다. Furnace 는 접속 때 서버가 이미 잇는다 — 여기서는 NMS 쪽 창이 있게만 한다. */
+    public void initInventoryMenu() { furnaceRefreshMenus(); }
 
     private static CraftPlayer detachedCraftPlayer(ServerLevel level, com.mojang.authlib.GameProfile profile) {
         java.util.Objects.requireNonNull(level, "level");
@@ -126,7 +212,7 @@ class ServerPlayer {
 
     /** Paper: 되살아날 때처럼 체력·허기·효과·불·전투 기록·경험치를 처음으로(PlayerList#respawn 이 부르는 조각). 다른 region 의 스레드에서 부르면 그 플레이어의 다음 차례에 한다. */
     public void reset() {
-        org.domi.furnace.api.Furnace.server().internals().lifecycle().reset(getBukkitEntity().furnaceHandle());
+        org.domi.furnace.compat.CompatInternals.get().lifecycle().reset(getBukkitEntity().furnaceHandle());
     }
 
     /**
@@ -315,6 +401,9 @@ class ServerPlayer {
 
     @Override
     public boolean furnaceOutsideWorld() { return furnaceDetached; }
+
+    /** 호환 모듈 전용: {@link #furnacePluginMade}. */
+    public boolean furnacePluginMade() { return furnacePluginMade; }
 
     // ------------------------------------------------------------------ 저장 꼴 읽기·쓰기(월드 밖 플레이어 — docs/compat/offline-players-2026-12-22.md)
 
@@ -541,10 +630,16 @@ class ServerPlayer {
         getAbilities().furnacePush(true);
     }
 
-    /** 바닐라처럼 공개 필드(Paper 도 같다). 바닐라 생성자로 만든 플레이어는 null. */
+    /** Paper {@code resendItemInHands}: 두 손의 칸을 서버 값으로 다시 보낸다(클라이언트가 어긋났을 때). */
+    public void resendItemInHands() {
+        if (furnaceDetached) throw new org.domi.furnace.compat.nms.UnsupportedNmsCall("ServerPlayer#resendItemInHands", "a player that is not in a world has no client");
+        org.domi.furnace.compat.nms.NmsChunks.bridge().resendItemInHandsNow(getBukkitEntity().furnaceHandle());
+    }
+
+    /** 바닐라처럼 공개 필드(Paper 도 같다). 바닐라 생성자로 만든 플레이어와 로그인·구성 단계의 플레이어는 null. */
     public net.minecraft.server.network.ServerGamePacketListenerImpl connection;
 
-    /** Paper: 쿠키·전송 요청을 받는 연결. PacketEvents(GrimAC)가 이 타입의 필드를 찾아 플레이어 연결을 읽는다. */
+    /** Paper: 쿠키·전송 요청을 받는 연결. 로그인 단계에는 로그인 처리기다. PacketEvents(GrimAC)가 이 타입의 필드를 찾아 플레이어 연결을 읽는다. */
     public CraftPlayer.TransferCookieConnection transferCookieConnection;
 
     /** 바닐라 {@code Player#causeFoodExhaustion}: 소모를 더한다(무적 능력이면 무시, 최대 40). 까닭 없이 부르면 UNKNOWN(Paper). */
@@ -613,4 +708,37 @@ class ServerPlayer {
 
     /** Paper resetPlayerWeather: 플레이어 날씨를 없애고 월드 날씨로 돌린다. */
     public void resetPlayerWeather() { getBukkitEntity().furnaceHandle().resetPlayerWeather(); }
+
+    /** Paper 필드 {@code lastSectionPos} 에 플러그인이 쓴 값과 그때의 자리. */
+    private record LastSection(net.minecraft.core.SectionPos section, double x, double y, double z) {}
+
+    private volatile LastSection furnaceLastSection;
+
+    /**
+     * Paper {@code getLastSectionPos}: 청크 지도가 마지막으로 등록한 구역. 지도는 움직일 때마다 지금 구역으로 고치므로, 월드의 플레이어는 지금 구역이고
+     * 플러그인이 쓴 값은 다음에 움직일 때까지만 남는다. 월드에 없는 플레이어는 쓴 값(없으면 Paper 처음 값 0,0,0).
+     */
+    public net.minecraft.core.SectionPos getLastSectionPos() {
+        org.domi.furnace.compat.nms.NmsEntityOwner.read(this, "ServerPlayer#getLastSectionPos");
+        LastSection set = furnaceLastSection;
+        if (!furnaceInWorld()) return set != null ? set.section() : net.minecraft.core.SectionPos.of(0, 0, 0);
+        double x = getX(), y = getY(), z = getZ();
+        if (set != null && set.x() == x && set.y() == y && set.z() == z) return set.section();
+        return net.minecraft.core.SectionPos.of((int) Math.floor(x) >> 4, (int) Math.floor(y) >> 4, (int) Math.floor(z) >> 4);
+    }
+
+    public void setLastSectionPos(net.minecraft.core.SectionPos section) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "ServerPlayer#setLastSectionPos");
+        furnaceLastSection = new LastSection(section, getX(), getY(), getZ());
+    }
+
+    /**
+     * Paper {@code ServerPlayer#restoreFrom(oldPlayer, alive)}: 되살릴 때 옛 플레이어 객체의 값을 옮긴다(순서는 Paper 몸통과 같다). Furnace 서버의 되살리기는
+     * 이 메서드를 부르지 않는다 — 플러그인이 플레이어끼리(제가 만든 가짜 플레이어 포함) 값을 옮길 때 쓴다. Paper 는 옛 객체를 버리므로 객체(허기·경고 추적·
+     * 엔더 상자)를 그대로 넘기지만 여기서는 값을 베낀다. 채팅 세션(서명 열쇠)은 접속의 것이라 옮기지 않고, 청크 보기 범위는 서버가 정한다.
+     */
+    public void restoreFrom(ServerPlayer old, boolean alive) {
+        org.domi.furnace.compat.nms.NmsEntityOwner.write(this, "ServerPlayer#restoreFrom");
+        org.domi.furnace.compat.nms.NmsPlayerRestore.restore(this, old, alive);
+    }
 }

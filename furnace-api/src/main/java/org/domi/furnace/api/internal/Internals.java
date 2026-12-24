@@ -205,6 +205,15 @@ public interface Internals {
      */
     default java.util.List<java.util.UUID> trackingPlayers(org.domi.furnace.api.entity.Entity entity) { throw new UnsupportedOperationException("trackingPlayers"); }
 
+    /**
+     * <b>호환 어댑터 전용</b>: 그 접속이 끝나 접속자 목록에서 빠진 뒤(퇴장 이벤트·저장 다음, 로그인 거부도) 한 번 부른다. 이미 끝났으면 그 자리에서 부른다.
+     * 접속마다 만든 것을 놓는 자리다 — 부르는 스레드는 정해지지 않았으니 짧게 끝낸다. 서버의 플레이어가 아니면 아무것도 하지 않는다.
+     */
+    default void whenGone(org.domi.furnace.api.entity.Player player, Runnable task) { }
+
+    /** <b>호환 어댑터 전용</b>: 그 월드를 목록에서 뗀 뒤(내리기 이벤트 다음) 한 번 부른다. 이미 뗐으면 그 자리에서. 규칙은 {@link #whenGone} 과 같다. */
+    default void whenUnloaded(org.domi.furnace.api.world.World world, Runnable task) { }
+
     /** <b>호환 어댑터 전용</b>: 바닐라 {@code GameProfileCache#add} — 사용자 캐시(usercache.json)에 넣고(만료 한 달 뒤) 저장한다. 아무 스레드. */
     default void profileCacheAdd(org.domi.furnace.api.entity.ProfileData profile) { throw new UnsupportedOperationException("profileCacheAdd"); }
 
@@ -624,6 +633,9 @@ public interface Internals {
      * {@link #PACKET_BYTES_BEFORE} 바로 앞이다. 걸지 않으면 접속은 아무 비용도 내지 않는다. 불안정.
      */
     default void onChannelOpen(ChannelHook hook) { throw new UnsupportedOperationException("onChannelOpen"); }
+
+    /** <b>호환 어댑터 전용</b>: {@link #onChannelOpen} 의 채널 하나의 단계와 받기 제한. 불안정. */
+    default WireInternals wire(Object channel) { throw new UnsupportedOperationException("wire"); }
 
     /** {@link #onChannelOpen} 의 채널에서 서버의 접속 처리기 이름 — 이 바로 앞에 단 처리기가 압축을 푼 패킷 본문을 본다. */
     String PACKET_BYTES_BEFORE = "handler";

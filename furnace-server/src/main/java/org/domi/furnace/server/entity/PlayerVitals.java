@@ -27,7 +27,7 @@ import org.domi.furnace.server.net.protocol.play.SetHealth;
 import org.domi.furnace.server.world.Difficulty;
 import org.domi.furnace.server.world.GameMode;
 
-public final class PlayerVitals {
+public class PlayerVitals {
 
     public static final float MAX_HEALTH = 20.0f;
     public static final int MAX_AIR = 300;
@@ -866,7 +866,7 @@ public final class PlayerVitals {
     }
 
     /** 바닐라 Player.isInvulnerableTo(+ Entity): 무적 플래그(원인이 창조 모드 플레이어면 뚫린다)·게임룰(익사·낙하·불·동결 피해). */
-    private boolean isInvulnerableTo(DamageType type, Rider causing) {
+    boolean isInvulnerableTo(DamageType type, Rider causing) {
         if (player.changingDimension) return true;   // ServerPlayer.isInvulnerableTo: 차원을 옮기는 중
         if (invulnerableFlag && !type.bypassesInvulnerability() && !(causing instanceof Player c && c.vitals().instabuild())) return true;
         if (effects.containsKey(MobEffect.FIRE_RESISTANCE) && type.isFire()) return true;   // LivingEntity.hurt: 화염 저항
@@ -1031,7 +1031,8 @@ public final class PlayerVitals {
 
     public void setLastDamage(LastDamage v) { lastDamage = v; }
 
-    private boolean hurt(DamageType type, float amount, Targetable attacker, Shields.Source shield, Rider causing, Rider direct, double[] pos, Entity eventDirect) {
+    /** 모든 피해 입구가 모이는 곳({@link DrivenVitals} 가 가로챈다). */
+    boolean hurt(DamageType type, float amount, Targetable attacker, Shields.Source shield, Rider causing, Rider direct, double[] pos, Entity eventDirect) {
         lastHurtFresh = false;
         // Paper: 플러그인 EntityDamageEvent 는 무적·사망·화염 저항·피해 쿨다운(invulnerableTime > 10 이고 amount <= lastHurt) 확인 뒤에 낸다.
         // 틱마다 두 번 도는 서버 move 의 불·모닥불이 무적 중에도 이벤트를 두 번 내지 않게(순서 점검 — 이벤트는 잠금 밖).
@@ -1355,7 +1356,7 @@ public final class PlayerVitals {
     }
 
     /** silentDeath: 무적 창 안의 피해로 죽었으면 죽는 소리를 내지 않는다(Paper LivingEntity.silentDeath). */
-    private void die(DamageType type, Rider causing, Rider direct, org.domi.furnace.server.entity.damage.DeathSource killing, boolean silentDeath) {
+    void die(DamageType type, Rider causing, Rider direct, org.domi.furnace.server.entity.damage.DeathSource killing, boolean silentDeath) {
         // 주인 스레드가 아니면 밀린 작업(entity_die·구슬)이 다음 주인 틱에 돌므로, 죽은 순간의 위치·레벨·경험치량·피해 정보는 지금 떠서 넘긴다(그 사이 리스폰해도 안전).
         final Death death = new Death(type.key(), causing, direct, baseExperienceReward(), player.currentLevel, player.x(), player.y(), player.z());
         boolean showMessages = env.gameRule(player.dimension(), "showDeathMessages");

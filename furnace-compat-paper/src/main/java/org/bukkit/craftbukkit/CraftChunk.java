@@ -45,9 +45,13 @@ public final class CraftChunk implements Chunk {
 
     @Override
     public org.bukkit.ChunkSnapshot getChunkSnapshot(boolean includeMaxblocky, boolean includeBiome, boolean includeBiomeTempRain, boolean includeLightData) {
-        var cap = furnace().chunkCaptureNow(x, z, includeLightData).orElseThrow(() -> new org.domi.furnace.compat.paper.UnsupportedFeature(
-                "Chunk#getChunkSnapshot(unloaded chunk)", "Furnace does not load a chunk synchronously - call it on a loaded chunk"));
-        return new CraftChunkSnapshot(x, z, getWorld().getName(), cap, includeMaxblocky, includeBiome, includeBiomeTempRain, getWorld().getFullTime());
+        var cells = org.domi.furnace.compat.CompatInternals.get().chunks().chunkCellsNow(furnace(), x, z);
+        if (cells == null) {
+            throw new org.domi.furnace.compat.paper.UnsupportedFeature(
+                    "Chunk#getChunkSnapshot(unloaded chunk)", "Furnace does not load a chunk synchronously - call it on a loaded chunk");
+        }
+        return new CraftChunkSnapshot(x, z, getWorld().getName(), org.domi.furnace.compat.paper.SnapshotCells.of(cells, includeLightData), includeMaxblocky, includeBiome, includeBiomeTempRain,
+                getWorld().getFullTime());
     }
 
     @Override
@@ -130,7 +134,8 @@ public final class CraftChunk implements Chunk {
         var w = furnace();
         if (!w.isChunkLoaded(x, z)) return new org.bukkit.entity.Entity[0];
         java.util.List<org.bukkit.entity.Entity> out = new java.util.ArrayList<>();
-        for (var e : w.entitiesInChunkNow(x, z)) out.add(Compat.entity(e));
+        // Paper CraftChunk#getEntities 는 AsyncCatcher 가 없다 — 비동기에서도 읽는다(FAWE 의 엔티티 복사)
+        for (var e : org.domi.furnace.compat.nms.NmsChunks.bridge().entitiesInChunkAnyThread(w, x, z)) out.add(Compat.entity(e));
         return out.toArray(new org.bukkit.entity.Entity[0]);
     }
 

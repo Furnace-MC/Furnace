@@ -278,8 +278,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     @Override
     public void displayName(net.kyori.adventure.text.Component displayName) {
         net.kyori.adventure.text.Component c = displayName != null ? displayName : net.kyori.adventure.text.Component.text(getName());
-        handle.customDisplayName(org.domi.furnace.api.text.serializer.JsonTextSerializer.json().deserialize(
-                net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().serialize(c)));
+        handle.customDisplayName(AdventureBridge.text(c));
     }
 
     @Override
@@ -319,8 +318,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     /** Paper playerListName(Component): null 이면 기본 이름으로 되돌린다. */
     @Override
     public void playerListName(net.kyori.adventure.text.Component name) {
-        handle.listName(name == null ? null
-                : org.domi.furnace.api.text.serializer.JsonTextSerializer.json().deserialize(net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().serialize(name)));
+        handle.listName(AdventureBridge.text(name));
     }
 
     @Override
@@ -449,9 +447,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     /** Paper kick(Component, Cause): 이유 글을 JSON 으로 옮겨 원인과 함께 내보낸다(null 이유는 빈 글). */
     @Override
     public void kick(net.kyori.adventure.text.Component message, org.bukkit.event.player.PlayerKickEvent.Cause cause) {
-        handle.kick(message == null ? org.domi.furnace.api.text.Text.empty()
-                : org.domi.furnace.api.text.serializer.JsonTextSerializer.json().deserialize(
-                        net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().serialize(message)),
+        handle.kick(AdventureBridge.textOrEmpty(message),
                 org.domi.furnace.api.event.player.PlayerKickEvent.Cause.valueOf(cause.name()));
     }
 
@@ -1280,7 +1276,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     public void sendMessage(net.kyori.adventure.text.Component message, net.kyori.adventure.chat.ChatType.Bound boundChatType) {
         if (!handle.isOnline()) return;
         org.domi.furnace.api.text.Text text = local(AdventureBridge.text(message));
-        org.domi.furnace.api.Furnace.server().internals().chat().sendDisguised(handle, text, boundChatType.type().key().asString(),
+        org.domi.furnace.compat.CompatInternals.get().chat().sendDisguised(handle, text, boundChatType.type().key().asString(),
                 local(AdventureBridge.textOrEmpty(boundChatType.name())), boundChatType.target() == null ? null : local(AdventureBridge.text(boundChatType.target())));
     }
 
@@ -1292,7 +1288,7 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     public void sendMessage(net.kyori.adventure.chat.SignedMessage signedMessage, net.kyori.adventure.chat.ChatType.Bound boundChatType) {
         if (!handle.isOnline()) return;
         if (signedMessage instanceof org.domi.furnace.compat.paper.PaperChat.View view) {
-            org.domi.furnace.api.Furnace.server().internals().chat().sendSigned(handle, view.handle(), boundChatType.type().key().asString(),
+            org.domi.furnace.compat.CompatInternals.get().chat().sendSigned(handle, view.handle(), boundChatType.type().key().asString(),
                     local(AdventureBridge.textOrEmpty(boundChatType.name())), boundChatType.target() == null ? null : local(AdventureBridge.text(boundChatType.target())));
             return;
         }
@@ -1916,7 +1912,9 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     /** 호환 모듈 전용 — 접속이 끝났다: NMS 연결의 가상 채널을 닫는다(이미 만든 shim 이 있을 때만). */
     public void disconnected() {
         // 바닐라 생성자로 만든 월드에 없는 플레이어는 연결이 없다(connection null)
-        if (peekHandle() instanceof net.minecraft.server.level.ServerPlayer sp && sp.connection != null) sp.connection.compatDisconnected();
+        if (peekHandle() instanceof net.minecraft.server.level.ServerPlayer sp && sp.connection != null && !sp.connection.compatSwitchingToConfig()) {
+            sp.connection.compatDisconnected();   // 설정 단계로 되돌리는 중이면 접속이 남는다
+        }
         var t = conversations;
         if (t != null) t.abandonAllConversations();   // CraftBukkit PlayerList.remove: 퇴장하면 대화를 모두 끝낸다
     }
@@ -2021,6 +2019,24 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     public void setGlowing(boolean flag) { handle.setGlowingTag(flag); }
 
     @Override
+    public boolean isSilent() { return handle.isSilent(); }
+
+    @Override
+    public void setSilent(boolean flag) { handle.setSilent(flag); }
+
+    @Override
+    public boolean hasGravity() { return !handle.isNoGravity(); }
+
+    @Override
+    public void setGravity(boolean gravity) { handle.setNoGravity(!gravity); }
+
+    @Override
+    public boolean isCustomNameVisible() { return handle.isCustomNameVisible(); }
+
+    @Override
+    public void setCustomNameVisible(boolean flag) { handle.setCustomNameVisible(flag); }
+
+    @Override
     public int getFireTicks() { return handle.fireTicks(); }
 
     @Override
@@ -2038,6 +2054,12 @@ public class CraftPlayer extends CraftHumanEntity implements Player, org.domi.fu
     @Override
     public org.bukkit.advancement.AdvancementProgress getAdvancementProgress(org.bukkit.advancement.Advancement advancement) {
         com.google.common.base.Preconditions.checkArgument(advancement != null, "advancement");
+        var sp = getHandle();
+        if (sp.furnaceDetached()) {
+            var own = org.domi.furnace.compat.nms.NmsAdvancements.detachedProgress(sp, advancement);
+            com.google.common.base.Preconditions.checkState(own != null, "advancement %s has no progress for %s", advancement.getKey(), getName());
+            return own;
+        }
         var craft = (org.bukkit.craftbukkit.advancement.CraftAdvancement) advancement;
         var progress = org.domi.furnace.compat.paper.Compat.furnace().advancements().progress(handle, craft.getKey().toString());
         com.google.common.base.Preconditions.checkState(progress != null, "advancement %s has no progress for %s", craft.key(), getName());

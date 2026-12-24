@@ -198,7 +198,7 @@ final class ExecuteConditions {
 
     /** 바닐라 addConditional(boolean): 포크는 참/거짓에 따라 소스를 남기고, 종단은 pass(1) 또는 fail. */
     private static <B extends ArgumentBuilder<CommandSource, B>> B bool(LiteralCommandNode<CommandSource> execute, B builder, boolean expected, BoolTest test) {
-        return builder.forkAsync(execute, c -> {
+        return builder.forkReading(execute, c -> {
             CommandSource s = c.getSource();
             return ExecuteCommands.<Boolean, Collection<CommandSource>>onGlobal(s, test.test(c), r -> r == expected ? List.of(s) : List.<CommandSource>of());
         }).executes(c -> {
@@ -213,7 +213,7 @@ final class ExecuteConditions {
 
     /** 바닐라 addConditional(count)/ blocks 의 a(…, masked): 포크는 있음/없음, 종단은 개수. */
     private static <B extends ArgumentBuilder<CommandSource, B>> B count(LiteralCommandNode<CommandSource> execute, B builder, boolean expected, CountTest test) {
-        return builder.forkAsync(execute, c -> {
+        return builder.forkReading(execute, c -> {
             CommandSource s = c.getSource();
             return ExecuteCommands.<OptionalInt, Collection<CommandSource>>onGlobal(s, test.test(c), n -> n.isPresent() == expected ? List.of(s) : List.<CommandSource>of());
         }).executes(c -> {
@@ -246,7 +246,7 @@ final class ExecuteConditions {
     private static <T> CompletableFuture<T> atLoaded(CommandSource source, Pos p, LevelRead<T> read) throws CommandSyntaxException {
         World w = source.level();
         ChunkPos cp = new ChunkPos(p.x() >> 4, p.z() >> 4);
-        CompletableFuture<T> f = w.regionizer().ownerOf(cp.x(), cp.z()) == null ? null : w.submitAtOwnedChunk(cp, r -> {
+        CompletableFuture<T> f = w.regionizer().ownerOf(cp.x(), cp.z()) == null ? null : w.submitQuickAtOwnedChunk(cp, r -> {
             try {
                 RegionLevel level = r.level();
                 checkLoaded(level, p);
@@ -279,7 +279,7 @@ final class ExecuteConditions {
         ChunkPos cp = new ChunkPos(p.x() >> 4, p.z() >> 4);
         World w = s.level();
         if (w.regionizer().ownerOf(cp.x(), cp.z()) == null) return CompletableFuture.completedFuture(false);
-        CompletableFuture<Boolean> f = w.submitAtOwnedChunk(cp, r -> r.isEntityTickingLoaded(cp.x(), cp.z()));
+        CompletableFuture<Boolean> f = w.submitQuickAtOwnedChunk(cp, r -> r.isEntityTickingLoaded(cp.x(), cp.z()));
         return f == null ? CompletableFuture.completedFuture(false) : f;
     }
 
@@ -295,7 +295,7 @@ final class ExecuteConditions {
         return ExecuteCommands.<Boolean, CompletableFuture<Integer>>onGlobal(s, loaded, ok -> {
             ChunkPos qc = new ChunkPos(q[0] >> 2, q[2] >> 2);
             if (w.regionizer().ownerOf(qc.x(), qc.z()) == null) return CompletableFuture.completedFuture(-1);
-            CompletableFuture<Integer> id = w.submitAtOwnedChunk(qc, r -> r.biomeIdAtQuart(q[0], q[1], q[2]));
+            CompletableFuture<Integer> id = w.submitQuickAtOwnedChunk(qc, r -> r.biomeIdAtQuart(q[0], q[1], q[2]));
             return id == null ? CompletableFuture.completedFuture(-1) : id;
         }).thenCompose(f -> f).thenApply(id -> {
             if (id < 0) {

@@ -79,7 +79,18 @@ public abstract class Mob extends LivingEntity implements Leashable {
     public PathNavigation heldNavigation(String field) { throw new IllegalArgumentException(type().name() + " holds no navigation " + field); }
 
     /** 바닐라 {@code navigation} 대입: 몹이 쥔 길찾기 하나로 바꾼다. */
-    public void useNavigation(String field) { navigation = heldNavigation(field); }
+    public void useNavigation(String field) { switchNavigation(heldNavigation(field)); }
+
+    /** 쓰는 길찾기를 바꾼다. */
+    protected final void switchNavigation(PathNavigation to) {
+        navigation = to;
+        pathChanged();
+    }
+
+    /** 이 몹 길찾기의 길이 바뀌었거나 다시 찾기 대상이 됐다 — 저장소가 모아 둔 범위({@link PathNavigation#recomputeReach})를 버리게 한다. */
+    public final void pathChanged() {
+        if (store != null) store.pathsChanged();
+    }
 
     public PathNavigation getNavigation() { return getControlledVehicle() instanceof Mob m ? m.getNavigation() : navigation; }
 
@@ -643,12 +654,10 @@ public abstract class Mob extends LivingEntity implements Leashable {
         return finalizeSpawnGroup(r, difficulty, group);
     }
 
-    /** Entity.getLightLevelDependentMagicValue: 눈 높이 칸의 밝기(청크가 없으면 0). 오버월드는 ambientLight 0 → 곡선 f/(4-3f). */
+    /** Entity.getLightLevelDependentMagicValue: 눈 높이 칸의 밝기 곡선(차원의 기본 밝기 포함 — 네더 0.1). 청크가 없으면 0. */
     public float getLightLevelDependentMagicValue() {
         Pos pos = new Pos((int) Math.floor(x()), (int) Math.floor(eyeY()), (int) Math.floor(z()));
-        int light = level.getMaxLocalRawBrightness(pos);
-        float f = light / 15.0F;
-        return f / (4.0F - 3.0F * f);
+        return level.hasChunkAt(pos) ? level.getLightLevelDependentMagicValue(pos) : 0.0F;
     }
 
     /** Mob.isSunBurnTick: 낮에 하늘이 뚫린 곳에서 비·물에 젖지 않았을 때 가끔 참. */
@@ -850,6 +859,7 @@ public abstract class Mob extends LivingEntity implements Leashable {
 
     /** LivingEntity.hasLineOfSight: 눈에서 눈까지(128칸 안) 충돌 모양에 안 막힌다. */
     private boolean rayHasLineOfSight(Targetable t) {
+        if (t instanceof Player p && !level.dimension().equals(p.dimension())) return false;   // 다른 레벨로 간 플레이어(엔티티는 건너가면 새 객체다)
         double dx = t.x() - x(), dy = t.eyeY() - eyeY(), dz = t.z() - z();
         if (Math.sqrt(dx * dx + dy * dy + dz * dz) > 128.0) return false;
         return org.domi.furnace.server.block.Clip.clipCollider(level, org.domi.furnace.server.block.CollisionContext.of(this), x(), eyeY(), z(), t.x(), t.eyeY(), t.z()).miss();

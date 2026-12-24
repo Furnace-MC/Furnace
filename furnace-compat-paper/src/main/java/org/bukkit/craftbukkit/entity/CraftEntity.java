@@ -7,6 +7,7 @@ import org.bukkit.Location;
 import org.bukkit.Server;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
+import org.domi.furnace.compat.CompatInternals;
 import org.domi.furnace.compat.paper.Compat;
 import org.domi.furnace.compat.paper.EntityPdc;
 import org.domi.furnace.compat.paper.EntityStates;
@@ -96,6 +97,9 @@ public class CraftEntity implements Entity {
         if (entity == null) entity = shim;
     }
 
+    /** 호환 모듈 전용(Paper restoreFrom 의 setHandle): 이 Bukkit 객체의 NMS 엔티티를 바꾼다. */
+    public synchronized void furnaceShim(net.minecraft.world.entity.Entity shim) { entity = shim; }
+
     /** 이 엔티티 종류의 바닐라 클래스로 shim 을 만든다(T-232, 종류 표). 플레이어는 CraftPlayer 가 ServerPlayer 를 준다. */
     protected net.minecraft.world.entity.Entity createHandle() { return org.domi.furnace.compat.nms.NmsEntityKinds.create(this); }
 
@@ -120,7 +124,7 @@ public class CraftEntity implements Entity {
     @Override
     public java.util.Set<org.bukkit.entity.Player> getTrackedBy() {
         java.util.Set<org.bukkit.entity.Player> out = new java.util.LinkedHashSet<>();
-        for (java.util.UUID id : org.domi.furnace.api.internal.Internals.get().trackingPlayers(furnaceHandle())) {
+        for (java.util.UUID id : CompatInternals.get().trackingPlayers(furnaceHandle())) {
             org.bukkit.entity.Player p = org.bukkit.Bukkit.getPlayer(id);
             if (p != null) out.add(p);
         }
@@ -167,11 +171,17 @@ public class CraftEntity implements Entity {
         return new Location(w, o[0], o[1], o[2]);
     }
 
-    @Override
-    public org.bukkit.event.entity.EntityDamageEvent getLastDamageCause() { return Compat.lastDamageCause(getUniqueId()); }
+    /**
+     * 마지막으로 취소되지 않은 피해 이벤트. 이벤트가 이 객체를(때린 쪽도) 들고 있어 서버 전체 표에 두면 나간 플레이어·사라진 몹이 통째로 남는다.
+     * 그래서 이 객체의 칸에 둔다(이 객체는 엔티티가 사는 동안 엔티티가 붙든다 — {@code Entity#retainPluginView}).
+     */
+    private volatile org.bukkit.event.entity.EntityDamageEvent lastDamageCause;
 
     @Override
-    public void setLastDamageCause(org.bukkit.event.entity.EntityDamageEvent event) { Compat.lastDamageCause(getUniqueId(), event); }
+    public org.bukkit.event.entity.EntityDamageEvent getLastDamageCause() { return lastDamageCause; }
+
+    @Override
+    public void setLastDamageCause(org.bukkit.event.entity.EntityDamageEvent event) { lastDamageCause = event; }
 
     /**
      * 지금 위치. 소유 스레드(이벤트 처리기·entityScheduler 작업·옛 동기 작업의 빌림 구간)면 엔티티의 지금 값을 읽는다 — CraftBukkit 의 NMS 엔티티는
@@ -241,6 +251,8 @@ public class CraftEntity implements Entity {
      */
     @Override
     public boolean isValid() {
+        // 플레이어: Paper 는 isAlive 를 본다 — 죽어서 되살아나기를 기다리는 동안 false(isDead true)
+        if (handle instanceof org.domi.furnace.api.entity.Player p) return p.isValid() && p.health() > 0f;
         if (!EntityStates.live(handle)) return handle.isValid();
         try {
             return EntityStates.read(handle, EntityState.class,
@@ -251,7 +263,15 @@ public class CraftEntity implements Entity {
     }
 
     @Override
-    public boolean isDead() { return !isValid(); }
+    public boolean isDead() {
+        if (isValid()) return false;
+        if (!EntityStates.live(handle)) return true;
+        try {
+            return !EntityStates.read(handle, EntityState.class, EntityState::isSpawning, false, "Entity#isDead");
+        } catch (org.domi.furnace.api.concurrent.ThreadOwnershipException | UnsupportedFeature raced) {
+            return true;
+        }
+    }
 
     /** Paper isInWorld: 월드에 붙어 있으면 true(죽는 중이라도 지워지기 전까지). */
     @Override

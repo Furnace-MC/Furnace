@@ -11,6 +11,10 @@ Furnace 는 Minecraft 1.21.1 서버입니다. 바닐라와 같은 결과를 내�
 - **플러그인 호환**: 특정 플러그인이 아니라 일반적인 Bukkit·Paper·Spigot 플러그인을 지원하는 것을 목표로 합니다.
 - **자체 플러그인 API**: `furnace-api` 로 플러그인을 만들 수 있습니다.
 
+### 커뮤니티
+
+Furnace 공식 디스코드: https://discord.gg/xbmFpemc8j
+
 ### 플러그인 호환에 대한 안내
 
 Bukkit·Paper·Spigot 플러그인 호환은 해당 개발팀 또는 권리자가 Furnace 에서의 사용을 금하면 언제든 중단될 수 있습니다. 사전 예고 없이 중단될 수 있으며, 중단된 플러그인은 호환 지원 목록에서 제외되고 계속 동작한다고 보장하지 않습니다. 이 정책은 특정 플러그인을 겨냥하지 않고 모든 호환 계층에 같이 적용됩니다.
@@ -66,6 +70,10 @@ Furnace is a Minecraft 1.21.1 server. It aims to produce the same results as van
 - **Multithreaded**: world generation and world processing are spread across multiple threads.
 - **Plugin compatibility**: the goal is to support ordinary Bukkit, Paper, and Spigot plugins in general, not specific plugins.
 - **Own plugin API**: build plugins against `furnace-api`.
+
+### Community
+
+Official Furnace Discord: https://discord.gg/xbmFpemc8j
 
 ### Plugin compatibility notice
 

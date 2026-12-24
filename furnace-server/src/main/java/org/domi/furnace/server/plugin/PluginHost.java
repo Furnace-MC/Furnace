@@ -213,10 +213,10 @@ public final class PluginHost implements Furnace {
         // 빠른 길(T-071): 이미 이 월드의 손잡이가 있으면 compute 의 bin 잠금 없이 읽기만 한다. 어댑터 호출 거의 전부가 이 길을
         // 지나서 compute 는 스레드를 늘릴수록 처리량이 줄었다(O13 보고서 실서버 측정 1→4 스레드 17→2.8 M/s, 이 PR 의 HandleForBench 는 따로 잰 값). 없거나 다른(내린) 월드의 낡은 손잡이일
         // 때만 compute — 결과는 전과 같다(같은 World 면 늘 같은 손잡이, 새로 올린 월드면 새 손잡이로 교체, 경합해도 하나로 수렴).
-        String dim = w.dimension();
-        WorldHandle cur = worldHandles.get(dim);
-        if (cur != null && cur.handle() == w) return cur;
-        return worldHandles.compute(dim, (k, old) -> old != null && old.handle() == w ? old : new WorldHandle(this, w));
+        if (w.apiHandle() instanceof WorldHandle h && h.host() == this) return h;   // 표도 거치지 않는다 — 칸마다 부르는 자리다
+        WorldHandle made = worldHandles.compute(w.dimension(), (k, old) -> old != null && old.handle() == w ? old : new WorldHandle(this, w));
+        w.apiHandle(made);
+        return made;
     }
 
     @Override
@@ -302,7 +302,10 @@ public final class PluginHost implements Furnace {
 
     /** 내린 월드의 손잡이를 걷는다(다시 같은 키로 올리면 새 손잡이). */
     public void worldDetached(org.domi.furnace.server.world.World w) {
-        worldHandles.computeIfPresent(w.dimension(), (k, h) -> h.handle() == w ? null : h);
+        w.apiHandle(null);   // handleFor 의 빠른 길이 내린 월드의 손잡이를 돌려주지 않게
+        var h = worldHandles.get(w.dimension());
+        if (h == null || h.handle() != w || !worldHandles.remove(w.dimension(), h)) return;
+        h.gone.run();
     }
 
     /** 켜져 있는 플러그인이 등록한 차원 타입 정의(W2), 없거나 꺼졌으면 null. */
@@ -683,6 +686,12 @@ public final class PluginHost implements Furnace {
 
     private volatile OnlineSnapshot onlineSnapshot;
 
+    /** 지금 접속자 배열의 것이 아닌 목록을 놓는다({@code ServerCore#dropStaleRoster}). */
+    public void dropStaleOnlineSnapshot() {
+        OnlineSnapshot s = onlineSnapshot;
+        if (s != null && s.source != core.world().onlineArray()) onlineSnapshot = null;
+    }
+
     /**
      * 접속 중(끊기지 않은) 플레이어, 서버 접속 순(Paper getOnlinePlayers 와 같다 — 리스폰한 플레이어는 끝으로).
      *
@@ -814,6 +823,15 @@ public final class PluginHost implements Furnace {
     public InternalsImpl internals() {
         internals.noteCaller();
         return internals;
+    }
+
+    /** 서버 코드 전용: 부른 쪽을 보지 않는 {@link #internals()}(스택 훑기는 한 번에 수 µs 라 플러그인이 틱마다 부르는 길에 두지 않는다). */
+    public InternalsImpl internalsQuiet() { return internals; }
+
+    /** 서버 코드가 손잡이를 거치지 않는 자리에서 쓰는 지금 서버의 다리. 시험용 가짜 서버면 공개 길로 꺼낸다. */
+    public static org.domi.furnace.api.internal.Internals currentInternals() {
+        var server = org.domi.furnace.api.Furnace.server();
+        return server instanceof PluginHost h ? h.internals : server.internals();
     }
 
     /** 서버 종료 마지막 — 비동기 실행기·접속 이벤트 실행기를 닫는다(도는 작업은 끝까지 간다). */

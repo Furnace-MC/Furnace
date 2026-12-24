@@ -173,8 +173,7 @@ public class Turtle extends Animal {
     public float getWalkTargetValue(Pos pos, ChunkLevel level) {
         if (!isGoingHome() && Fluids.isWater(level.getFluidState(pos))) return 10.0F;
         if (TurtleEggBlock.onSand(level, pos)) return 10.0F;
-        float f = level.getMaxLocalRawBrightness(pos) / 15.0F;
-        return f / (4.0F - 3.0F * f);   // getPathfindingCostFromLightLevels
+        return level.getPathfindingCostFromLightLevels(pos);
     }
 
     @Override
@@ -393,6 +392,9 @@ public class Turtle extends Animal {
 
         @Override
         public boolean shouldRecalculatePath() { return tryTicks % 160 == 0; }
+
+        @Override
+        protected java.util.function.IntPredicate targetStates() { return s -> B.is(s, "minecraft:water"); }
 
         @Override
         protected boolean isValidTarget(BlockLevel level, Pos pos) { return B.is(level.getBlockState(pos), "minecraft:water"); }

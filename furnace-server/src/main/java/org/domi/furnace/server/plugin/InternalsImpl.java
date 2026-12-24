@@ -38,6 +38,9 @@ public final class InternalsImpl implements Internals {
     ChunkInternalsImpl chunksImpl() { return chunks; }
 
     InternalsImpl(PluginHost host) {
+        // 배포 jar 의 블록·아이템 표는 cache/ 에 있다 — 호환 계층이 읽을 곳을 알린다(플러그인을 읽기 전)
+        java.nio.file.Path tables = org.domi.furnace.server.data.BuiltinResources.tablesRoot();
+        if (tables != null) org.domi.furnace.api.internal.BuiltinTables.install(tables);
         this.host = host;
         this.chunks = new ChunkInternalsImpl(host);
         this.levels = new LevelInternalsImpl(host);
@@ -283,6 +286,16 @@ public final class InternalsImpl implements Internals {
     public void perfCount(String name, int amount) {
         var s = host.core().perfRecorder().sections();
         if (s != null) s.count(name, amount);
+    }
+
+    @Override
+    public void whenGone(org.domi.furnace.api.entity.Player player, Runnable task) {
+        if (player instanceof PlayerHandle ph) ph.gone.add(task);
+    }
+
+    @Override
+    public void whenUnloaded(org.domi.furnace.api.world.World world, Runnable task) {
+        if (world instanceof WorldHandle wh) wh.gone.add(task);
     }
 
     @Override
@@ -640,17 +653,20 @@ public final class InternalsImpl implements Internals {
     public <H> H entityNow(Entity entity, Class<H> type) {
         if (entity instanceof PlayerHandle ph) {
             Player p = ph.handle();
+            if (p.isDetached()) return type.isInstance(p) ? type.cast(p) : cast(p, type, "player " + p.name());   // 플러그인이 만든 월드 밖 플레이어는 어느 region 의 것도 아니다
             org.domi.furnace.server.world.RegionBorrow.claim(() -> p.ownerRegion);   // 전역 빌림 구간이면 그 플레이어의 region 을 빌린다
             Region r = p.ownerRegion;
             if (r == null || !r.ownsPlayer(p)) throw notOwner("player " + p.name());
-            return cast(p, type, "player " + p.name());
+            return type.isInstance(p) ? type.cast(p) : cast(p, type, "player " + p.name());
         }
         if (entity instanceof EntityHandle eh) {
-            if (!(eh.tasks().owner() instanceof org.domi.furnace.server.entity.Entity e) || e.isRemoved()) {
+            // 지워지면 대기열이 엔티티를 놓는다 — 그 뒤에는 핸들이 기억한 마지막 객체(Paper 는 참조를 든 플러그인이 계속 읽고 쓴다)
+            var e = eh.tasks().owner() instanceof org.domi.furnace.server.entity.Entity now ? now : eh.lastServerEntity();
+            if (e == null || (eh.tasks().owner() != e || e.isRemoved()) && !(e.isRemoved() && ownsRemoved(e))) {
                 throw new IllegalStateException("the entity is gone: " + eh.uniqueId());
             }
-            if (!ownsOnCurrentThread(e)) throw notOwner("entity " + eh.type());
-            return cast(e, type, "entity " + eh.type());
+            if (!e.isRemoved() && !ownsOnCurrentThread(e)) throw notOwner("entity " + eh.type());
+            return type.isInstance(e) ? type.cast(e) : cast(e, type, "entity " + eh.type());
         }
         throw ChunkInternalsImpl.ForeignEntity.reject(entity, "not an entity handle created by the Furnace server");
     }
@@ -661,13 +677,21 @@ public final class InternalsImpl implements Internals {
     }
 
     /** 지금 스레드가 e 를 가진 region 을 돌리는 중인가 — e 가 있는 청크의 주인 region 이 이 스레드이고 그 region 에 e 가 들어 있어야 한다. */
+    /** 지워진 엔티티(취소된 발사 등): Paper 처럼 계속 읽고 쓴다. 판정은 핸들의 isOwnedByCurrentThread 와 같다. */
+    private boolean ownsRemoved(org.domi.furnace.server.entity.Entity e) {
+        return org.domi.furnace.server.world.RegionBorrow.claimEntity(e) || e.level().isOwnerThread();
+    }
+
     private boolean ownsOnCurrentThread(org.domi.furnace.server.entity.Entity e) {
         World w = host.core().world(e.dimensionKey());
         if (w == null) return false;
         ChunkPos cp = ChunkPos.ofBlock(e.x(), e.z());
         org.domi.furnace.server.world.RegionBorrow.claimChunk(w, cp.x(), cp.z());   // 전역 빌림 구간이면 그 region 을 빌린다
         Region r = w.regionizer().ownerOf(cp.x(), cp.z());
-        return r != null && r.isOwnerThread() && r.level() != null && r.level().entities().get(e.uuid()) == e;
+        if (r == null || !r.isOwnerThread() || r.level() == null) return false;
+        var here = r.level().entities().get(e.uuid());
+        // 스폰 이벤트처럼 아직 레벨 목록에 오르기 전에도 그 레벨을 도는 스레드의 것이다(EntityHandle#stateNow 와 같다 — Paper 는 이때도 읽고 쓴다)
+        return here == e || here == null && !e.isRemoved() && e.level() == r.level();
     }
 
     @Override
@@ -945,6 +969,32 @@ public final class InternalsImpl implements Internals {
             @Override
             public void entering(io.netty.channel.Channel channel, org.domi.furnace.server.entity.Player player) { hook.entering(channel, host.player(player)); }
         });
+    }
+
+    @Override
+    public org.domi.furnace.api.internal.WireInternals wire(Object channel) {
+        var access = new org.domi.furnace.server.net.WireAccess((io.netty.channel.Channel) channel);
+        return new org.domi.furnace.api.internal.WireInternals() {
+            @Override
+            public Stage stage() {
+                return switch (access.stage()) {
+                    case HANDSHAKE -> Stage.HANDSHAKE;
+                    case STATUS -> Stage.STATUS;
+                    case LOGIN -> Stage.LOGIN;
+                    case CONFIGURATION -> Stage.CONFIGURATION;
+                    case PLAY -> Stage.PLAY;
+                };
+            }
+
+            @Override
+            public boolean admit() { return access.admit(); }
+
+            @Override
+            public boolean defer(Runnable task) { return access.defer(task); }
+
+            @Override
+            public void dropped() { access.dropped(); }
+        };
     }
 
     @Override

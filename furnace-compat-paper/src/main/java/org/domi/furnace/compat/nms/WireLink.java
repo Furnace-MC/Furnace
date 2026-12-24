@@ -12,6 +12,8 @@ import java.util.concurrent.RejectedExecutionException;
 import net.minecraft.network.Connection;
 import org.domi.furnace.api.internal.Internals;
 import org.domi.furnace.api.internal.SharedFrame;
+import org.domi.furnace.api.internal.WireInternals;
+import org.domi.furnace.compat.CompatInternals;
 
 /**
  * 진짜 접속 채널과 플러그인이 보는 가상 채널({@link VirtualChannel})을 잇는 처리기. 압축·암호화 안쪽(서버 접속 처리기 바로 앞)에 달려, 패킷 하나의 본문
@@ -22,7 +24,8 @@ import org.domi.furnace.api.internal.SharedFrame;
  * 보내기: 서버 → [이 처리기] → 가상 "encoder" … 플러그인 … "splitter" → 끝 처리기 → 압축·프레임·암호화 → 소켓
  * </pre>
  *
- * 접속이 열릴 때 끼어든 플러그인이 있는 접속에만 단다({@link ServerChannels}). 모든 일은 그 접속의 네트워크 스레드에서 일어난다.
+ * 접속이 열릴 때 끼어든 플러그인이 있는 접속에만 단다({@link ServerChannels}). 모든 일은 그 접속의 네트워크 스레드에서 일어난다. 게임에 들어간 뒤 바이트를 보는
+ * 플러그인 처리기가 없으면(패킷 객체만 보는 ProtocolLib 등) 가상 파이프라인을 거치지 않고 바로 지나간다({@link Connection#compatBytesUnseen}).
  */
 public final class WireLink extends ChannelDuplexHandler implements VirtualChannel.Loop {
 
@@ -32,6 +35,7 @@ public final class WireLink extends ChannelDuplexHandler implements VirtualChann
 
     private final Channel real;
     private final Connection connection;
+    private final WireInternals server;
     private volatile ChannelHandlerContext ctx;
 
     /** 지금 쓰는 중인 공유 프레임 — 플러그인이 바꾸지 않고 끝까지 오면 압축된 원래 것을 그대로 내보낸다. 네트워크 스레드 전용. */
@@ -44,12 +48,16 @@ public final class WireLink extends ChannelDuplexHandler implements VirtualChann
 
     WireLink(Channel real) {
         this.real = real;
+        this.server = CompatInternals.get().wire(real);
         this.connection = Connection.compatOpen(this);
     }
 
     public Connection connection() { return connection; }
 
     public Channel real() { return real; }
+
+    /** 이 접속의 단계와 받기 제한. */
+    public WireInternals server() { return server; }
 
     /** 진짜 채널에 단다. 가상 파이프라인은 이미 다 만들어져 있어야 한다. */
     void attach() {
@@ -78,13 +86,25 @@ public final class WireLink extends ChannelDuplexHandler implements VirtualChann
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
-        if (msg instanceof ByteBuf) connection.compatWireRead(msg);
-        else ctx.fireChannelRead(msg);
+        if (!(msg instanceof ByteBuf)) {
+            ctx.fireChannelRead(msg);
+            return;
+        }
+        if (!server.admit()) {   // 속도 제한을 넘었거나 끊는 중 — 플러그인에 일을 시키지 않는다
+            ReferenceCountUtil.release(msg);
+            return;
+        }
+        if (server.stage() == WireInternals.Stage.PLAY || !server.defer(() -> read(msg))) read(msg);
+    }
+
+    private void read(Object msg) {
+        if (connection.compatBytesUnseen()) toServer(msg);
+        else connection.compatWireRead(msg);
     }
 
     @Override
     public void channelReadComplete(ChannelHandlerContext ctx) {
-        connection.compatWireReadComplete();
+        if (!connection.compatBytesUnseen()) connection.compatWireReadComplete();
         ctx.fireChannelReadComplete();
     }
 
@@ -98,8 +118,12 @@ public final class WireLink extends ChannelDuplexHandler implements VirtualChann
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+        if (connection.compatBytesUnseen()) {
+            ctx.write(msg, promise);
+            return;
+        }
         ByteBuf body;
-        SharedFrame frame = msg instanceof ByteBuf ? null : Internals.get().sharedFrame(msg);
+        SharedFrame frame = msg instanceof ByteBuf ? null : CompatInternals.get().sharedFrame(msg);
         if (msg instanceof ByteBuf b) {
             body = b;
         } else if (frame != null) {
@@ -122,7 +146,10 @@ public final class WireLink extends ChannelDuplexHandler implements VirtualChann
     }
 
     @Override
-    public void flush(ChannelHandlerContext ctx) { connection.compatWireFlush(); }
+    public void flush(ChannelHandlerContext ctx) {
+        if (connection.compatBytesUnseen()) ctx.flush();
+        else connection.compatWireFlush();
+    }
 
     // ------------------------------------------------------------------ 가상 파이프라인 → 진짜 채널 (네트워크 스레드)
 
@@ -152,7 +179,10 @@ public final class WireLink extends ChannelDuplexHandler implements VirtualChann
         byte[] was = f.body();
         int id = ByteBufs.varIntSize(f.packetId());
         if (body.readableBytes() != id + was.length || ByteBufs.getVarInt(body, body.readerIndex()) != f.packetId()) return false;
-        return ByteBufUtil.equals(body, body.readerIndex() + id, io.netty.buffer.Unpooled.wrappedBuffer(was), 0, was.length);
+        int at = body.readerIndex() + id;
+        // 청크 본문은 수만 바이트다 — ByteBufUtil 은 8바이트씩 범위 검사를 하며 읽고, ByteBuffer 비교는 JDK 가 한꺼번에 견준다
+        if (body.nioBufferCount() == 1) return body.nioBuffer(at, was.length).equals(java.nio.ByteBuffer.wrap(was));
+        return ByteBufUtil.equals(body, at, io.netty.buffer.Unpooled.wrappedBuffer(was), 0, was.length);
     }
 
     public void flushSocket() { ctx.flush(); }

@@ -27,6 +27,15 @@ public class StonecutterMenu extends AbstractContainerMenu {
     final Slot inputSlot;
     final Slot resultSlot;
 
+    /** Paper {@code registerUpdateListener}: 재료가 바뀔 때마다 부른다(하나만, 새로 달면 갈아 끼운다). */
+    private Runnable updateListener;
+
+    public void setUpdateListener(Runnable listener) { this.updateListener = listener; }
+
+    private void fireUpdate() {
+        if (updateListener != null) updateListener.run();
+    }
+
     public StonecutterMenu(int containerId, Container playerInventory, MenuPlayer owner, int[] blockPos, BlockAccess access) {
         super("minecraft:stonecutter", containerId);
         this.owner = owner;
@@ -36,6 +45,7 @@ public class StonecutterMenu extends AbstractContainerMenu {
             @Override public void setChanged() {
                 super.setChanged();
                 slotsChanged(this);   // 바닐라는 여기서 broadcastChanges 를 하지 않는다(재정의한 slotsChanged 가 결과 목록만 다시 구한다)
+                fireUpdate();
             }
         };
         inputSlot = addSlot(new Slot(inputContainer, 0));
@@ -68,6 +78,28 @@ public class StonecutterMenu extends AbstractContainerMenu {
 
     public int selectedRecipeIndex() { return selectedRecipeIndex.get(); }
 
+    /** 고를 수 있는 레시피 이름(차례대로). */
+    public List<String> recipeIds() {
+        List<String> out = new ArrayList<>(recipes.size());
+        for (StonecuttingEntry e : recipes) out.add(e.id().toString());
+        return out;
+    }
+
+    /** 고를 수 있는 레시피를 이 이름들로 바꾼다(고른 번호·결과 칸은 그대로 — Paper 목록을 직접 고친 것과 같다). 표에 없는 이름이면 false. */
+    public boolean setRecipeIds(List<String> ids) {
+        RecipeManager rm = owner.recipes();
+        List<StonecuttingEntry> next = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            StonecuttingEntry found = null;
+            for (StonecuttingEntry e : recipes) if (e.id().toString().equals(id)) found = e;
+            if (found == null && rm != null) found = rm.stonecutting(id);
+            if (found == null) return false;
+            next.add(found);
+        }
+        recipes = next;
+        return true;
+    }
+
     @Override public int[] containerBlockPos() { return blockPos; }
 
     @Override public boolean stillValid(MenuPlayer player) {
@@ -96,7 +128,7 @@ public class StonecutterMenu extends AbstractContainerMenu {
         firePrepareResult(owner, resultSlot);
     }
 
-    private void setupRecipeList(ItemStack stack) {
+    public void setupRecipeList(ItemStack stack) {
         recipes = new ArrayList<>();
         selectedRecipeIndex.set(-1);
         resultSlot.set(ItemStack.EMPTY);
@@ -104,7 +136,7 @@ public class StonecutterMenu extends AbstractContainerMenu {
         if (!stack.isEmpty() && rm != null) recipes = rm.findStonecutting(stack);
     }
 
-    private void setupResultSlot() {
+    public void setupResultSlot() {
         RecipeManager rm = owner.recipes();
         if (!recipes.isEmpty() && isValidRecipeIndex(selectedRecipeIndex.get()) && rm != null) {
             StonecuttingEntry e = recipes.get(selectedRecipeIndex.get());

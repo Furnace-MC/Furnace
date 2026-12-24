@@ -49,7 +49,7 @@ public final class Regionizer {
     private final java.util.concurrent.locks.Condition borrowable = lock.newCondition();
     private int borrowWaiters;
     /** 구역 키 → 구역. 쓰기는 잠금 안, 읽기(주인 조회)는 어디서나. */
-    private final ConcurrentHashMap<Long, Section> sections = new ConcurrentHashMap<>();
+    private final LongTable<Section> sections = new LongTable<>();
     /** 살아 있는 region(잠금 안). */
     private final Set<Region> regions = new LinkedHashSet<>();
     /** 틱 대기열(잠금 안, 지연 삭제 — 꺼낼 때 상태를 다시 본다). */
@@ -240,12 +240,12 @@ public final class Regionizer {
         java.util.LinkedHashSet<Region> out = new java.util.LinkedHashSet<>();
         long span = ((long) (maxCx >> shift) - (minCx >> shift) + 1) * ((long) (maxCz >> shift) - (minCz >> shift) + 1);
         if (span > 4096) {   // 아주 큰 상자는 있는 구역만 훑는다
-            for (var e : sections.entrySet()) {
-                int sx = chunkX(e.getKey()), sz = chunkZ(e.getKey());
-                if (sx < minCx >> shift || sx > maxCx >> shift || sz < minCz >> shift || sz > maxCz >> shift) continue;
-                Region r = resolve(e.getValue().owner);
+            sections.forEach(s -> {
+                int sx = chunkX(s.key), sz = chunkZ(s.key);
+                if (sx < minCx >> shift || sx > maxCx >> shift || sz < minCz >> shift || sz > maxCz >> shift) return;
+                Region r = resolve(s.owner);
                 if (r != null && r.alive) out.add(r);
-            }
+            });
             return new ArrayList<>(out);
         }
         for (int sx = minCx >> shift; sx <= maxCx >> shift; sx++) {
@@ -423,6 +423,7 @@ public final class Regionizer {
     /** 그 청크의 주인 region 큐에 작업을 넣는다. 구역이 없으면 만든다. */
     void enqueue(long chunkKey, java.util.function.Consumer<Region> task) {
         boolean command = CommandDrainGate.inScope();
+        if (command && CommandHold.take(this, chunkKey, task)) return;
         enqueue(chunkKey, task, org.domi.furnace.server.sched.GlobalThread.isGlobalThread() || command, command);
     }
 
@@ -450,6 +451,7 @@ public final class Regionizer {
     /** 주인 region 이 이미 있을 때만 작업을 넣는다(조회성 — region 을 만들지 않는다). 주인이 없으면(그 사이 없어졌어도) false. */
     boolean enqueueIfOwned(long chunkKey, java.util.function.Consumer<Region> task) {
         boolean command = CommandDrainGate.inScope();
+        if (command && ownerOf(chunkX(chunkKey), chunkZ(chunkKey)) != null && CommandHold.take(this, chunkKey, task)) return true;
         boolean urgent = org.domi.furnace.server.sched.GlobalThread.isGlobalThread() || command;
         Region r = offer(chunkX(chunkKey), chunkZ(chunkKey), new Region.Task(chunkKey, task, urgent, command));
         if (r == null) {
@@ -604,7 +606,30 @@ public final class Regionizer {
      * 살아 있는 region 마다 한 번씩 작업(저장·종료 정리). 그 region 큐에 바로 넣는다 — 합쳐지면 흡수한 쪽에서 돌고,
      * 돌기 전에 나뉘면 나뉜 조각마다 한 번씩 돈다(future 는 모든 조각이 끝나야 완료).
      */
-    List<java.util.concurrent.CompletableFuture<Void>> forEachRegion(java.util.function.Consumer<Region> task) { return forEachRegion(r -> true, task); }
+    List<java.util.concurrent.CompletableFuture<Void>> forEachRegion(java.util.function.Consumer<Region> task) {
+        List<Region> held = CommandDrainGate.inScope() ? CommandHold.claimAll(this) : null;
+        if (held == null) return forEachRegion(r -> true, task);
+        List<java.util.concurrent.CompletableFuture<Void>> out = new ArrayList<>(held.size());
+        for (Region r : held) {
+            RegionWide w = new RegionWide(task);
+            r.runHeldTask(w);
+            out.add(w.done);
+        }
+        return out;
+    }
+
+    /** 이 region 들을 곧 빌린다(on) — 쉬는 것은 새 틱을 시작하지 않고 기다린다. 다 빌렸거나 그만두면 off. */
+    void wantAll(List<Region> rs, boolean on) {
+        lock.lock();
+        try {
+            for (Region r : rs) {
+                if (on) r.borrowWanted++;
+                else unwant(r);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
 
     private List<java.util.concurrent.CompletableFuture<Void>> forEachRegion(java.util.function.Predicate<Region> which, java.util.function.Consumer<Region> task) {
         List<java.util.concurrent.CompletableFuture<Void>> out = new ArrayList<>();
@@ -1483,6 +1508,39 @@ public final class Regionizer {
     }
 
     /**
+     * 명령 큐(전역 스레드)의 짧은 작업을 보내지 않고 이 자리에서 돌린다 — 함수 파일의 setblock 처럼 한 줄마다 두 번씩 스레드를 오가는 비용(한 줄 약 29µs)이
+     * 일 자체보다 컸다. 기다리지 않는다: 주인 region 이 지금 쉬고 있고, 틱 때가 안 됐고, 이 스레드가 먼저 보낸 급한 작업이 남아 있지 않고(순서),
+     * 명령 큐 예산(CommandDrainGate)이나 다음 전역 틱까지 여유가 남았을 때만 돌리고 참. 아니면 거짓 — 부른 쪽이 예전처럼 보낸다. 도는 자리는 drain 차례와 같다(틱 사이).
+     */
+    boolean runIdleNow(long chunkKey, java.util.function.Consumer<Region> task) {
+        if (!CommandDrainGate.inScope() || !CommandDrainGate.open() && !CommandDrainGate.spare() || !org.domi.furnace.server.sched.GlobalThread.isGlobalThread()
+                || RegionBorrow.active() || lock.isHeldByCurrentThread()) return false;
+        int cx = chunkX(chunkKey), cz = chunkZ(chunkKey);
+        Region r = ownerOf(cx, cz);
+        if (r == null || r.ticking || r.hasUrgentTask()) return false;
+        long start = System.nanoTime();
+        lock.lock();
+        try {
+            if (closed || closing || ownerOf(cx, cz) != r || !r.alive || r.ticking || !r.queued || r.yielded || r.drainPass || r.borrowWanted > 0
+                    || start - r.nextTickNanos >= 0) return false;
+            queue.remove(r);
+            r.queued = false;
+            publishHead();
+            r.ticking = true;
+            r.borrowed = true;
+            r.tickThread = Thread.currentThread();
+        } finally {
+            lock.unlock();
+        }
+        try {
+            RegionBorrow.runHeld(r, () -> r.runIdleTask(task));   // 끝나면 giveBack
+        } finally {
+            CommandDrainGate.charge(System.nanoTime() - start);
+        }
+        return true;
+    }
+
+    /**
      * 빌린 region 을 돌려준다(빌린 스레드, 잠금 밖에서): 쉬는 상태로 되돌리고, 그 사이 양보하고 기다린 병합 상대를 흡수하고, 대기열에 다시 넣는다.
      * 틱을 돌지 않았으므로 다음 틱 시각은 그대로다(늦었으면 곧바로 돈다).
      */
@@ -1777,7 +1835,8 @@ public final class Regionizer {
                 for (Region p : r.pendingMerges) b.append(p.id).append(p.alive ? "" : "(dead)").append(',');
                 b.append('\n');
             }
-            b.append("queue=").append(queue.size()).append(" sections=").append(sections.keySet());
+            b.append("queue=").append(queue.size()).append(" sections=");
+            sections.forEach(s -> b.append(s.key).append(','));
             return b.toString();
         } finally {
             lock.unlock();

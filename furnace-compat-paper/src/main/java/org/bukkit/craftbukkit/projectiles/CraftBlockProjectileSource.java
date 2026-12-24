@@ -6,8 +6,9 @@ import org.bukkit.entity.Projectile;
 import org.bukkit.projectiles.BlockProjectileSource;
 import org.bukkit.util.Vector;
 import org.bukkit.entity.AbstractArrow;
+import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Egg;
-import org.bukkit.entity.Fireball;
+import org.bukkit.entity.SmallFireball;
 import org.bukkit.entity.Firework;
 import org.bukkit.entity.LingeringPotion;
 import org.bukkit.entity.Snowball;
@@ -25,6 +26,11 @@ public class CraftBlockProjectileSource implements BlockProjectileSource {
     private final Block block;
 
     public CraftBlockProjectileSource(Block block) { this.block = block; }
+
+    /** Paper 모양: 발사기 블록 엔티티로 만든다(플러그인의 ProjectileDispenseBehavior 가 지나는 길). */
+    public CraftBlockProjectileSource(net.minecraft.world.level.block.entity.DispenserBlockEntity dispenser) {
+        this(org.bukkit.craftbukkit.block.CraftBlock.at(dispenser.getLevel(), dispenser.getBlockPos()));
+    }
 
     @Override
     public Block getBlock() { return block; }
@@ -49,11 +55,18 @@ public class CraftBlockProjectileSource implements BlockProjectileSource {
         else if (ThrownPotion.class.isAssignableFrom(type)) name = LingeringPotion.class.isAssignableFrom(type) ? "lingering_potion" : "splash_potion";
         else if (AbstractArrow.class.isAssignableFrom(type)) {
             if (TippedArrow.class.isAssignableFrom(type)) name = "tipped_arrow";
-            else name = SpectralArrow.class.isAssignableFrom(type) ? "spectral_arrow" : "arrow";
-        } else if (Fireball.class.isAssignableFrom(type)) name = WindCharge.class.isAssignableFrom(type) ? "wind_charge" : "fire_charge";
+            else if (SpectralArrow.class.isAssignableFrom(type)) name = "spectral_arrow";
+            else if (Arrow.class.isAssignableFrom(type)) name = "arrow";
+            else throw unsupported(type);   // 삼지창·AbstractArrow 자체는 발사기 아이템이 없다
+        } else if (WindCharge.class.isAssignableFrom(type)) name = "wind_charge";
+        else if (SmallFireball.class.isAssignableFrom(type)) name = "fire_charge";
         else if (Firework.class.isAssignableFrom(type)) name = "firework_rocket";
-        else throw new IllegalArgumentException("Projectile '" + type.getSimpleName() + "' not supported");
+        else throw unsupported(type);
         return "minecraft:" + name;
+    }
+
+    private static IllegalArgumentException unsupported(Class<?> type) {
+        return new IllegalArgumentException("Projectile '" + type.getSimpleName() + "' not supported");
     }
 
     @Override

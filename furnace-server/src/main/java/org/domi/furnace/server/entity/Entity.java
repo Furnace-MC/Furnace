@@ -91,6 +91,16 @@ public abstract non-sealed class Entity implements Rider {
 
     protected final EntityType type;
     private final int id;
+    /** 플러그인 쪽 감싸개(호환 계층의 Bukkit 엔티티). 엔티티와 수명을 같이 한다 — 서버는 내용을 보지 않는다. */
+    private volatile Object pluginView;
+
+    public void retainPluginView(Object view) {
+        if (pluginView != view) pluginView = view;
+    }
+
+    /** 붙들고 있는 플러그인 쪽 감싸개(없으면 null). */
+    public Object pluginView() { return pluginView; }
+
     protected UUID uuid;
     protected ChunkLevel level;
     protected final RandomSource random;
@@ -502,6 +512,7 @@ public abstract non-sealed class Entity implements Rider {
         y = ny;
         z = nz;
         if (section != null) section.position(sectionSlot, nx, ny, nz);
+        if (store != null && this instanceof Mob) store.pathsChanged();
         int bx = floor(nx), by = floor(ny), bz = floor(nz);
         if (bx != blockX || by != blockY || bz != blockZ) {
             blockX = bx;
@@ -1511,6 +1522,9 @@ public abstract non-sealed class Entity implements Rider {
 
     /** 월드에 들어왔다고 알렸는가(EntityAddToWorldEvent·EntityRemoveFromWorldEvent 를 짝 맞춘다). region 을 넘어도 그대로. */
     public boolean worldKnown;
+
+    /** 스폰 이벤트를 부르는 중(월드에 넣기 전): Paper 처럼 그동안 isValid·isInWorld 는 거짓이다. */
+    public boolean spawnPending;
 
     /** Paper spawnAtLocation(ItemEntity): EntityDropItemEvent 를 거쳐 넣는다. 취소면 null. */
     public ItemEntity dropItemEntity(ItemEntity item) {
@@ -2728,6 +2742,15 @@ public abstract non-sealed class Entity implements Rider {
     /** 플러그인 영속 데이터(BukkitValues) — 소유 region 스레드에서만. 없으면 null. */
     private NbtCompound persistentData;
 
+    private java.lang.ref.WeakReference<Entity> weakSelf;
+
+    /** 자기를 가리키는 약한 참조 하나 — 플러그인 손잡이를 만들 때마다 새로 만들지 않는다(소유 스레드). */
+    public java.lang.ref.WeakReference<Entity> weakSelf() {
+        var w = weakSelf;
+        if (w == null) weakSelf = w = new java.lang.ref.WeakReference<>(this);
+        return w;
+    }
+
     /** 플러그인 작업 대기열(처음 부를 때 만든다, 아무 스레드). */
     public EntityTasks apiTasks() {
         EntityTasks t = apiTasks;
@@ -2754,6 +2777,7 @@ public abstract non-sealed class Entity implements Rider {
             }
             apiTasks = t;
         }
+        if (t.owner() instanceof Entity old && old.pluginView != null) retainPluginView(old.pluginView);   // 플러그인 쪽 객체도 따라온다(그 안의 마지막 피해 등)
         t.rebind(this);
     }
 

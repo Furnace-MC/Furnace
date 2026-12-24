@@ -10,6 +10,7 @@ import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
 import org.domi.furnace.api.concurrent.ThreadOwnershipException;
 import org.domi.furnace.api.world.BlockPos;
+import org.domi.furnace.compat.CompatInternals;
 import org.domi.furnace.compat.paper.Compat;
 import org.domi.furnace.compat.paper.CompatBlockData;
 import org.domi.furnace.compat.paper.CompatBlockStates;
@@ -113,7 +114,10 @@ public class CraftBlock implements Block {
     public Chunk getChunk() { return new org.bukkit.craftbukkit.CraftChunk(dimension, pos.chunkX(), pos.chunkZ()); }
 
     @Override
-    public Material getType() { return Compat.material(currentData().type()); }
+    public Material getType() {
+        Material now = shown == null ? Compat.ownedMaterial(dimension, pos) : null;
+        return now != null ? now : Compat.material(currentData().type());
+    }
 
     @Override
     public BlockData getBlockData() { return CompatBlockData.of(currentData()); }
@@ -198,7 +202,7 @@ public class CraftBlock implements Block {
 
     private int stateId() { return Compat.furnace().blockTypes().stateId(currentData()); }
 
-    private static org.domi.furnace.api.internal.BlockStateInternals states() { return org.domi.furnace.api.internal.Internals.get().blockStates(); }
+    private static org.domi.furnace.api.internal.BlockStateInternals states() { return CompatInternals.get().blockStates(); }
 
     private boolean flag(int bit) {
         int id = stateId();
@@ -442,22 +446,34 @@ public class CraftBlock implements Block {
     private void setWithoutPhysics(CompatBlockData d) {
         int state = Compat.furnace().blockTypes().stateId(d.furnace());
         var world = furnaceWorld();
-        Runnable write = () -> org.domi.furnace.compat.nms.NmsChunks.bridge().setBlockNow(world, pos.x(), pos.y(), pos.z(), state, 2 | 16 | 1024, 512);
         try {
-            write.run();
+            if (writeWithoutPhysics(world, state)) return;   // 바뀌었다 — 거짓이면 이미 그 상태거나 못 놓은 것이라 아래에서 가린다
         } catch (ThreadOwnershipException notOwner) {
-            Owned.write(world.scheduler(pos).execute(write), "Block#setBlockData" + pos);
+            Owned.write(world.scheduler(pos).execute(() -> writeWithoutPhysics(world, state)), "Block#setBlockData" + pos);
             return;
         }
         if (!sameAsNow(furnaceBlock(), d.furnace())) throw new IllegalStateException("could not change the block - the chunk is not loaded or the height is out of range (Furnace does not load chunks synchronously): " + pos);
     }
 
+    private boolean writeWithoutPhysics(org.domi.furnace.api.world.World world, int state) {
+        return org.domi.furnace.compat.nms.NmsChunks.bridge().setBlockNow(world, pos.x(), pos.y(), pos.z(), state, 2 | 16 | 1024, 512);
+    }
+
+    /** 지금 칸이 그 상태인가. 공기뿐인 구역에 다른 종류의 공기를 놓으면 바닐라는 조용히 그대로 둔다(LevelChunk.setBlockState) — 그것도 된 것으로 본다. */
     private static boolean sameAsNow(org.domi.furnace.api.world.Block block, org.domi.furnace.api.world.BlockData want) {
         try {
-            return block.data().equals(want);
+            var now = block.data();
+            return now.equals(want) || isAir(now) && isAir(want);
         } catch (IllegalStateException notLoaded) {
             return false;
         }
+    }
+
+    private static boolean isAir(org.domi.furnace.api.world.BlockData d) {
+        return switch (d.type()) {
+            case "minecraft:air", "minecraft:cave_air", "minecraft:void_air" -> true;
+            default -> false;
+        };
     }
 
     @Override

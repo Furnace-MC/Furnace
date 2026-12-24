@@ -325,8 +325,15 @@ public final class ChunkColumn {
 
     /** 주인 스레드: 지금 판을 낸다(바뀐 것이 없으면 앞 판 그대로). 부탁 표시를 내린다. */
     ChunkReadView publishReadView(int chunkX, int chunkZ) {
-        ChunkReadView prev = readView;
         viewRequested = 0;
+        ChunkReadView v = buildReadView(chunkX, chunkZ);
+        readView = v;
+        return v;
+    }
+
+    /** 주인 스레드: 지금 내용의 사본. 공개하지 않으므로(지켜보기·판 이어 내기 없음) 플러그인이 한 번 뜨는 청크 사본에 쓴다. 공개된 판이 있으면 안 바뀐 섹션은 나눠 쓴다. */
+    ChunkReadView buildReadView(int chunkX, int chunkZ) {
+        ChunkReadView prev = readView;
         ChunkSection[] secs = sections;
         org.domi.furnace.server.light.ChunkLight cl = light;
         if (prev != null && prev.modCount == modCount && prev.loadToken() == loadToken && prev.sectionCount() == secs.length && prev.sameLight(cl)) {
@@ -349,10 +356,8 @@ public final class ChunkColumn {
             blockLayers = new byte[cl.sections][];
             cl.shareLayersWithView(skyLayers, blockLayers);
         }
-        ChunkReadView v = new ChunkReadView(loadToken, ++viewVersion, minY, out, heights, bePos, modCount,
+        return new ChunkReadView(loadToken, ++viewVersion, minY, out, heights, bePos, modCount,
                 cl != null && cl.lightEnabled, skyLayers, blockLayers, inhabitedTime);
-        readView = v;
-        return v;
     }
 
     /** 블록 엔티티 칸(바닐라 getBlockEntitiesPos, BlockPos.asLong 꼴). 주인 스레드. */
@@ -778,7 +783,7 @@ public final class ChunkColumn {
 
     /** 그 칸의 블록 엔티티(상자 포함, 없으면 null). 월드젠이 남긴 NBT 는 포함하지 않는다. */
     public org.domi.furnace.server.block.entity.BlockEntity blockEntityAt(int x, int y, int z) {
-        return blockEntities.get(blockEntityKey(x, y, z));
+        return blockEntities.isEmpty() ? null : blockEntities.get(blockEntityKey(x, y, z));
     }
 
     /** 블록 엔티티를 그 칸에 둔다(같은 칸의 월드젠 NBT 는 지운다 — 바닐라 setBlockEntity 가 이전 것을 갈아 치우듯). */
@@ -1106,6 +1111,25 @@ public final class ChunkColumn {
     public void compactSections() {
         ownAllSections();
         for (ChunkSection section : sections) section.compact();
+    }
+
+    /** {@link #compactSections()} 이면서, opened 로 표시한 섹션은 이미 압축돼 있어도 처음부터 다시 압축한다(안 쓰는 팔레트 항목이 빠지고 개수는 다시 센다). */
+    public void compactSections(boolean[] opened) {
+        if (opened != null) for (int i = 0; i < opened.length; i++) if (opened[i]) ownSection(i).openScratch();
+        compactSections();
+    }
+
+    /** 지금 펼친(scratch) 섹션. */
+    public boolean[] openSections() {
+        boolean[] open = new boolean[sections.length];
+        for (int i = 0; i < open.length; i++) open[i] = sections[i].scratchOpen();
+        return open;
+    }
+
+    /** 펼친(scratch) 섹션이 하나라도 있는가. */
+    public boolean anyScratchOpen() {
+        for (ChunkSection section : sections) if (section.scratchOpen()) return true;
+        return false;
     }
 
     /** worldY 절대좌표에 블록 설정. */

@@ -862,6 +862,9 @@ public final class PluginGameEvents implements GameEvents {
     }
 
     @Override
+    public boolean listensToPathfind() { return wPathfind.on(); }
+
+    @Override
     public boolean entityPathfind(Entity mob, org.domi.furnace.server.block.Pos target, org.domi.furnace.server.entity.Rider follow) {
         return !wPathfind.on() || !bus().call(new org.domi.furnace.api.event.entity.EntityPathfindEvent(EntityHandle.of(host, mob),
                 new Location(mob.dimensionKey(), target.x(), target.y(), target.z(), 0.0F, 0.0F), riderHandle(follow))).isCancelled();
@@ -3487,7 +3490,7 @@ public final class PluginGameEvents implements GameEvents {
     /** 맞은 것을 API 로: 엔티티(용 몸통 조각은 용) 하나 또는 블록과 면. */
     private org.domi.furnace.api.entity.Entity hitEntity(org.domi.furnace.server.entity.Projectile.Hit hit) {
         if (hit == null || !hit.isEntity()) return null;
-        var t = hit.target();
+        var t = org.domi.furnace.server.entity.EntityTarget.unwrap(hit.target());
         if (t instanceof Player p) return host.player(p);
         return t instanceof org.domi.furnace.server.entity.EnderDragonPart part ? EntityHandle.of(host, part.parent) : t instanceof Entity e ? EntityHandle.of(host, e) : null;
     }

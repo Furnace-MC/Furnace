@@ -33,6 +33,15 @@ public interface ChunkInternals {
     /** 지금 스레드가 그 청크를 가진 region 스레드인가(전역 빌림 구간이면 빌려 본다). 아무 스레드. */
     boolean ownsChunk(World world, int chunkX, int chunkZ);
 
+    /**
+     * 그 청크의 살아 있는 엔티티(플레이어 포함). 아무 스레드 — Paper 의 {@code Chunk#getEntities}·{@code ChunkEntitySlices} 는 비동기에서도 읽는다.
+     * region 스레드·전역 빌림 구간이면 {@link World#entitiesInChunkNow} 와 같고, 그 밖의 스레드는 기다리지 않고 색인의 그 순간 사본을 돌려준다.
+     */
+    List<org.domi.furnace.api.entity.Entity> entitiesInChunkAnyThread(World world, int chunkX, int chunkZ);
+
+    /** 상자와 겹치는 엔티티. 아무 스레드 — Paper 의 NMS {@code Level#getEntities} 는 비동기에서도 읽는다. 스레드 규칙은 위와 같다. */
+    List<org.domi.furnace.api.entity.Entity> entitiesInBoxAnyThread(World world, org.domi.furnace.api.world.Aabb box);
+
     /** 그 칸의 블록 상태 번호. 높이 밖은 공기(0)를 돌려주지 않으므로 요청하지 말 것. 높이 밖은 부르는 쪽이 거른다. 로드돼 있지 않으면 -1. */
     int stateIdNow(World world, int x, int y, int z);
 
@@ -363,6 +372,43 @@ public interface ChunkInternals {
      */
     int blockEffectNow(World world, int kind, int x, int y, int z, int a, int b, int c, long other);
 
+    /**
+     * 그 조각이 상태 a·b 만 보고도 아무 일도 하지 않는가(이웃 갱신·놓기에 반응 없는 블록, 관심 지점이 아닌 블록끼리의 바뀜) — 부르는 쪽이 맞춤 지점까지
+     * 건너뛴다. 번호가 이상하면 거짓({@link #blockEffectNow} 가 예외를 낸다). 아무 스레드.
+     */
+    default boolean blockEffectInert(int kind, int a, int b) { return false; }
+
+    /**
+     * 그 칸 둘레 여섯 칸이 모두 모양 갱신에 반응 없는 블록이라 UPDATE_NEIGHBOUR_SHAPES 를 보내도 아무 일도 없는가. 이 스레드가 이미 가진 청크만 답하고, 모르면
+     * 거짓. 부르는 쪽이 여섯 칸이 든 청크의 거울을 먼저 맞춘다.
+     */
+    default boolean neighbourShapesQuiet(World world, int x, int y, int z) { return false; }
+
+    /** 이 스레드가 이미 가진 region 에 올라온 청크의 shim. 붙은 것이 없거나 이 길로 모르면 null({@link #ownsChunk}·{@link #chunkShim} 으로 간다). */
+    default Object ownedChunkShim(World world, int chunkX, int chunkZ) { return null; }
+
+    /**
+     * 이 스레드가 이미 가진 region 에 올라온 청크의 컬럼(불투명), 이 길로 모르면 null. 부른 자리에서 {@link #columnShim}·{@link #columnVanillaState} 에
+     * 넘기는 데만 쓰고 쥐고 있지 않는다.
+     */
+    default Object ownedColumn(World world, int chunkX, int chunkZ) { return null; }
+
+    /** 이 스레드가 이미 가진 칸의 상태 번호(World#blockNow 와 같은 값 — 높이 밖은 void_air). 다른 스레드 것이거나 안 올라왔거나 이 서버의 월드가 아니면 -1. */
+    default int ownedBlockState(World world, int x, int y, int z) { return -1; }
+
+    /** {@link #ownedColumn} 의 컬럼에 붙은 shim(없으면 null). */
+    default Object columnShim(Object column) { return null; }
+
+    /** {@link #ownedColumn} 의 컬럼에서 읽는 {@link #vanillaStateIdNow}(y 는 높이 안). */
+    default int columnVanillaState(Object column, int x, int y, int z) { throw new UnsupportedOperationException(); }
+
+    /**
+     * 이 스레드가 이미 가진 region 에 올라온 청크들의 shim 을 한 번에: (chunkX+dx, chunkZ+dz), dx·dz = -radius..radius 를 z 먼저 순서로 out 에 넣는다(붙은 shim 이
+     * 없으면 null). 돌려주는 값은 이 길로 답하지 못한 칸(다른 region 이거나 안 올라온 청크)의 비트. 가운데 청크부터 답하지 못하면 -1 — 부르는 쪽이
+     * {@link #isLoaded}·{@link #ownsChunk}·{@link #chunkShim} 으로 간다.
+     */
+    default int ownedChunkShims(World world, int chunkX, int chunkZ, int radius, Object[] out) { return -1; }
+
     /** 관심 지점 조회의 종류({@link #poiQueryNow}): 반경 안 기록 목록. */
     int POI_RANGE = 0, POI_SQUARE = 1, POI_CHUNK = 2, POI_TAKE = 3, POI_RELEASE = 4, POI_EXISTS = 5, POI_TYPE = 6, POI_FREE_TICKETS = 7, POI_SECTIONS_TO_VILLAGE = 8;
 
@@ -617,6 +663,12 @@ public interface ChunkInternals {
      * 거울이 들여온 섹션을 보기로 붙이기 직전에 부른다. 붙은 보기를 읽는 다른 스레드가 들여온 내용을 보게 하려는 것이다.
      */
     ChunkView publishChunkViewNow(World world, int chunkX, int chunkZ);
+
+    /** 주인 스레드. 그 청크의 지금 내용 사본이다. {@link #publishChunkViewNow} 와 달리 공개하지 않는다(한 번 뜨는 청크 사본용). 로드돼 있지 않으면 null. */
+    default ChunkCells chunkCellsNow(World world, int chunkX, int chunkZ) { throw new UnsupportedOperationException("chunkCellsNow"); }
+
+    /** {@link #chunkCellsNow} 의 결과. biomeNames 는 바이옴 번호 순서의 이름이다(바뀌지 않는 목록). */
+    record ChunkCells(ChunkView view, int minY, int height, boolean hasSkyLight, java.util.List<String> biomeNames) {}
 
     // ------------------------------------------------------------------ 블록 엔티티(T-198) — 서버 블록 엔티티 객체를 불투명 손잡이(Object)로 주고받는다
 
@@ -1160,6 +1212,21 @@ public interface ChunkInternals {
         throw new UnsupportedOperationException("destroyBlockAsPlayer");
     }
 
+    /** 접속한 플레이어 인벤토리의 칸이 바뀐 횟수({@code Inventory#getTimesChanged}). 아무 스레드. */
+    default int inventoryChangesNow(org.domi.furnace.api.entity.Player player) {
+        throw new UnsupportedOperationException("inventoryChangesNow");
+    }
+
+    /**
+     * 칸 (x, z) 의 주인 스레드. 바닐라 {@code ServerPlayerGameMode#useItemOn}: 접속한 플레이어가 지금 손에 든 것으로 그 블록을 우클릭한 것과 같은
+     * 처리(PlayerInteractEvent → 블록 반응 → 아이템 사용). 거리·보호 검사와 팔 휘두르기는 하지 않는다(그것은 패킷 처리 쪽 일). face 는 바닐라
+     * Direction 번호, hit* 는 맞은 점. 돌려주는 값은 InteractionResult 이름. 청크가 로드되지 않았으면 IllegalStateException.
+     */
+    default String useItemOnAsPlayer(World world, org.domi.furnace.api.entity.Player player, int hand, int x, int y, int z, int face,
+                                     double hitX, double hitY, double hitZ, boolean inside) {
+        throw new UnsupportedOperationException("useItemOnAsPlayer");
+    }
+
     /** {@link #destroyBlockAsPlayer} 의 결과: 부쉈는가, 쓴 뒤 두 손(접속한 플레이어는 null). */
     record BlockDestroy(boolean destroyed, org.domi.furnace.api.item.ItemStack mainHand, org.domi.furnace.api.item.ItemStack offHand) {}
 
@@ -1271,6 +1338,11 @@ public interface ChunkInternals {
     /** 바닐라 FoodData.addExhaustion: 소모를 더한다(최대 40, 무적이어도 더한다). 아무 스레드. */
     default void addExhaustionNow(org.domi.furnace.api.entity.Player player, float amount) {
         throw new UnsupportedOperationException("addExhaustionNow");
+    }
+
+    /** 두 손의 칸을 서버 값으로 클라이언트에 다시 보낸다(Paper {@code ServerPlayer#resendItemInHands}). 아무 스레드. */
+    default void resendItemInHandsNow(org.domi.furnace.api.entity.Player player) {
+        throw new UnsupportedOperationException("resendItemInHandsNow");
     }
 
     /** 바닐라 {@code Player#causeFoodExhaustion}: 소모를 더한다(바닐라처럼 최대 40, 무적 능력이면 무시). 아무 스레드. */
@@ -2757,6 +2829,9 @@ public interface ChunkInternals {
 
         /** 바이옴 번호 64개(새 배열). */
         int[] sectionBiomes(int sectionIndex);
+
+        /** {@link #sectionBiomes} 의 index 번째 하나(배열을 만들지 않는다). */
+        default int biomeId(int sectionIndex, int index) { return sectionBiomes(sectionIndex)[index]; }
 
         /** {@link #firstAvailableNow} 와 같은 값(청크 안 x·z 0~15). 모르는 키면 IllegalArgumentException. */
         int firstAvailable(String heightmap, int localX, int localZ);

@@ -22,6 +22,13 @@ class PlayerList {
 
     public MinecraftServer getServer() { return MinecraftServer.getServer(); }
 
+    /** Paper placeNewPlayer: 플러그인이 만든 플레이어를 접속시킨다({@link ServerPlayer#furnacePlace}). */
+    public void placeNewPlayer(net.minecraft.network.Connection connection, ServerPlayer player,
+                               net.minecraft.server.network.CommonListenerCookie clientData) {
+        java.util.Objects.requireNonNull(player, "player");
+        player.furnacePlace(connection);   // cookie 의 클라이언트 설정은 Paper 처럼 쓰지 않는다(ServerPlayer 생성자가 받은 것이 든다)
+    }
+
     /** 지금 접속한 플레이어들(접속 순서와 무관한 서버 순서)의 사본. */
     public List<ServerPlayer> getPlayers() {
         List<ServerPlayer> out = new ArrayList<>();
@@ -86,7 +93,7 @@ class PlayerList {
     public void reloadResources() { CraftServer.INSTANCE.updateResources(); }
 
     /** 바닐라 reloadTagData: 태그만 모두에게 다시 보낸다. */
-    public void reloadTagData() { org.domi.furnace.api.internal.Internals.get().broadcastTags(); }
+    public void reloadTagData() { org.domi.furnace.compat.CompatInternals.get().broadcastTags(); }
 
     /**
      * 전용 서버의 loadAndSaveFiles 순서(밴·IP 밴·운영자·허용 목록). 읽기에서 입출력 오류가 난 목록은 쓰지 않는다.
@@ -124,7 +131,7 @@ class PlayerList {
                                 org.bukkit.event.player.PlayerRespawnEvent.RespawnReason reason, org.bukkit.Location location) {
         var why = reason == null ? org.domi.furnace.api.event.player.PlayerRespawnEvent.RespawnReason.PLUGIN
                 : org.domi.furnace.api.event.player.PlayerRespawnEvent.RespawnReason.valueOf(reason.name());
-        org.domi.furnace.api.Furnace.server().internals().lifecycle().respawn(player.getBukkitEntity().furnaceHandle(), alive, removalReason.name(), why,
+        org.domi.furnace.compat.CompatInternals.get().lifecycle().respawn(player.getBukkitEntity().furnaceHandle(), alive, removalReason.name(), why,
                 location == null ? null : org.domi.furnace.compat.paper.Compat.location(location));
         return location == null && player.hasDisconnected() ? null : player;
     }
@@ -141,12 +148,67 @@ class PlayerList {
     }
 
     private static net.kyori.adventure.text.Component furnaceRemove(ServerPlayer player, org.domi.furnace.api.text.Text message) {
-        var left = org.domi.furnace.api.Furnace.server().internals().lifecycle().leave(player.getBukkitEntity().furnaceHandle(), message, null, false);
+        var left = org.domi.furnace.compat.CompatInternals.get().lifecycle().leave(player.getBukkitEntity().furnaceHandle(), message, null, false);
         return left == null ? null : org.domi.furnace.compat.paper.AdventureBridge.component(left);
     }
 
     /** 바닐라 getPlayerAdvancements: 그 플레이어의 발전 과제(같은 플레이어면 같은 객체). */
     public net.minecraft.server.PlayerAdvancements getPlayerAdvancements(ServerPlayer player) {
         return org.domi.furnace.compat.nms.NmsAdvancements.playerAdvancements(player);
+    }
+
+    /**
+     * Paper: 같은 계정의 접속자를 내보낸 뒤(저장은 퇴장 처리가 한다) 오버월드에 {@code ServerPlayer} 를 만들고, 밴 → 허용 목록 → IP 밴 → 인원 검사 결과를 담아
+     * {@code PlayerLoginEvent} 를 부른다. 거절이면 {@code listener.disconnect} 하고 null. 검사는 진짜 접속과 같은 서버 검사를 쓴다.
+     */
+    public ServerPlayer canPlayerLogin(net.minecraft.server.network.ServerLoginPacketListenerImpl listener, com.mojang.authlib.GameProfile profile) {
+        UUID id = profile.getId();
+        boolean sameName = io.papermc.paper.configuration.GlobalConfiguration.get().proxies.isProxyOnlineMode();
+        List<ServerPlayer> duplicates = new ArrayList<>();
+        for (ServerPlayer p : getPlayers()) {
+            if (p.getUUID().equals(id) || sameName && p.getGameProfile().getName().equalsIgnoreCase(profile.getName())) duplicates.add(p);
+        }
+        for (ServerPlayer p : duplicates) {
+            // Paper 의 save 는 따로 부르지 않는다 — Furnace 의 퇴장 처리가 저장하고, 여기서 부르면 다른 region 의 저장을 기다려야 한다
+            p.connection.disconnect(Component.translatable("multiplayer.disconnect.duplicate_login"),
+                    org.bukkit.event.player.PlayerKickEvent.Cause.DUPLICATE_LOGIN);
+        }
+        java.net.SocketAddress address = listener.connection.getRemoteAddress();
+        MinecraftServer server = MinecraftServer.getServer();
+        ServerPlayer player = new ServerPlayer(server, server.getLevel(net.minecraft.world.level.Level.OVERWORLD), profile,
+                net.minecraft.server.level.ClientInformation.createDefault());
+        player.transferCookieConnection = listener;
+        CraftPlayer bukkit = player.getBukkitEntity();
+        var event = new org.bukkit.event.player.PlayerLoginEvent(bukkit, listener.connection.hostname,
+                ((java.net.InetSocketAddress) address).getAddress(),
+                ((java.net.InetSocketAddress) listener.connection.channel.remoteAddress()).getAddress());
+        var refusal = org.domi.furnace.compat.CompatInternals.get().lifecycle().loginRefusal(id, profile.getName(), address);
+        if (refusal != null) {
+            event.disallow(org.bukkit.event.player.PlayerLoginEvent.Result.valueOf(refusal.result().name()), furnaceRefusalMessage(refusal.message()));
+        }
+        CraftServer.INSTANCE.getPluginManager().callEvent(event);
+        if (event.getResult() != org.bukkit.event.player.PlayerLoginEvent.Result.ALLOWED) {
+            listener.disconnect(io.papermc.paper.adventure.PaperAdventure.asVanilla(event.kickMessage()));
+            return null;
+        }
+        return player;
+    }
+
+    /** Paper 는 허용 목록·가득 참 거절에 spigot.yml 문구를 쓴다. 플러그인이 바꾼 문구(ProfileWhitelistVerifyEvent)는 그대로 둔다. */
+    private static net.kyori.adventure.text.Component furnaceRefusalMessage(org.domi.furnace.api.text.Text message) {
+        var component = org.domi.furnace.compat.paper.AdventureBridge.component(message);
+        if (component instanceof net.kyori.adventure.text.TranslatableComponent t) {
+            var legacy = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection();
+            if (t.key().equals("multiplayer.disconnect.not_whitelisted")) return legacy.deserialize(org.spigotmc.SpigotConfig.whitelistMessage);
+            if (t.key().equals("multiplayer.disconnect.server_full")) return legacy.deserialize(org.spigotmc.SpigotConfig.serverFullMessage);
+        }
+        return component;
+    }
+
+    /** Paper placeNewPlayer 의 끝: 인벤토리 창을 잇고 접속 기록 한 줄을 남긴다(Paper 의 충돌 팀 설정은 Furnace 에 없다). */
+    public void onPlayerJoinFinish(ServerPlayer player, net.minecraft.server.level.ServerLevel level, String address) {
+        player.initInventoryMenu();
+        org.slf4j.LoggerFactory.getLogger(net.minecraft.server.players.PlayerList.class).info("{}[{}] logged in with entity id {} at ([{}]{}, {}, {})",
+                player.getName().getString(), address, player.getId(), level.getWorld().getName(), player.getX(), player.getY(), player.getZ());
     }
 }

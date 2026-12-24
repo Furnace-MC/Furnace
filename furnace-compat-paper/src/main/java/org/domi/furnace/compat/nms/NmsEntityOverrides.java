@@ -59,6 +59,53 @@ public final class NmsEntityOverrides extends EntityOverrides {
         return info.mask() == 0 ? null : new NmsEntityOverrides(info, shim);
     }
 
+    private static final Class<?>[] KNOCKBACK = {double.class, double.class, double.class, net.minecraft.world.entity.Entity.class,
+            io.papermc.paper.event.entity.EntityKnockbackEvent.Cause.class};
+    private static final Class<?>[] DIE = {net.minecraft.world.damagesource.DamageSource.class};
+
+    /** 접속시킨 플러그인 플레이어가 재정의한 메서드의 걸개(재정의하지 않은 것은 null). */
+    public static org.domi.furnace.api.internal.PlayerLifecycle.Hooks playerHooks(net.minecraft.server.level.ServerPlayer shim) {
+        Info info = INFOS.get(shim.getClass());
+        EntityOverrides hurt = (info.mask() & HURT) == 0 ? null : new NmsEntityOverrides(info, shim);
+        MethodHandle knockback = override(shim, "knockback", KNOCKBACK), die = override(shim, "die", DIE), pushable = override(shim, "isPushable"),
+                invulnerable = override(shim, "isInvulnerableTo", DIE), enemy = override(shim, "canBeSeenAsEnemy"), anyone = override(shim, "canBeSeenByAnyone");
+        return new org.domi.furnace.api.internal.PlayerLifecycle.Hooks(hurt,
+                knockback == null ? null : (strength, dx, dz, attacker, cause) ->
+                        invoke(() -> knockback.invoke(shim, strength, dx, dz, nms(attacker), io.papermc.paper.event.entity.EntityKnockbackEvent.Cause.valueOf(cause))),
+                die == null ? null : source -> invoke(() -> die.invoke(shim, sourceOf(source))),
+                pushable == null ? null : () -> (Boolean) invoke(() -> pushable.invoke(shim)),
+                invulnerable == null ? null : source -> (Boolean) invoke(() -> invulnerable.invoke(shim, sourceOf(source))),
+                enemy == null ? null : () -> (Boolean) invoke(() -> enemy.invoke(shim)),
+                anyone == null ? null : () -> (Boolean) invoke(() -> anyone.invoke(shim)));
+    }
+
+    /** 플러그인 클래스 사슬이 재정의한 메서드 손잡이(없으면 null). */
+    private static MethodHandle override(net.minecraft.server.level.ServerPlayer shim, String name, Class<?>... params) {
+        for (Class<?> k = shim.getClass(); k != null && pluginClass(k); k = k.getSuperclass()) {
+            Method m = declared(k, name, params);
+            if (m == null) continue;
+            try {
+                m.setAccessible(true);
+                return MethodHandles.lookup().unreflect(m);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                throw new IllegalStateException("cannot call " + k.getName() + "#" + name + " for the server: " + e, e);
+            }
+        }
+        return null;
+    }
+
+    private interface Call { Object run() throws Throwable; }
+
+    private static Object invoke(Call call) {
+        try {
+            return call.run();
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** 그 클래스가 재정의한 걸개 비트(시험용). */
     static int maskOf(Class<?> type) { return INFOS.get(type).mask(); }
 
@@ -144,6 +191,21 @@ public final class NmsEntityOverrides extends EntityOverrides {
         return new IllegalStateException(e);
     }
 
+    private static final Set<Class<?>> PLACED_WARNED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * 플러그인이 만든 플레이어를 접속시킬 때({@code placeNewPlayer}): 그 하위 클래스의 재정의는 서버가 아직 부르지 않는다
+     * (docs/compat/plugin-made-player-2026-12-23.md 4~7단계에서 잇는다) — 클래스마다 한 번 알린다.
+     */
+    public static void warnPlacedPlayer(Class<?> type) {
+        if (pluginClass(type) && PLACED_WARNED.add(type)) {
+            // 접속시킨 플레이어에게 서버가 부르는(또는 Paper 도 부르지 않는) 것: tick·aiStep·hurt
+            warnUnhooked(type, Set.of(key("tick", new Class<?>[0]), key("aiStep", new Class<?>[0]), key("doTick", new Class<?>[0]), key("knockback", KNOCKBACK), key("die", DIE), key("isPushable", new Class<?>[0]), key("isInvulnerableTo", DIE),
+                    key("canBeSeenAsEnemy", new Class<?>[0]), key("canBeSeenByAnyone", new Class<?>[0]),
+                    key("hurt", new Class<?>[] {net.minecraft.world.damagesource.DamageSource.class, float.class})));
+        }
+    }
+
     /** 플러그인 클래스인가(shim 사슬 밖): net.minecraft 밖이거나 shim 과 다른 로더. */
     private static boolean pluginClass(Class<?> k) {
         return !k.getName().startsWith("net.minecraft.") || k.getClassLoader() != net.minecraft.world.entity.Entity.class.getClassLoader();
@@ -170,7 +232,8 @@ public final class NmsEntityOverrides extends EntityOverrides {
                 break;
             }
         }
-        warnUnhooked(type, hooked);
+        // 플레이어 하위 클래스는 접속시킬 때 알린다(warnPlacedPlayer) — 걸리는 입구가 그때 이어진다
+        if (!net.minecraft.server.level.ServerPlayer.class.isAssignableFrom(type)) warnUnhooked(type, hooked);
         return mask == 0 ? NONE : new Info(mask, handles);
     }
 

@@ -135,7 +135,31 @@ public interface PluginMenuPort {
     void initMenu(Player owner, int id);
 
     /** 서버 창 객체가 짝이면 그 열쇠, 아니면 0. */
+    /**
+     * 서버가 연 창의 안쪽 값·동작. what: {@code loomPatterns}(무늬 이름 목록) · {@code loomPatternsFor}(a=무늬 아이템) · {@code loomResult}(a=무늬 이름)
+     * · {@code enchantments}(a=아이템, b={칸, 비용} → {@code {이름, 단계}} 목록) · {@code updateListener}(a=Runnable).
+     */
+    Object menuInner(Player owner, int id, String what, Object a, Object b);
+
     int keyOf(Object token);
+
+    /** 플러그인의 {@code ContainerListener}(menuInner {@code addListener}·{@code removeListener}). equals 는 플러그인 객체의 것이다. */
+    interface ListenerHook {
+        void slotChanged(int slot, ItemStack before, ItemStack after);
+
+        void dataChanged(int id, int value);
+    }
+
+    /** 플러그인의 {@code ContainerSynchronizer}(menuInner {@code setSynchronizer}). */
+    interface SyncHook {
+        void initial(ItemStack[] items, ItemStack carried, int[] data);
+
+        void slot(int slot, ItemStack stack);
+
+        void carried(ItemStack stack);
+
+        void data(int id, int value);
+    }
 
     // ------------------------------------------------------------------ 플러그인이 직접 만든 창(2단계)
 

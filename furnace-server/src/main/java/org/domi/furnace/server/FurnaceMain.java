@@ -188,6 +188,9 @@ public final class FurnaceMain {
                     props.initialEnabledPacks, List.of("bundle", "trade_rebalance"));
             applyLevelType(levelData, props);
         }
+        // Paper MinecraftServer.loadWorld0: 기본 게임 모드는 켤 때마다 server.properties 의 gamemode 다(level.dat 값·/defaultgamemode 를 덮는다).
+        // 난이도·하드코어는 Paper 처럼 새 월드를 만들 때만 읽는다.
+        levelData.gameType = props.gameMode;
         String brand = org.domi.furnace.server.config.OperatorOptions.current().serverBrand();
         boolean usedByFurnace = org.domi.furnace.server.world.storage.BukkitWorldImport.usedByFurnace(levelData, brand);
         levelData.setModdedInfo(brand, true);
@@ -633,6 +636,7 @@ public final class FurnaceMain {
         NetworkServer network = new NetworkServer(
                 config.port(), config.compressionThreshold(), loginContext, scheduler,
                 world, idAllocator);
+        core.onPlaceDriven(network::placeDriven);
         network.useNativeTransport(props.useNativeTransport);
         network.useIoUring(org.domi.furnace.server.net.TransportOptions.load(furnaceProps).ioUring());
         CountDownLatch shutdown = new CountDownLatch(1);

@@ -6,6 +6,7 @@ import net.minecraft.network.protocol.BundlePacket;
 import net.minecraft.network.protocol.Packet;
 import org.domi.furnace.api.entity.Player;
 import org.domi.furnace.api.packet.ClientboundPacket;
+import org.domi.furnace.compat.CompatInternals;
 
 /**
  * shim 패킷 → Furnace 패킷으로 바꿔 한 플레이어에게 내보내는 마지막 걸음(ProtocolLib 다리). {@code ServerCommonPacketListenerImpl#send} 가
@@ -27,7 +28,7 @@ public final class PacketDelivery {
 
     /** {@link #deliver} 와 같지만 그 접속의 파이프라인 처리기를 이미 지난 패킷이다 — 처리기에 다시 보이지 않는다. */
     public static void deliverPastHandlers(Player p, Packet<?> packet) {
-        deliver(p, packet, org.domi.furnace.api.internal.Internals.get().connection(p));
+        deliver(p, packet, CompatInternals.get().connection(p));
     }
 
     /** past 가 있으면 처리기 걸개를 건너뛰어 보내고, 없으면 ProtocolLib 다리가 다시 보이지 않게 표지를 붙여 보낸다. */
@@ -68,13 +69,19 @@ public final class PacketDelivery {
     /** shim 패킷 하나(묶음 아님) → Furnace 패킷. 바꿀 수 없으면 UnsupportedNmsCall, 값이 바닐라 모양이 아니면 IllegalArgumentException. */
     public static ClientboundPacket convert(Packet<?> packet) {
         if (packet instanceof NmsPacket n) return n.toFurnace();
-        if (packet instanceof SchemaPacket s) return TypedPacketBridge.handlesSchema(s.schemaKey()) ? TypedPacketBridge.toFurnace(s) : SchemaPacketBridge.toFurnace(s);
+        if (packet instanceof SchemaPacket s) {
+            if (TypedPacketBridge.handlesSchema(s.schemaKey())) return TypedPacketBridge.toFurnace(s);
+            if (SchemaPacketBridge.sendable(s)) return SchemaPacketBridge.toFurnace(s);
+            var t = PacketBytes.clientbound(packet.getClass());
+            return t != null && PacketBytes.supports(t) ? (ClientboundPacket) PacketBytes.toFurnace(t, packet) : SchemaPacketBridge.toFurnace(s);   // 뒤의 것은 까닭을 밝혀 던진다
+        }
         throw new UnsupportedNmsCall("ServerCommonPacketListenerImpl#send(" + packet.getClass().getName() + ")",
                 "there is no shim for this packet kind yet - use the Furnace packet API (docs/api/packets.md)");
     }
 
     /** Furnace 패킷 → shim(ProtocolLib 다리 2b-2: Furnace 가 스스로 보내는 패킷을 라이브러리에 보여 줄 때). 못 바꾸면 UnsupportedNmsCall·IllegalArgumentException. */
     public static Packet<?> fromFurnace(org.domi.furnace.api.packet.Packet packet) {
+        if (byBytes(packet.type())) return PacketBytes.fromFurnace(packet);
         if (packet instanceof org.domi.furnace.api.packet.GenericPacket g) return SchemaPacketReverse.fromFurnace(g);
         if (packet instanceof org.domi.furnace.api.packet.FieldBacked f) return SchemaPacketReverse.fromFurnace(f);
         if (packet instanceof ClientboundPacket c) return TypedPacketBridge.fromFurnace(c);
@@ -90,9 +97,10 @@ public final class PacketDelivery {
     }
 
     /** 이 종류를 shim 으로 되돌릴 수 있는가(종류만 본다 — 값에 따라 실패할 수는 있다). */
-    public static boolean reversible(org.domi.furnace.api.packet.PacketType<?> t) {
-        return t.typed() && !t.fieldBacked() ? TypedPacketBridge.supports(t) : SchemaPacketReverse.supports(t);
-    }
+    public static boolean reversible(org.domi.furnace.api.packet.PacketType<?> t) { return irreversibleReason(t) == null; }
+
+    /** 값끼리 바로 되돌리는 다리가 없어 본문 바이트로 되돌리는 종류인가. */
+    static boolean byBytes(org.domi.furnace.api.packet.PacketType<?> t) { return valueReason(t) != null && PacketBytes.supports(t); }
 
     /**
      * Furnace → shim → Furnace 가 값을 그대로 돌려주는 종류(청크·빛·플러그인 메시지 — 시험이 지킨다). 다리는 이 종류에서 비교 기준을 다시 변환하지 않고
@@ -109,6 +117,12 @@ public final class PacketDelivery {
 
     /** 되돌리지 못하는 까닭(되면 null). */
     public static String irreversibleReason(org.domi.furnace.api.packet.PacketType<?> t) {
+        String why = valueReason(t);
+        return why == null || PacketBytes.supports(t) ? null : why;
+    }
+
+    /** 값끼리 바로 되돌리지 못하는 까닭(되면 null). */
+    private static String valueReason(org.domi.furnace.api.packet.PacketType<?> t) {
         if (t.typed() && !t.fieldBacked()) return TypedPacketBridge.refusal(t);
         return SchemaPacketReverse.refusal(t);
     }

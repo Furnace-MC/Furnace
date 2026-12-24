@@ -7,6 +7,7 @@ import java.util.TreeMap;
 import org.bukkit.Material;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
+import org.domi.furnace.compat.CompatInternals;
 
 /** Furnace BlockData(종류 + 이름 기반 속성) 위의 Bukkit BlockData. NMS 상태와는 상태 번호로 오간다({@link CraftBlockData}). */
 public class CompatBlockData extends CraftBlockData {
@@ -24,7 +25,7 @@ public class CompatBlockData extends CraftBlockData {
 
     // ---- 종류별 하위 인터페이스(Ageable·Directional 등)가 쓰는 속성 접근. 속성 이름은 바닐라 이름이다. ----
 
-    private static final java.util.Map<String, Class<? extends CompatBlockData>> SUBCLASSES = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, java.lang.reflect.Constructor<? extends CompatBlockData>> SUBCLASSES = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicInteger GENERATED = new java.util.concurrent.atomic.AtomicInteger();
 
     /** 블록 → 붙일 Bukkit 하위 인터페이스(Paper 1.21.1 의 org.bukkit.craftbukkit.block.impl.Craft* 가 구현하는 것과 같다). */
@@ -47,12 +48,21 @@ public class CompatBlockData extends CraftBlockData {
 
     /** 종류에 맞는 하위 클래스로 만든다(없으면 이 클래스 그대로). */
     static CompatBlockData make(org.domi.furnace.api.world.BlockData data, Set<String> specified) {
-        Class<? extends CompatBlockData> c = SUBCLASSES.computeIfAbsent(data.type(), CompatBlockData::subclassFor);
-        if (c == CompatBlockData.class) return new CompatBlockData(data, specified);
+        var c = SUBCLASSES.get(data.type());
+        if (c == null) c = SUBCLASSES.computeIfAbsent(data.type(), CompatBlockData::constructorFor);
+        if (c.getDeclaringClass() == CompatBlockData.class) return new CompatBlockData(data, specified);
         try {
-            return c.getDeclaredConstructor(org.domi.furnace.api.world.BlockData.class, Set.class).newInstance(data, specified);
+            return c.newInstance(data, specified);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("BlockData subclass " + c, e);
+        }
+    }
+
+    private static java.lang.reflect.Constructor<? extends CompatBlockData> constructorFor(String type) {
+        try {
+            return subclassFor(type).getDeclaredConstructor(org.domi.furnace.api.world.BlockData.class, Set.class);
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException("BlockData subclass for " + type, e);
         }
     }
 
@@ -141,6 +151,23 @@ public class CompatBlockData extends CraftBlockData {
     /** "oak_stairs[facing=north]" 같은 문자열(종류 앞 minecraft: 는 생략 가능) — 적지 않은 속성은 기본값. 잘못이면 IllegalArgumentException. */
     public static BlockData create(String text) {
         Objects.requireNonNull(text, "data cannot be null");
+        var types = Compat.furnace().blockTypes();
+        Parsed cache = parsed;
+        if (cache.types != types) parsed = cache = new Parsed(types, new java.util.concurrent.ConcurrentHashMap<>());
+        CompatBlockData known = cache.byText.get(text);
+        if (known == null) {
+            known = parse(text);
+            if (cache.byText.size() < 4096) cache.byText.put(text, known);
+        }
+        return known.clone();
+    }
+
+    /** 읽어 본 문자열 → 결과(플러그인은 같은 문자열을 되풀이해 읽는다 — Paper 의 stringDataCache). 줄 때마다 복제하므로 여기 든 것은 바뀌지 않는다. */
+    private record Parsed(org.domi.furnace.api.world.BlockTypes types, java.util.concurrent.ConcurrentHashMap<String, CompatBlockData> byText) {}
+
+    private static volatile Parsed parsed = new Parsed(null, new java.util.concurrent.ConcurrentHashMap<>());
+
+    private static CompatBlockData parse(String text) {
         org.domi.furnace.api.world.BlockData parsed = org.domi.furnace.api.world.BlockData.parse(text);
         return merged(parsed.type(), parsed.properties());
     }
@@ -167,7 +194,7 @@ public class CompatBlockData extends CraftBlockData {
         return t.get().defaultData();
     }
 
-    private static BlockData merged(String type, Map<String, String> given) {
+    private static CompatBlockData merged(String type, Map<String, String> given) {
         var t = Compat.furnace().blockTypes().get(type);
         if (t.isEmpty()) throw new IllegalArgumentException("Could not parse data: unknown block " + type);
         Map<String, String> all = new TreeMap<>(t.get().defaultData().properties());
@@ -202,7 +229,7 @@ public class CompatBlockData extends CraftBlockData {
 
     // ---- 상태 속성(바닐라 상태 표 — BlockStateInternals)
 
-    private static org.domi.furnace.api.internal.BlockStateInternals states() { return org.domi.furnace.api.internal.Internals.get().blockStates(); }
+    private static org.domi.furnace.api.internal.BlockStateInternals states() { return CompatInternals.get().blockStates(); }
 
     /** 상태 번호(서버가 모르면 -1). */
     private int stateIdOrNeg() { return Compat.furnace().blockTypes().stateId(data); }

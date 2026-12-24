@@ -38,6 +38,11 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         this.spawnPolicy = new SpawnPolicyImpl(world.spawnPolicy());
     }
 
+    PluginHost host() { return host; }
+
+    /** 월드를 내리면 할 일(호환 계층이 월드마다 만든 것을 놓는다). */
+    final GoneTasks gone = new GoneTasks();
+
     public World handle() { return world; }
 
     private ServerCore core() { return host.core(); }
@@ -115,7 +120,7 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         return out;
     }
 
-    private boolean inHeight(int y) { return y >= world.dimensionType().minY() && y < world.dimensionType().maxY(); }
+    boolean inHeight(int y) { return y >= world.dimensionType().minY() && y < world.dimensionType().maxY(); }
 
     private Optional<BlockSnapshot> read(Region r, BlockPos pos) {
         ChunkPos cp = new ChunkPos(pos.chunkX(), pos.chunkZ());
@@ -145,13 +150,15 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         return RegionFuture.wrap(f != null ? f : CompletableFuture.completedFuture(false));
     }
 
-    /** 소유 스레드에서: 그 칸을 state 로 바꾸고 방송한다(청크가 없거나 높이 밖이면 false). */
+    /**
+     * 소유 스레드에서: 그 칸을 state 로 바꾼다(청크가 없거나 높이 밖이면 false). 클라이언트에는 바닐라·Paper 처럼 틱 끝에 구역별로 묶어 보낸다 —
+     * 여기서 바로 보내면 칸마다 패킷이 하나씩 나간다.
+     */
     private boolean placeOwned(Region r, BlockPos pos, int state) {
-        if (!inHeight(pos.y()) || !r.chunkLoaded(new ChunkPos(pos.chunkX(), pos.chunkZ()))) return false;
+        if (!inHeight(pos.y())) return false;
         var level = r.level();
-        boolean ok = level.setBlock(new Pos(pos.x(), pos.y(), pos.z()), state, 11);
-        level.broadcastChanges();
-        return ok;
+        Pos p = new Pos(pos.x(), pos.y(), pos.z());
+        return level.hasChunkAt(p) && level.setBlock(p, state, 11);
     }
 
     // ------------------------------------------------------------------ 빠른 블록 쓰기(E7)
@@ -267,10 +274,41 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         return ownedRegion(pos, what);
     }
 
+    /** 빠른 길이 마지막에 쓴 region(힌트 — 여러 스레드가 덮어써도 쓸 때마다 확인한다). */
+    private Region lastFast;
+
+    /**
+     * {@link #loadedOwnedRegion} 의 빠른 길: 이 스레드가 이미 가진 region 에 그 청크가 올라와 있으면 그 region, 아니면 null(부른 쪽이 위 길로 간다).
+     * 플러그인이 칸을 수만 개 읽고 쓸 때 칸마다 청크 표를 네 번 찾고 오류 문구를 만들던 것을 region 찾기 한 번으로 줄인다.
+     */
+    Region ownedLoadedFast(int chunkX, int chunkZ) {
+        Region r = ownedFast(chunkX, chunkZ);
+        if (r != null) world.syncMirrorIfPending(r, chunkX, chunkZ);   // 맞춤 지점(ownedRegion 과 같다)
+        return r;
+    }
+
+    /** 이 스레드가 마지막 빠른 길의 region 을 아직 가졌고 그 청크가 거기 올라와 있으면 그 컬럼, 아니면 null(모른다 — 청크 표를 볼 것). 다른 스레드에는 비교 하나. */
+    org.domi.furnace.server.world.ChunkColumn hintedColumn(int chunkX, int chunkZ) {
+        Region r = lastFast;
+        return r == null || !r.isOwnerThread() ? null : r.level().ownedColumn(chunkX, chunkZ);
+    }
+
+    /** {@link #ownedLoadedFast} 에서 거울 맞추기를 뺀 것(소유만 묻는다). */
+    Region ownedFast(int chunkX, int chunkZ) {
+        Region r = lastFast;
+        if (r == null || !r.isOwnerThread() || !r.level().hasChunk(chunkX, chunkZ)) {   // hasChunk 가 그 region 의 것인지까지 본다 — 낡은 기억이면 다시 찾는다
+            r = world.regionizer().ownerOf(chunkX, chunkZ);
+            if (r == null || !r.isOwnerThread() || !r.level().hasChunk(chunkX, chunkZ)) return null;
+            lastFast = r;
+        }
+        return r;
+    }
+
     /** 소유 스레드 전용 동기 쓰기(Block.set). */
     boolean setNow(BlockPos pos, BlockData data) {
         int state = ApiConvert.stateId(data, world.blockRegistry());
-        Region r = loadedOwnedRegion(pos, "Block.set(" + pos + ")");
+        Region r = ownedLoadedFast(pos.chunkX(), pos.chunkZ());
+        if (r == null) r = loadedOwnedRegion(pos, "Block.set(" + pos + ")");
         return r != null && placeOwned(r, pos, state);
     }
 
@@ -278,7 +316,9 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
     public Optional<BlockSnapshot> blockNow(BlockPos pos) {
         // Paper Level#getBlockState: 높이 밖은 청크를 보지 않고 void_air(Multiverse 가 월드 높이 위까지 훑는 안전 검사)
         if (!inHeight(pos.y())) return Optional.of(new BlockSnapshot(world.dimension(), pos, ApiConvert.block(org.domi.furnace.server.world.StateIds.VOID_AIR, world.blockRegistry())));
-        Region r = loadedOwnedRegion(pos, "blockNow(" + pos + ")");
+        Region r = ownedLoadedFast(pos.chunkX(), pos.chunkZ());
+        if (r != null) return Optional.of(new BlockSnapshot(world.dimension(), pos, ApiConvert.block(r.level().getBlockState(pos.x(), pos.y(), pos.z()), world.blockRegistry())));
+        r = loadedOwnedRegion(pos, "blockNow(" + pos + ")");
         return r == null ? Optional.empty() : read(r, pos);
     }
 
@@ -287,7 +327,7 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
 
     // ------------------------------------------------------------------ 바이옴
 
-    private List<String> biomeNames() {
+    List<String> biomeNames() {
         var regs = core().registries();
         if (regs == null) {
             var dp = core().dataPacks();
@@ -940,6 +980,28 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
     }
 
     @Override
+    public Entity launchProjectileNow(Entity shooter, String kind, double[] velocity, java.util.function.Consumer<Entity> beforeAdd) {
+        var at = shooter.location();
+        Region r = loadedOwnedRegion(new BlockPos((int) Math.floor(at.x()), (int) Math.floor(at.y()), (int) Math.floor(at.z())), "launchProjectileNow");
+        if (r == null) throw new IllegalStateException("the chunk is not loaded: " + at);
+        var level = r.level();
+        var internal = (org.domi.furnace.server.entity.Targetable) host.internals().entityNow(shooter, Object.class);
+        var proj = org.domi.furnace.server.entity.ProjectileLaunching.create(level, internal, kind);
+        if (proj == null) return null;
+        if (velocity != null) {
+            proj.setDeltaMovement(velocity[0], velocity[1], velocity[2]);
+            proj.hurtMarked = true;
+        }
+        Entity out = EntityHandle.of(host, proj);
+        if (beforeAdd != null) beforeAdd.accept(out);
+        if (!level.addFreshEntity(proj)) {   // Paper: 취소돼도 만든 투사체를 돌려주고, 그것은 지워진 상태다(값은 계속 읽고 쓴다)
+            if (!proj.isRemoved()) proj.discard();
+            proj.apiTasks().keep(proj);
+        }
+        return out;
+    }
+
+    @Override
     public Entity spawnWithSetupNow(String type, Location at, String reason, boolean randomizeData, java.util.function.Consumer<Entity> beforeAdd) {
         String id = spawnableId(type, at);
         ChunkPos cp = ChunkPos.ofBlock(at.x(), at.z());
@@ -982,7 +1044,7 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         org.domi.furnace.server.entity.Entity srcEntity = null;
         org.domi.furnace.server.entity.Player srcPlayer = null;
         if (source != null) {
-            Object internal = host.internals().entityNow(source, Object.class);
+            Object internal = host.internalsQuiet().entityNow(source, Object.class);
             if (internal instanceof org.domi.furnace.server.entity.Player p) srcPlayer = p;
             else srcEntity = (org.domi.furnace.server.entity.Entity) internal;
         }
@@ -1004,7 +1066,7 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         org.domi.furnace.server.entity.Entity srcEntity = null;
         org.domi.furnace.server.entity.Player srcPlayer = null;
         if (spec.source() != null) {
-            Object internal = host.internals().entityNow(spec.source(), Object.class);
+            Object internal = host.internalsQuiet().entityNow(spec.source(), Object.class);
             if (internal instanceof org.domi.furnace.server.entity.Player p) srcPlayer = p;
             else srcEntity = (org.domi.furnace.server.entity.Entity) internal;
         }
@@ -1081,7 +1143,7 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
     @Override
     public java.util.Optional<org.domi.furnace.api.world.EntityRayHit> targetEntityNow(Entity viewer, int maxDistance) {
         if (maxDistance < 1 || maxDistance > 120) throw new IllegalArgumentException("maxDistance must be between 1-120");
-        Object internal = host.internals().entityNow(viewer, Object.class);
+        Object internal = host.internalsQuiet().entityNow(viewer, Object.class);
         if (!(internal instanceof org.domi.furnace.server.entity.Targetable self)) return java.util.Optional.empty();
         double[] dir;
         if (internal instanceof org.domi.furnace.server.entity.Player p) dir = org.domi.furnace.server.block.Clip.viewVector(p.pitch(), p.yaw());
@@ -1848,56 +1910,59 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         return Optional.of(out);
     }
 
+    /** 청크 사본의 바탕(소유 region 스레드, 로드돼 있지 않으면 null). */
+    org.domi.furnace.server.world.ChunkReadView captureViewNow(int chunkX, int chunkZ, String what) {
+        var origin = new BlockPos(chunkX << 4, 0, chunkZ << 4);
+        Region r = ownedRegion(origin, what);
+        return r == null || !r.chunkLoaded(new ChunkPos(chunkX, chunkZ)) ? null : r.captureNow(chunkX, chunkZ);
+    }
+
     @Override
     public Optional<org.domi.furnace.api.world.ChunkCapture> chunkCaptureNow(int chunkX, int chunkZ, boolean includeLight) {
-        var origin = new BlockPos(chunkX << 4, 0, chunkZ << 4);
-        Region r = ownedRegion(origin, "chunkCaptureNow(" + chunkX + "," + chunkZ + ")");
-        var level = ownedLevelAt(origin, "chunkCaptureNow(" + chunkX + "," + chunkZ + ")");
-        if (r == null || level == null || !r.chunkLoaded(new ChunkPos(chunkX, chunkZ))) return Optional.empty();
+        var view = captureViewNow(chunkX, chunkZ, "chunkCaptureNow(" + chunkX + "," + chunkZ + ")");
+        if (view == null) return Optional.empty();
         int minY = world.dimensionType().minY(), height = world.dimensionType().maxY() - minY;
         int[] blocks = new int[height * 256];
         List<org.domi.furnace.api.world.BlockData> palette = new ArrayList<>();
         java.util.Map<Integer, Integer> index = new java.util.HashMap<>();
-        byte[] sky = includeLight ? new byte[blocks.length] : null, blk = includeLight ? new byte[blocks.length] : null;
-        int[] highest = new int[256];
         boolean[] empty = new boolean[height >> 4];
-        java.util.Arrays.fill(empty, true);
-        int airState = level.getBlockState(new Pos(chunkX << 4, minY, chunkZ << 4));
-        int bx = chunkX << 4, bz = chunkZ << 4;
-        for (int z = 0; z < 16; z++) {
-            for (int x = 0; x < 16; x++) {
-                highest[z * 16 + x] = level.getWorldSurfaceHeight(bx + x, bz + z) - 1;
-                for (int yy = 0; yy < height; yy++) {
-                    int y = minY + yy, i = (yy * 16 + z) * 16 + x;
-                    int state = r.getBlock(bx + x, y, bz + z);
-                    Integer pi = index.get(state);
-                    if (pi == null) {
-                        pi = palette.size();
-                        index.put(state, pi);
-                        palette.add(ApiConvert.block(state, world.blockRegistry()));
-                    }
-                    blocks[i] = pi;
-                    if (!palette.get(pi).type().endsWith("air")) empty[yy >> 4] = false;
-                    if (includeLight) {
-                        var pos = new Pos(bx + x, y, bz + z);
-                        sky[i] = (byte) level.getSkyLight(pos);
-                        blk[i] = (byte) level.getBlockLight(pos);
-                    }
-                }
-            }
-        }
-        List<String> biomes = new ArrayList<>();
-        java.util.Map<String, Integer> biomeIndex = new java.util.HashMap<>();
-        int[] biomeIds = new int[(height >> 2) * 16];
-        for (int cy = 0; cy < height >> 2; cy++) {
-            for (int cz = 0; cz < 4; cz++) {
-                for (int cx = 0; cx < 4; cx++) {
-                    String name = biomeName(r.noiseBiomeIdAtBlock(bx + cx * 4, minY + cy * 4, bz + cz * 4));
-                    biomeIds[(cy * 4 + cz) * 4 + cx] = biomeIndex.computeIfAbsent(String.valueOf(name), n -> {
-                        biomes.add(n);
-                        return biomes.size() - 1;
+        for (int s = 0; s < empty.length; s++) {
+            empty[s] = view.sectionNonAir(s) == 0;
+            int[] states = view.sectionStates(s);
+            int last = -1, lastIndex = 0;
+            for (int i = 0; i < 4096; i++) {
+                int state = states[i];
+                if (state != last) {
+                    last = state;
+                    lastIndex = index.computeIfAbsent(state, k -> {
+                        palette.add(ApiConvert.block(k, world.blockRegistry()));
+                        return palette.size() - 1;
                     });
                 }
+                blocks[s << 12 | i] = lastIndex;
+            }
+        }
+        byte[] sky = includeLight ? new byte[blocks.length] : null, blk = includeLight ? new byte[blocks.length] : null;
+        if (includeLight) {
+            boolean hasSky = world.dimensionType().hasSkyLight();
+            for (int i = 0; i < blocks.length; i++) {
+                int x = i & 15, z = i >> 4 & 15, y = minY + (i >> 8);
+                sky[i] = (byte) (hasSky ? view.lightOr(true, x, y, z) : 0);
+                blk[i] = (byte) view.lightOr(false, x, y, z);
+            }
+        }
+        int[] highest = new int[256];
+        for (int i = 0; i < 256; i++) highest[i] = view.firstAvailable("WORLD_SURFACE", i & 15, i >> 4) - 1;
+        List<String> biomes = new ArrayList<>(), names = biomeNames();
+        java.util.Map<Integer, Integer> biomeIndex = new java.util.HashMap<>();
+        int[] biomeIds = new int[(height >> 2) * 16];
+        for (int s = 0; s < empty.length; s++) {
+            int[] ids = view.sectionBiomes(s);
+            for (int i = 0; i < 64; i++) {
+                biomeIds[s << 6 | i] = biomeIndex.computeIfAbsent(ids[i], id -> {
+                    biomes.add(id >= 0 && id < names.size() ? names.get(id) : "null");
+                    return biomes.size() - 1;
+                });
             }
         }
         return Optional.of(new org.domi.furnace.api.world.ChunkCapture(minY, height, blocks, palette, sky, blk, highest, biomeIds, biomes, empty));
@@ -2257,6 +2322,41 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
         return out;
     }
 
+    /** 이 스레드가 region 을 가졌거나 빌릴 수 있는가(region 스레드·전역 빌림 구간). */
+    private boolean mayOwnRegions() {
+        return org.domi.furnace.server.world.RegionBorrow.active() || world.regionizer().ownedByCurrentThread() != null;
+    }
+
+    /**
+     * {@link org.domi.furnace.api.internal.ChunkInternals#entitiesInChunkAnyThread}: 비동기 스레드는 동시 색인만 훑는다 — region 을 기다리지 않으므로
+     * 그 스레드를 기다리는 region 과 서로 설 일이 없다. 차례는 id 순(플레이어는 뒤).
+     */
+    List<Entity> entitiesInChunkAnyThread(int chunkX, int chunkZ) {
+        if (mayOwnRegions()) return entitiesInChunkNow(chunkX, chunkZ);
+        return entitiesFromIndex(e -> e.isAlive() && inChunk(e.x(), e.z(), chunkX, chunkZ),
+                p -> p.isAlive() && inChunk(p.x(), p.z(), chunkX, chunkZ));
+    }
+
+    /** {@link org.domi.furnace.api.internal.ChunkInternals#entitiesInBoxAnyThread}: 위와 같은 길. */
+    List<Entity> entitiesInBoxAnyThread(org.domi.furnace.api.world.Aabb box) {
+        if (mayOwnRegions()) return entitiesInBoxNow(box);
+        var bb = ApiBoxes.of(box);
+        return entitiesFromIndex(e -> !e.isRemoved() && e.boundingBox().intersects(bb), p -> p.boundingBox().intersects(bb));
+    }
+
+    private List<Entity> entitiesFromIndex(java.util.function.Predicate<org.domi.furnace.server.entity.Entity> entity,
+                                           java.util.function.Predicate<org.domi.furnace.server.entity.Player> player) {
+        List<org.domi.furnace.server.entity.Entity> found = new ArrayList<>();
+        for (var e : world.entityIndex().values()) if (entity.test(e)) found.add(e);
+        found.sort(java.util.Comparator.comparingInt(org.domi.furnace.server.entity.Entity::id));
+        List<Entity> out = new ArrayList<>(found.size());
+        for (var e : found) out.add(EntityHandle.of(host, e));
+        for (var p : core().players()) {
+            if (!p.isDisconnected() && world.dimension().equals(p.dimension()) && player.test(p)) out.add(host.player(p));
+        }
+        return out;
+    }
+
     private static boolean inChunk(double x, double z, int chunkX, int chunkZ) {
         return ((int) Math.floor(x) >> 4) == chunkX && ((int) Math.floor(z) >> 4) == chunkZ;
     }
@@ -2469,7 +2569,6 @@ public final class WorldHandle implements org.domi.furnace.api.world.World {
             if (behavior instanceof org.domi.furnace.server.block.types.IceBlock ice) ice.afterDestroy(level, p, nms);
             else if (behavior instanceof org.domi.furnace.server.block.types.TurtleEggBlock egg) egg.decreaseEggs(level, p, state);
         }
-        level.broadcastChanges();
         return destroyed && result;
     }
 

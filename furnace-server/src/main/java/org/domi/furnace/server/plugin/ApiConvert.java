@@ -1,7 +1,6 @@
 // 서버 내부 값 ↔ 플러그인 API 값 변환. 숫자 id 는 이 경계 안에서만 쓰고 API 로는 이름만 내보낸다.
 package org.domi.furnace.server.plugin;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import org.domi.furnace.api.event.LazyList;
@@ -9,7 +8,6 @@ import org.domi.furnace.api.inventory.InventorySnapshot;
 import org.domi.furnace.api.world.BlockData;
 import org.domi.furnace.server.entity.ItemStack;
 import org.domi.furnace.server.item.ComponentPatch;
-import org.domi.furnace.server.item.Snbt;
 import org.domi.furnace.server.menu.AbstractContainerMenu;
 import org.domi.furnace.server.world.BlockRegistry;
 import org.domi.furnace.server.world.ItemRegistry;
@@ -52,10 +50,7 @@ public final class ApiConvert {
     }
 
     private static ItemStack withComponents(int id, org.domi.furnace.api.item.ItemStack a) {
-        Map<String, Object> raw = new LinkedHashMap<>();
-        for (var e : a.components().entrySet()) raw.put(e.getKey(), Snbt.parse(e.getValue()));
-        for (String r : a.removedComponents()) raw.put(r, null);
-        return new ItemStack(id, a.amount(), raw.isEmpty() ? ComponentPatch.EMPTY : ComponentPatch.of(raw));
+        return new ItemStack(id, a.amount(), ComponentPatch.fromApi(a.components(), a.removedComponents()));
     }
 
     // ------------------------------------------------------------------ 블록
@@ -105,6 +100,8 @@ public final class ApiConvert {
     public static int stateId(BlockData data, BlockRegistry blocks) {
         int def = blocks.defaultStateId(data.type());   // 모르는 블록이면 IllegalArgumentException
         if (data.properties().isEmpty()) return def;
+        LastState last = lastState;
+        if (last != null && last.data == data && last.blocks == blocks) return last.id;
         Map<String, String> merged = new TreeMap<>(block(def, blocks).properties());
         for (var e : data.properties().entrySet()) {
             if (!merged.containsKey(e.getKey())) throw new IllegalArgumentException("no such property: " + data);
@@ -112,8 +109,13 @@ public final class ApiConvert {
         }
         int id = blocks.exactStateId(org.domi.furnace.server.world.BlockStateKey.of(data.type(), merged));
         if (id < 0) throw new IllegalArgumentException("unknown block state: " + data);
+        lastState = new LastState(data, blocks, id);
         return id;
     }
+
+    /** 마지막에 푼 (불변 값 객체 → 번호). 같은 BlockData 로 수만 칸을 채우는 플러그인이 칸마다 속성 표를 새로 만들지 않게. 불변 묶음이라 경합해도 옳다. */
+    private record LastState(BlockData data, BlockRegistry blocks, int id) {}
+    private static LastState lastState;
 
     // ------------------------------------------------------------------ 창
 

@@ -35,6 +35,12 @@ public final class NmsEffects {
         World w = world(level, what);
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
         var br = NmsChunks.bridge();
+        if (br.blockEffectInert(kind, a, b)) return;   // 돌·흙처럼 반응 없는 블록 — WorldEdit 이 놓은 칸마다 열 번쯤 보낸다
+        if (kind == NEIGHBOUR_SHAPES && quietShapes(br, w, x, y, z)) return;
+        if (syncOwned(br, w, kind, x, y, z)) {
+            br.blockEffectNow(w, kind, x, y, z, a, b, c, other);
+            return;
+        }
         if (!br.isLoaded(w, x >> 4, z >> 4)) return;
         if (br.ownsChunk(w, x >> 4, z >> 4)) {
             syncAround(w, kind, x, y, z);
@@ -42,6 +48,27 @@ public final class NmsEffects {
             return;
         }
         submit(w, kind, x, y, z, a, b, c, other, what, NmsCaller.pluginName(), true);
+    }
+
+    /**
+     * 주인: 둘레 여섯 칸이 모두 모양 갱신에 반응 없는 블록인가. 여섯 칸이 든 청크 자리만 맞추고 본다 — 번질 것이 없으면 둘레 아홉 청크를 다 맞출 까닭이 없다.
+     * 모르면(주인이 아니거나 shim 이 없는 청크) 거짓.
+     */
+    private static boolean quietShapes(ChunkInternals b, World w, int x, int y, int z) {
+        int cx = x >> 4, cz = z >> 4, lx = x & 15, ly = y & 15, lz = z & 15;
+        if (!(b.ownedChunkShim(w, cx, cz) instanceof net.minecraft.world.level.chunk.ChunkAccess c)) return false;
+        c.furnaceOwnedSyncAt(y);
+        if (ly == 0) c.furnaceOwnedSyncAt(y - 1);
+        else if (ly == 15) c.furnaceOwnedSyncAt(y + 1);
+        if (lx == 0 && !syncOwnedChunk(b, w, cx - 1, cz, y) || lx == 15 && !syncOwnedChunk(b, w, cx + 1, cz, y)
+                || lz == 0 && !syncOwnedChunk(b, w, cx, cz - 1, y) || lz == 15 && !syncOwnedChunk(b, w, cx, cz + 1, y)) return false;
+        return b.neighbourShapesQuiet(w, x, y, z);
+    }
+
+    private static boolean syncOwnedChunk(ChunkInternals b, World w, int cx, int cz, int y) {
+        if (!(b.ownedChunkShim(w, cx, cz) instanceof net.minecraft.world.level.chunk.ChunkAccess c)) return false;
+        c.furnaceOwnedSyncAt(y);
+        return true;
     }
 
     /** 받은 스레드가 주인이 아니었다(보낸 사이 region 이 나뉘거나 합쳐졌다). */
@@ -114,14 +141,33 @@ public final class NmsEffects {
      * 그 청크는 맞추지 않는다(설계 3장 한계). 변경 방송·POI·예약 틱은 원점 칸만 본다 — 원점 청크만 맞춘다.
      */
     private static void syncAround(World w, int kind, int x, int y, int z) {
-        int cx = x >> 4, cz = z >> 4;
-        int r = kind == SEND_BLOCK_UPDATED || kind == BLOCK_CHANGED || kind == POI || kind == POI_ADD || kind == POI_REMOVE || kind == SCHEDULE_BLOCK_TICK || kind == SCHEDULE_FLUID_TICK ? 0 : 1;
         var b = NmsChunks.bridge();
+        if (syncOwned(b, w, kind, x, y, z)) return;
+        int cx = x >> 4, cz = z >> 4, r = radius(kind);
         for (int dz = -r; dz <= r; dz++) {
-            for (int dx = -r; dx <= r; dx++) {
-                if (b.chunkShim(w, cx + dx, cz + dz) instanceof net.minecraft.world.level.chunk.ChunkAccess c) c.furnaceOwnerSyncAt(y);
-            }
+            for (int dx = -r; dx <= r; dx++) syncChunk(b, w, cx + dx, cz + dz, y);
         }
+    }
+
+    /** {@link #syncAround} 의 빠른 길: 원점 청크를 이미 가졌을 때만(아니면 거짓 — 아무것도 안 했다). 청크 표를 칸마다 열여덟 번 찾지 않는다. */
+    private static boolean syncOwned(ChunkInternals b, World w, int kind, int x, int y, int z) {
+        int cx = x >> 4, cz = z >> 4, r = radius(kind);
+        Object[] shims = new Object[(2 * r + 1) * (2 * r + 1)];
+        int missing = b.ownedChunkShims(w, cx, cz, r, shims);
+        if (missing == -1) return false;
+        for (int i = 0; i < shims.length; i++) {
+            if ((missing >> i & 1) != 0) syncChunk(b, w, cx + i % (2 * r + 1) - r, cz + i / (2 * r + 1) - r, y);
+            else if (shims[i] instanceof net.minecraft.world.level.chunk.ChunkAccess c) c.furnaceOwnedSyncAt(y);
+        }
+        return true;
+    }
+
+    private static void syncChunk(ChunkInternals b, World w, int cx, int cz, int y) {
+        if (b.chunkShim(w, cx, cz) instanceof net.minecraft.world.level.chunk.ChunkAccess c) c.furnaceOwnerSyncAt(y);
+    }
+
+    private static int radius(int kind) {
+        return kind == SEND_BLOCK_UPDATED || kind == BLOCK_CHANGED || kind == POI || kind == POI_ADD || kind == POI_REMOVE || kind == SCHEDULE_BLOCK_TICK || kind == SCHEDULE_FLUID_TICK ? 0 : 1;
     }
 
     /** 시험용 — 그 조각의 실패 경고를 이미 냈는가. */
