@@ -286,15 +286,17 @@ public final class PlayerData {
         return null;
     }
 
-    /** 이 서버보다 옛/새 판으로 저장된 플레이어 파일은 열지 않는다(A05-03·04 — 접속이 거부되고 파일은 그대로 남는다). */
+    /**
+     * 새 판으로 저장된 플레이어 파일은 열지 않고(A05-03), 옛 판은 올려 읽는다. 올리지 못해도 열지 않는다 —
+     * 접속이 거부되고 파일은 그대로 남는다.
+     */
     private static NbtCompound checkedVersion(NbtCompound root, UUID id) {
         String what = "playerdata " + id;
-        org.domi.furnace.server.world.anvil.OlderDataVersionException.check(root, what);
         if (root.tags().get("DataVersion") instanceof Number n && n.intValue() > DATA_VERSION
                 && !org.domi.furnace.server.world.anvil.NewerDataVersionException.ignored()) {
             throw new org.domi.furnace.server.world.anvil.NewerDataVersionException(what, n.intValue());
         }
-        return root;
+        return org.domi.furnace.server.datafix.DataUpgrade.upgrade(org.domi.furnace.server.datafix.DataUpgrade.Kind.PLAYER, root, what);
     }
 
     private static void quarantine(Path f) {
@@ -530,6 +532,7 @@ public final class PlayerData {
         rot.add(yaw); rot.add(pitch);
         root.putList("Rotation", rot);
         root.putByte("OnGround", (byte) (onGround ? 1 : 0));
+        if (!root.contains("Brain")) root.putCompound("Brain", LivingEntity.emptyBrain());   // 플레이어 Brain 은 기억이 없다. 파일에 있던 것은 둔다
         root.putIntArray("UUID", uuidToIntArray(id));
         root.putInt("DataVersion", DATA_VERSION);
         if (!root.contains("Dimension")) root.putString("Dimension", "minecraft:overworld");
@@ -680,7 +683,8 @@ public final class PlayerData {
         p.saveShoulders(root);
         p.saveFire(root);
         p.saveAttributes(root);
-        fill(root, p.uuid(), p.x(), p.y(), p.z(), p.yaw(), p.pitch(), p.onGround(), slots);
+        p.saveMotion(root);
+        fill(root, p.uuid(), p.x(), p.y(), p.z(), p.yaw(), p.pitch(), p.motion().serverOnGround(), slots);
         root.tags().remove("DataVersion");
         root.tags().remove(FURNACE_CRAFTING);
         if (items != null) {
@@ -710,7 +714,8 @@ public final class PlayerData {
         p.saveShoulders(root);
         p.saveFire(root);
         p.saveAttributes(root);
-        fill(root, p.uuid(), p.x(), p.y(), p.z(), p.yaw(), p.pitch(), p.onGround(), windowSlots);
+        p.saveMotion(root);
+        fill(root, p.uuid(), p.x(), p.y(), p.z(), p.yaw(), p.pitch(), p.motion().serverOnGround(), windowSlots);
         return root;
     }
 

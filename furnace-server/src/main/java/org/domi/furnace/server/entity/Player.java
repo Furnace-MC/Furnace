@@ -308,7 +308,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
                     .add(org.domi.furnace.server.attribute.Attribute.BLOCK_BREAK_SPEED, 1.0).add(org.domi.furnace.server.attribute.Attribute.SUBMERGED_MINING_SPEED, 0.2)
                     .add(org.domi.furnace.server.attribute.Attribute.SNEAKING_SPEED, 0.3).add(org.domi.furnace.server.attribute.Attribute.MINING_EFFICIENCY, 0.0)
                     .add(org.domi.furnace.server.attribute.Attribute.SWEEPING_DAMAGE_RATIO, 0.0);
-            attributes = m;
+            attributes = m.supplierDone();
         }
         return attributes;
     }
@@ -838,6 +838,33 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
         igniteForTicks(Entity.floor(seconds * 20.0F));
     }
 
+    /** 저장 꼴의 Motion·PortalCooldown·SleepTimer(바닐라 Entity·Player 의 저장, 아무 스레드). OnGround 는 {@link PlayerData} 의 fill 이 쓴다. */
+    public void saveMotion(org.domi.furnace.server.net.io.nbt.NbtCompound out) {
+        double[] v = motion.velocity();
+        var list = new org.domi.furnace.server.net.io.nbt.NbtList(org.domi.furnace.server.net.io.nbt.NbtIo.TAG_DOUBLE);
+        list.add(v[0]);
+        list.add(v[1]);
+        list.add(v[2]);
+        out.putList("Motion", list);
+        out.putInt("PortalCooldown", portalCooldown);
+        out.putShort("SleepTimer", (short) sleepCounter);
+    }
+
+    /** 바닐라 Entity.load 의 Motion(칸마다 10 을 넘으면 0)·OnGround·PortalCooldown. region 에 넣기 전이나 주인 스레드에서만. */
+    public void loadMotion(org.domi.furnace.server.net.io.nbt.NbtCompound in) {
+        double[] v = new double[3];
+        if (in.tags().get("Motion") instanceof org.domi.furnace.server.net.io.nbt.NbtList l && l.size() == 3) {
+            for (int i = 0; i < 3; i++) if (l.get(i) instanceof Number n && Math.abs(n.doubleValue()) <= 10.0) v[i] = n.doubleValue();
+        }
+        motion.restore(v[0], v[1], v[2], in.getBoolean("OnGround"));
+        portalCooldown = in.getIntOr0("PortalCooldown");
+    }
+
+    /** 바닐라 Player.readAdditionalSaveData 의 SleepTimer. */
+    public void loadSleepTimer(org.domi.furnace.server.net.io.nbt.NbtCompound in) {
+        sleepCounter = in.tags().get("SleepTimer") instanceof Number n ? n.shortValue() : 0;
+    }
+
     /** 저장 꼴의 Fire(short). */
     public void saveFire(org.domi.furnace.server.net.io.nbt.NbtCompound out) { out.putShort("Fire", (short) remainingFireTicks); }
 
@@ -1028,11 +1055,42 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     public Channel channel() { return channel; }
 
     /** 패킷을 이 플레이어 채널로 전송(IO eventLoop 마샬). region 스레드서 호출 안전. */
-    public void send(Packet packet) { send(packet, () -> true); }
+    public void send(Packet packet) { send(packet, ALWAYS); }
+
+    private static final java.util.function.BooleanSupplier ALWAYS = () -> true;
+
+    // 묶어 보내기: 주인 region 스레드가 켜 둔 동안 그 스레드의 send(packet) 는 모았다가 이벤트 루프 작업 하나로 나간다.
+    // gatherThread 는 켠 스레드만 자기 자신으로 바꾸므로 다른 스레드가 읽어도 "내 것이 아님"이다. gathered 는 켠 스레드만 만진다.
+    private Thread gatherThread;
+    private java.util.ArrayList<Packet> gathered;
+
+    /** 이 스레드의 {@link #send(Packet)} 를 모으기 시작한다(주인 region 스레드에서). 꼭 {@link #endGather} 로 닫는다. */
+    public void beginGather() {
+        if (gathered == null) gathered = new java.util.ArrayList<>();
+        gatherThread = Thread.currentThread();
+    }
+
+    /** 모은 것을 보내고 그만 모은다. */
+    public void endGather() {
+        flushGathered();
+        gatherThread = null;
+    }
+
+    /** 모은 것을 지금 내보낸다 — 다른 길(묶음·플러그인)로 보낼 것이 그 뒤에 오게. 모으는 중이 아니거나 다른 스레드면 아무것도 안 한다. */
+    public void flushGathered() {
+        if (gatherThread != Thread.currentThread() || gathered.isEmpty()) return;
+        java.util.ArrayList<Packet> list = gathered;
+        gathered = new java.util.ArrayList<>(list.size());   // 보낸 목록은 이벤트 루프가 읽는다
+        runOnLoop(() -> writeAll(list));
+    }
 
     /** 이벤트 루프에서 쓰는 순간 current 가 거짓이면 버린다(리스폰 전에 모은 낡은 상태 패킷이 Respawn 뒤에 가지 않게). */
     public void send(Packet packet, java.util.function.BooleanSupplier current) {
         observeOutgoing(packet);   // Paper 처럼 부른 스레드에서 곧바로 — 이벤트 루프가 밀려도 보낸 직후 읽으면 새 값이다
+        if (current == ALWAYS && gatherThread == Thread.currentThread()) {
+            gathered.add(packet);
+            return;
+        }
         runOnLoop(() -> {
             if (!current.getAsBoolean()) return;
             if (writeViewed(packet) > 0) scheduleFlush();
@@ -1046,20 +1104,36 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     public void sendAll(java.util.List<? extends Packet> packets) {
         if (packets.isEmpty()) return;
         for (int i = 0; i < packets.size(); i++) observeOutgoing(packets.get(i));
-        runOnLoop(() -> {
-            int written = 0;
-            RuntimeException failed = null;
+        runOnLoop(() -> writeAll(packets));
+    }
+
+    /** 이벤트 루프에서: 차례대로 쓰고 flush 를 건다. */
+    private void writeAll(java.util.List<? extends Packet> packets) {
+        int written = 0;
+        RuntimeException failed = null;
+        try (org.domi.furnace.server.net.io.PacketRun run = org.domi.furnace.server.net.io.PacketRun.open(channel)) {
             for (int i = 0; i < packets.size(); i++) {
                 try {
-                    written += writeViewed(packets.get(i));
+                    written += run == null ? writeViewed(packets.get(i)) : runViewed(run, packets.get(i));
                 } catch (RuntimeException e) {
                     if (failed == null) failed = e;
                     else failed.addSuppressed(e);
                 }
             }
-            if (written > 0) scheduleFlush();
-            if (failed != null) throw failed;
-        });
+        }
+        if (written > 0) scheduleFlush();
+        if (failed != null) throw failed;
+    }
+
+    /** {@link #writeViewed} 의 이어 쓰기판. */
+    private int runViewed(org.domi.furnace.server.net.io.PacketRun run, Packet packet) {
+        Object view = viewRewriter.rewrite(this, packet);
+        if (view instanceof Packet[] many) {
+            int n = 0;
+            for (Packet one : many) if (run.add(one)) n++;
+            return n;
+        }
+        return view instanceof Packet one && run.add(one) ? 1 : 0;
     }
 
     /** 바닐라 번들 안 패킷 상한(BundlerInfo: 클라이언트가 4096 개를 넘으면 연결을 끊는다). */
@@ -1176,6 +1250,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
      */
     private void runOnLoop(Runnable task) {
         if (channel == null) return;   // 연결 없는 플레이어(월드에 없는 플레이어·시험용) — 보낼 곳이 없다
+        flushGathered();   // 먼저 모은 것이 앞에 나간다
         if (!entering && org.domi.furnace.server.net.PacketTaps.deferInsideListener(channel, task)) return;   // 리스너 안에서 보냄 — 지금 패킷 앞에
         try {
             channel.eventLoop().execute(holdSends ? () -> holdOrRun(task) : task);
@@ -2015,7 +2090,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
         float yaw = yaw(), body = yBodyRot, target = body;
         yBodyRotO = body;
         if (dx * dx + dz * dz > 0.0025000002F) {
-            float dir = (float) (Mth.atan2(dz, dx) * 180.0F / (float) Math.PI) - 90.0F;
+            float dir = (float) (Mth.atan2(dz, dx) * (double) (180.0F / (float) Math.PI)) - 90.0F;
             float diff = Math.abs(Mth.wrapDegrees(yaw) - dir);
             target = 95.0F < diff && diff < 265.0F ? dir - 180.0F : dir;
         }
@@ -2505,6 +2580,14 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
      */
     public void syncAttributes() {
         var map = attributes();
+        // 바닐라가 매 틱 getAttribute 로 만드는 것: removeFrost(이동 속도), ServerPlayer.updatePlayerAttributes(상호작용 거리 둘)
+        map.get(org.domi.furnace.server.attribute.Attribute.MOVEMENT_SPEED).materialize();
+        map.get(org.domi.furnace.server.attribute.Attribute.BLOCK_INTERACTION_RANGE).materialize();
+        map.get(org.domi.furnace.server.attribute.Attribute.ENTITY_INTERACTION_RANGE).materialize();
+        // 바닐라·Paper ServerPlayer.updatePlayerAttributes: 크리에이티브면 손이 닿는 거리가 늘어난다(저장하지 않는 수정자)
+        boolean creative = gameMode() == org.domi.furnace.server.world.GameMode.CREATIVE;
+        creativeModifier(map.get(org.domi.furnace.server.attribute.Attribute.BLOCK_INTERACTION_RANGE), CREATIVE_BLOCK_REACH, creative);
+        creativeModifier(map.get(org.domi.furnace.server.attribute.Attribute.ENTITY_INTERACTION_RANGE), CREATIVE_ENTITY_REACH, creative);
         boolean changed = !attributeInputsKnown;
         for (EquipmentSlot slot : EquipmentSlot.values()) {
             ItemStack cur = equipment(slot), last = attributeEquipment[slot.ordinal()];
@@ -2528,7 +2611,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
             reconcileModifiers(map, effects, sprint);
         }
         pushVitalsInputs(map, effects);
-        refreshAttributesSave(map);
+        refreshAttributesSave(map, effects);
         attributeView = map.snapshot();   // 버전이 같으면 이전 것 그대로
         boolean first = !armorAttributesSent;
         java.util.List<org.domi.furnace.server.attribute.AttributeInstance> out = first ? map.syncable() : map.takeDirty();
@@ -2543,6 +2626,43 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
         if (clientBreakSpeed != 1.0) {   // 진짜 값이 방금 나갔다 — 캐는 중인 사용자 블록 배율을 다시 씌운다
             for (var i : out) if (i.attribute() == org.domi.furnace.server.attribute.Attribute.BLOCK_BREAK_SPEED) { sendClientBreakSpeed(); break; }
         }
+    }
+
+    private static final org.domi.furnace.server.attribute.AttributeModifier CREATIVE_BLOCK_REACH = new org.domi.furnace.server.attribute.AttributeModifier(
+            "minecraft:creative_mode_block_range", 0.5, org.domi.furnace.server.attribute.AttributeModifier.ADD_VALUE);
+    private static final org.domi.furnace.server.attribute.AttributeModifier CREATIVE_ENTITY_REACH = new org.domi.furnace.server.attribute.AttributeModifier(
+            "minecraft:creative_mode_entity_range", 2.0, org.domi.furnace.server.attribute.AttributeModifier.ADD_VALUE);
+
+    private static void creativeModifier(org.domi.furnace.server.attribute.AttributeInstance inst,
+            org.domi.furnace.server.attribute.AttributeModifier modifier, boolean creative) {
+        if (creative) inst.addOrReplaceTransientModifier(modifier);
+        else inst.removeModifier(modifier.id());
+    }
+
+    /** 바닐라 Player.blockInteractionRange. */
+    public double blockInteractionRange() { return attributes().value(org.domi.furnace.server.attribute.Attribute.BLOCK_INTERACTION_RANGE); }
+
+    /** 바닐라 Player.entityInteractionRange. */
+    public double entityInteractionRange() { return attributes().value(org.domi.furnace.server.attribute.Attribute.ENTITY_INTERACTION_RANGE); }
+
+    /** 바닐라 Player.canInteractWithEntity(box, buffer): 눈에서 상자까지 거리² < (엔티티 상호작용 거리 + buffer)². */
+    public boolean canInteractWithEntity(AABB box, double buffer) {
+        double ex = x(), ey = eyeY(), ez = z();
+        double dx = Math.max(Math.max(box.minX() - ex, ex - box.maxX()), 0.0);
+        double dy = Math.max(Math.max(box.minY() - ey, ey - box.maxY()), 0.0);
+        double dz = Math.max(Math.max(box.minZ() - ez, ez - box.maxZ()), 0.0);
+        double r = entityInteractionRange() + buffer;
+        return dx * dx + dy * dy + dz * dz < r * r;
+    }
+
+    /** 바닐라 Player.canInteractWithBlock(pos, buffer): 눈에서 블록 칸까지 거리² < (블록 상호작용 거리 + buffer)². */
+    public boolean canInteractWithBlock(int x, int y, int z, double buffer) {
+        double ex = x(), ey = eyeY(), ez = z();
+        double dx = Math.max(Math.max(x - ex, ex - (x + 1)), 0.0);
+        double dy = Math.max(Math.max(y - ey, ey - (y + 1)), 0.0);
+        double dz = Math.max(Math.max(z - ez, ez - (z + 1)), 0.0);
+        double r = blockInteractionRange() + buffer;
+        return dx * dx + dy * dy + dz * dz < r * r;
     }
 
     /** 본인 클라이언트에만 보인 block_break_speed 배율(1 = 진짜 값). 서버 속성은 바꾸지 않는다. region 스레드 전용. */
@@ -2608,17 +2728,18 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
         }
     }
 
-    // 속성 저장(바닐라 LivingEntity "attributes"): 기본값 + /attribute 로 단 수정자. 장비·효과·달리기·위치 효과 수정자(managedModifiers)는
-    // 바닐라 transient 라 빼고 저장한다. 저장은 연결 스레드에서 하므로 소유 스레드가 바뀔 때마다 불변 스냅샷을 떠 둔다.
+    // 속성 저장(바닐라 LivingEntity "attributes"): 만들어진 속성의 기본값 + permanent 수정자(/attribute·상태 효과). 장비·달리기·위치 효과 수정자
+    // (managedModifiers 중 효과 밖)는 바닐라 transient 라 빼고 저장한다. 저장은 연결 스레드에서 하므로 소유 스레드가 바뀔 때마다 불변 스냅샷을 떠 둔다.
     private int attributesSaveVersion = -1;
     private volatile org.domi.furnace.server.net.io.nbt.NbtList attributesSave;
 
-    private void refreshAttributesSave(org.domi.furnace.server.attribute.AttributeMap map) {
+    private void refreshAttributesSave(org.domi.furnace.server.attribute.AttributeMap map,
+            java.util.List<org.domi.furnace.server.effect.MobEffectInstance> effects) {
         if (map.version() == attributesSaveVersion && attributesSave != null) return;
         attributesSaveVersion = map.version();
         attributesSave = map.save((a, id) -> {
             var managed = managedModifiers.get(a);
-            return managed != null && managed.contains(id);
+            return managed != null && managed.contains(id) && !PlayerAttributes.effectModifiers(a, effects).containsKey(id);
         });
     }
 
