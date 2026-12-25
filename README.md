@@ -62,6 +62,10 @@ Furnace 를 지원해 준 곳입니다.
 
 플러그인이 `furnace-api` 에만 의존하면 플러그인의 라이선스는 자유입니다. 바닐라 Mojang 서버·클라이언트에서 추출한 데이터와 Mojang 의 코드·자산은 이 저장소의 라이선스 대상이 아니며 Mojang 의 약관(EULA)을 따릅니다.
 
+### 책임 제한
+
+Furnace 는 보증 없이 있는 그대로 제공합니다. 사용해서 생긴 데이터 손실이나 서버 문제 등은 법이 허용하는 범위에서 만든 사람과 기여자가 책임지지 않습니다. 자세한 내용은 [이용 안내와 책임 제한](DISCLAIMER.md)을 읽어 주세요.
+
 ## English
 
 Furnace is a Minecraft 1.21.1 server. It aims to produce the same results as vanilla while running multithreaded for better performance. Alongside the server it ships a plugin API (`furnace-api`) and a Bukkit/Paper/Spigot plugin compatibility layer (`furnace-compat-paper`).
@@ -121,3 +125,7 @@ Those who support Furnace.
 | `furnace-api` | MIT |
 
 A plugin that depends only on `furnace-api` may use any license. Data extracted from the vanilla Mojang server or client, and Mojang code and assets, are not covered by this repository's license and remain subject to Mojang's EULA.
+
+### Disclaimer
+
+Furnace is provided as is, without warranty. To the extent the law allows, its authors and contributors are not liable for data loss, server problems or other damage from using it. See [DISCLAIMER.md](DISCLAIMER.md).
