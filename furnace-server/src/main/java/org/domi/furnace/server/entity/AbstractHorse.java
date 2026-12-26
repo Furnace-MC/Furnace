@@ -218,7 +218,7 @@ public abstract class AbstractHorse extends Animal {
     /** getDismountLocationForPassenger: 주 손 쪽 옆, 안 되면 반대쪽, 그래도 안 되면 내 자리. */
     @Override
     public Vec3 getDismountLocationForPassenger(Rider r) {
-        float pw = r instanceof Entity e ? e.bbWidth() : 0.6F;
+        float pw = r.bbWidth();
         boolean rightHanded = !(r instanceof Mob m) || !m.isLeftHanded();   // TODO(주 손): 플레이어 주 손 설정은 오른손으로 본다
         Vec3 v = collisionHorizontalEscapeVector(bbWidth(), pw, yRot() + (rightHanded ? 90.0F : -90.0F));
         Vec3 p = DismountHelper.findDismountLocation(this, v, r);
@@ -641,7 +641,10 @@ public abstract class AbstractHorse extends Animal {
     /** 먹이 상호작용(소비 포함). */
     protected boolean fedFood(Player p, int hand, ItemStack s) {
         boolean ok = handleEating(p, s);
-        if (ok) usePlayerItem(p, hand, s);
+        if (ok) {
+            usePlayerItem(p, hand, s);
+            p.swing(hand, true);   // SUCCESS
+        }
         return ok;
     }
 

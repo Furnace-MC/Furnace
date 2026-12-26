@@ -1951,6 +1951,18 @@ final class ChunkInternalsImpl implements ChunkInternals {
                 p.vitals().setScore((Integer) v);
                 return before != (Integer) v;
             }
+            case 17 -> {
+                byte before = p.skinParts();
+                p.setSkinParts((Byte) v);
+                return before != (Byte) v;
+            }
+            case 19, 20 -> {
+                boolean left = d.index() == org.domi.furnace.server.entity.Player.DATA_SHOULDER_LEFT;
+                var before = left ? p.shoulderLeft() : p.shoulderRight();
+                var next = ApiNbt.toServer((org.domi.furnace.api.nbt.NbtCompound) v);
+                p.nmsShoulder(left, next);
+                return org.domi.furnace.server.entity.Player.shoulderDiffers(before, next);
+            }
             case 18 -> {
                 int before = p.mainArm(), next = ((Number) v).intValue();
                 p.setMainArm(next);
@@ -1979,7 +1991,9 @@ final class ChunkInternalsImpl implements ChunkInternals {
     public MobGoals mobGoals(org.domi.furnace.api.entity.Entity entity) {
         if (entity instanceof PlayerHandle) return null;
         var e = PluginHost.currentInternals().entityNow(entity, org.domi.furnace.server.entity.Entity.class);
-        return e instanceof org.domi.furnace.server.entity.Mob m ? new MobGoalsImpl(m) : null;
+        if (!(e instanceof org.domi.furnace.server.entity.Mob m)) return null;
+        // 지워져 대기열까지 놓인 몹은 샌드박스 몹처럼 주인이 없다(entityNow 와 같은 판정) — 지운 뒤에 늦게 돈 비동기 작업도 읽고 쓴다
+        return new MobGoalsImpl(m, m.isRemoved() && entity instanceof EntityHandle eh && !(eh.tasks().owner() instanceof org.domi.furnace.server.entity.Entity));
     }
 
     @Override
@@ -1999,7 +2013,7 @@ final class ChunkInternalsImpl implements ChunkInternals {
 
         private final org.domi.furnace.server.entity.Mob mob;
 
-        /** 샌드박스 몹(월드 밖 — 주인이 없다): 부르는 쪽이 샌드박스 잠금을 쥔다. */
+        /** 샌드박스 몹(월드 밖 — 주인이 없다): 부르는 쪽이 샌드박스 잠금을 쥔다. 지워져 주인이 없는 몹도 참이다. */
         private final boolean sandbox;
 
         MobGoalsImpl(org.domi.furnace.server.entity.Mob mob) { this(mob, false); }

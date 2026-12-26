@@ -25,7 +25,8 @@ public final class RegionLevel extends ChunkLevel {
     // 좀비의 마을 거리(sectionsToVillage)는 13×13 청크를 훑으므로 64칸·약한 해시로는 거의 다 빗나갔다(perf-entity-2026-11-06).
     // 한 변 2^cacheBits 청크 안에서는 칸이 겹치지 않는다. 틱하는 청크가 많은 region(플레이어 수십 명)은 64×64 로 키운다 — 1024칸으로는
     // 청크 3천여 개를 차례로 훑을 때 서로 밀어내 거의 다 빗나갔다.
-    private static final int SMALL_BITS = 5, LARGE_BITS = 6, LARGE_FROM = 512;
+    // 흩어진 플레이어 60명이면 틱하는 청크가 1만 개 안팎이라 128×128 로 한 번 더 키운다.
+    private static final int SMALL_BITS = 5, LARGE_BITS = 6, LARGE_FROM = 512, HUGE_BITS = 7, HUGE_FROM = 2048;
     private int cacheBits = SMALL_BITS;
     private int[] cacheX = new int[1 << 2 * SMALL_BITS], cacheZ = new int[1 << 2 * SMALL_BITS];
     private ChunkColumn[] cacheCol = new ChunkColumn[1 << 2 * SMALL_BITS];
@@ -122,7 +123,13 @@ public final class RegionLevel extends ChunkLevel {
     }
 
     @Override
-    protected void markDirty(int chunkX, int chunkZ) { region.markChunkDirty(new ChunkPos(chunkX, chunkZ)); }
+    protected void markDirty(int chunkX, int chunkZ) {
+        ChunkPos cp = lastDirty;   // 깔때기 수천 개가 같은 청크를 거듭 표시한다 — 좌표 객체를 다시 쓴다
+        if (cp.x() != chunkX || cp.z() != chunkZ) lastDirty = cp = new ChunkPos(chunkX, chunkZ);
+        region.markChunkDirty(cp);
+    }
+
+    private ChunkPos lastDirty = new ChunkPos(0, 0);
 
     @Override
     protected LightStaleChunks lightStale() { return world.lightStale(); }
@@ -301,7 +308,7 @@ public final class RegionLevel extends ChunkLevel {
                 z0 = pos.z() - radius, z1 = pos.z() + 1 + radius;
         for (var pl : region.playersView()) {
             if (!(pl.containerMenu() instanceof org.domi.furnace.server.menu.ContainerBackedMenu m) || !owns(m.container(), container)) continue;
-            if (pl.x() + 0.3 > x0 && pl.x() - 0.3 < x1 && pl.y() + 1.8 > y0 && pl.y() < y1 && pl.z() + 0.3 > z0 && pl.z() - 0.3 < z1) n++;
+            if (pl.boundingBox().intersects(x0, y0, z0, x1, y1, z1)) n++;
         }
         return n;
     }
@@ -390,11 +397,12 @@ public final class RegionLevel extends ChunkLevel {
                     java.util.function.LongPredicate entitySectionTicking,
                     java.util.function.LongPredicate entityTicking, java.util.function.Predicate<Player> inRegion, Iterable<Player> regionPlayers, boolean frozen,
                     TickZoneSet zones) {
-        if (count >= LARGE_FROM && cacheBits == SMALL_BITS) {
-            cacheBits = LARGE_BITS;
-            cacheX = new int[1 << 2 * LARGE_BITS];
-            cacheZ = new int[1 << 2 * LARGE_BITS];
-            cacheCol = new ChunkColumn[1 << 2 * LARGE_BITS];
+        int bits = count >= HUGE_FROM ? HUGE_BITS : count >= LARGE_FROM ? LARGE_BITS : SMALL_BITS;
+        if (bits > cacheBits) {
+            cacheBits = bits;
+            cacheX = new int[1 << 2 * bits];
+            cacheZ = new int[1 << 2 * bits];
+            cacheCol = new ChunkColumn[1 << 2 * bits];
             cacheFilled = 0;
         }   // 캐시는 틱을 넘겨 쓴다 — 합치기(absorbFrom)·나누기(splitInto)·빌림·청크 내리기가 저마다 비운다
         java.util.function.LongPredicate zoneFrozen = null;

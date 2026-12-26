@@ -1700,7 +1700,11 @@ public abstract non-sealed class Entity implements Rider {
         double[] m = collide(dx, dy, dz);
         double mx = m[0], my = m[1], mz = m[2];
         double lenSqr = mx * mx + my * my + mz * mz;
-        if (lenSqr > 1.0E-7) setPos(x + mx, y + my, z + mz);
+        if (lenSqr > 1.0E-7) {
+            // 한 틱에 한 칸 넘게 떨어질 때 지나친 물·거미줄·덩굴도 낙하 거리를 끊는다
+            if (fallDistance != 0.0F && lenSqr >= 1.0 && org.domi.furnace.server.block.Clip.crossesFallResetting(level, x, y, z, x + mx, y + my, z + mz)) resetFallDistance();
+            setPos(x + mx, y + my, z + mz);
+        }
         boolean collX = !equalish(dx, mx), collZ = !equalish(dz, mz);
         horizontalCollision = collX || collZ;
         verticalCollision = dy != my;
@@ -2314,6 +2318,12 @@ public abstract non-sealed class Entity implements Rider {
 
     public boolean hasCustomName() { return entityData.get(DATA_CUSTOM_NAME) != null; }
 
+    /** 이 엔티티가 아이템으로 바뀔 때의 아이템 한 개(minecraft: 이름). 붙인 이름이 있으면 아이템도 그 이름을 갖는다. */
+    protected final ItemStack namedItem(String item) {
+        ItemStack s = new ItemStack(org.domi.furnace.server.item.ItemContext.id("minecraft:item", item), 1);
+        return hasCustomName() ? org.domi.furnace.server.item.ItemTools.with(s, "minecraft:custom_name", getCustomName().toJson()) : s;
+    }
+
     public org.domi.furnace.api.text.Text getCustomName() { return (org.domi.furnace.api.text.Text) entityData.get(DATA_CUSTOM_NAME); }
 
     /** setCustomName(null = 지움). */
@@ -2333,8 +2343,11 @@ public abstract non-sealed class Entity implements Rider {
     /** Entity.getName: 커스텀 이름, 없으면 종류 이름. */
     public org.domi.furnace.api.text.Text getName() {
         var n = getCustomName();
-        return n != null ? n : typeName(type);
+        return n != null ? n : typeText();
     }
+
+    /** Entity.getTypeName: 이름이 없을 때 쓰는 종류 이름. */
+    protected org.domi.furnace.api.text.Text typeText() { return typeName(type); }
 
     static org.domi.furnace.api.text.Text typeName(EntityType type) {
         String n = type.name();
@@ -2866,8 +2879,8 @@ public abstract non-sealed class Entity implements Rider {
 
     @Override public String typeName() { return type.name(); }
 
-    /** 선택자 name=: 커스텀 이름의 문자열. 없으면 null(종류 번역 이름 비교는 아직 없음). */
-    @Override public String selectorName() { return hasCustomName() ? getCustomName().getString() : null; }
+    /** 선택자 name=: 이름 문자열(커스텀 이름이 없으면 종류 이름, 예: Zombie). */
+    @Override public String selectorName() { return getName().getString(); }
 
     /** 바닐라 Entity.getDisplayName: 팀 서식(접두사·이름·접미사·색) + 엔티티 호버(show_entity: 종류·UUID·이름) + 삽입 텍스트(UUID). */
     @Override public org.domi.furnace.api.text.Text displayName() {

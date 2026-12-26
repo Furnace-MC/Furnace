@@ -561,6 +561,10 @@ public final class Region {
         o.observedPlayers = 0;
         dirtyChunks.addAll(o.dirtyChunks);
         o.dirtyChunks.clear();
+        autosaveEntityQueue = joinQueues(autosaveEntityQueue, o.autosaveEntityQueue);
+        autosaveChunkQueue = joinQueues(autosaveChunkQueue, o.autosaveChunkQueue);
+        o.autosaveEntityQueue = null;
+        o.autosaveChunkQueue = null;
         for (long k : o.evictGrace.keys()) evictGrace.put(k, o.evictGrace.get(k));
         o.evictGrace.clear();
         if (o.level != null) level().absorbFrom(o.level);
@@ -632,6 +636,27 @@ public final class Region {
             Region t = targetOf.apply(Regionizer.chunkKey(c.x(), c.z()));
             if (t != null) {
                 t.dirtyChunks.add(c);
+                it.remove();
+            }
+        }
+        // 하던 자동 저장도 청크를 따라간다 — 두고 가면 그 청크들은 다음 자동 저장(5분 뒤)까지 밀린다
+        if (autosaveEntityQueue != null) {
+            for (var it = autosaveEntityQueue.iterator(); it.hasNext(); ) {
+                Long k = it.next();
+                Region t = targetOf.apply(k);
+                if (t == null) continue;
+                if (t.autosaveEntityQueue == null) t.autosaveEntityQueue = new java.util.ArrayDeque<>();
+                t.autosaveEntityQueue.add(k);
+                it.remove();
+            }
+        }
+        if (autosaveChunkQueue != null) {
+            for (var it = autosaveChunkQueue.iterator(); it.hasNext(); ) {
+                ChunkPos c = it.next();
+                Region t = targetOf.apply(Regionizer.chunkKey(c.x(), c.z()));
+                if (t == null) continue;
+                if (t.autosaveChunkQueue == null) t.autosaveChunkQueue = new java.util.ArrayDeque<>();
+                t.autosaveChunkQueue.add(c);
                 it.remove();
             }
         }
@@ -917,7 +942,7 @@ public final class Region {
         if (col.freshlyGenerated()) {
             col.freshlyGenerated(false);
             try {
-                org.domi.furnace.server.entity.spawn.NaturalSpawner.spawnMobsForChunkGeneration(level(), cp.x(), cp.z(), level().worldSeed());
+                org.domi.furnace.server.entity.spawn.NaturalSpawner.spawnMobsForChunkGeneration(level(), cp.x(), cp.z(), level().worldSeed(), col.takeSpawnRandom());
             } catch (RuntimeException e) {
                 org.slf4j.LoggerFactory.getLogger(Region.class).warn(Lang.t("world.spawn-generated-failed", cp), e);
             }
@@ -1026,7 +1051,7 @@ public final class Region {
             if (fresh.freshlyGenerated()) {
                 fresh.freshlyGenerated(false);
                 try {
-                    org.domi.furnace.server.entity.spawn.NaturalSpawner.spawnMobsForChunkGeneration(lv, cx, cz, lv.worldSeed());
+                    org.domi.furnace.server.entity.spawn.NaturalSpawner.spawnMobsForChunkGeneration(lv, cx, cz, lv.worldSeed(), fresh.takeSpawnRandom());
                 } catch (RuntimeException e) {
                     org.slf4j.LoggerFactory.getLogger(Region.class).warn(Lang.t("world.spawn-regenerated-failed", cp), e);
                 }
@@ -1455,10 +1480,7 @@ public final class Region {
             if (!(atLeastOne && first) && world.ioBackedUp()) { autosaveChunkQueue = new java.util.ArrayDeque<>(dirtyChunks); return dirtyChunks.size(); }
             first = false;
             if (col != null && col.dirty()) {
-                writeChunkTicks(cp.x(), cp.z(), col, false);
-                if (level != null) level.settleLightForSave(cp.x(), cp.z());   // 빛 작업 모드: 밀린 빛을 끝낸 뒤 저장(끄면 아무것도 안 함)
-                world.saveChunkAsync(ChunkSnapshot.forSave(cp.x(), cp.z(), col), col);
-                col.clearDirty();
+                saveLoadedChunk(cp.x(), cp.z(), col);
             }
             dirtyChunks.remove(cp);
         }
@@ -1470,7 +1492,12 @@ public final class Region {
     private java.util.ArrayDeque<Long> autosaveEntityQueue;
     private java.util.ArrayDeque<ChunkPos> autosaveChunkQueue;
 
-    private void beginAutosave() {
+    /** 이번 자동 저장에서 아직 훑지 않은 청크 수(엔티티 쪽·블록 쪽 중 많은 것, 시험용). */
+    int autosavePending() {
+        return Math.max(autosaveEntityQueue == null ? 0 : autosaveEntityQueue.size(), autosaveChunkQueue == null ? 0 : autosaveChunkQueue.size());
+    }
+
+    void beginAutosave() {
         var io = world.ioPool();
         if (io != null) io.execute(org.domi.furnace.server.map.MapStore::saveDirty);   // 지도 데이터는 IO 풀에서(바뀐 것만)
         publishRaids();
@@ -1482,6 +1509,12 @@ public final class Region {
         world.logStorageOnce();
         autosaveEntityQueue = new java.util.ArrayDeque<>(present);
         autosaveChunkQueue = new java.util.ArrayDeque<>(dirtyChunks);
+    }
+
+    private static <T> java.util.ArrayDeque<T> joinQueues(java.util.ArrayDeque<T> a, java.util.ArrayDeque<T> b) {
+        if (a == null) return b;
+        if (b != null) a.addAll(b);
+        return a;
     }
 
     /** 이 틱의 저장 마감 시각 — 퇴출이 먼저 쓰고 남은 시간을 자동 저장이 쓴다(예산 하나를 공유). */
@@ -1506,13 +1539,12 @@ public final class Region {
         ChunkPos cp;
         while (autosaveChunkQueue != null && (cp = autosaveChunkQueue.poll()) != null) {
             ChunkColumn col = ownedChunk(cp.x(), cp.z());
-            if (world.ioBackedUp()) { autosaveChunkQueue.addFirst(cp); return; }   // 레인이 밀렸다 — 다음 틱에
+            boolean save = col != null && (col.dirty() || col.mirror() != null);
+            // 레인이 밀렸거나 월드 전체의 저장 속도(AutosavePace)를 채웠다 — 다음 틱에
+            if (world.ioBackedUp() || save && !world.autosaveTurn()) { autosaveChunkQueue.addFirst(cp); return; }
             if (col != null && col.mirror() != null) syncMirror(col, true);   // 저장 직전 맞춤 지점(N2b-4 — 플러그인이 섹션 배열에 넣은 것도 이 저장에)
             if (col != null && col.dirty()) {
-                writeChunkTicks(cp.x(), cp.z(), col, false);
-                if (level != null) level.settleLightForSave(cp.x(), cp.z());   // 빛 작업 모드: 밀린 빛을 끝낸 뒤 저장(끄면 아무것도 안 함)
-                world.saveChunkAsync(ChunkSnapshot.forSave(cp.x(), cp.z(), col), col);
-                col.clearDirty();
+                saveLoadedChunk(cp.x(), cp.z(), col);
             }
             dirtyChunks.remove(cp);
             if (System.nanoTime() > deadline) return;
@@ -1652,6 +1684,22 @@ public final class Region {
         return true;
     }
 
+    /** 올라와 있는 dirty 청크 하나의 저장본을 떠 IO 레인에 넣고 dirty 를 지운다. */
+    private void saveLoadedChunk(int cx, int cz, ChunkColumn col) {
+        writeChunkTicks(cx, cz, col, false);
+        if (level != null) level.settleLightForSave(cx, cz);   // 빛 작업 모드: 밀린 빛을 끝낸 뒤 저장(끄면 아무것도 안 함)
+        world.saveChunkAsync(ChunkSnapshot.forSave(cx, cz, col), col);
+        col.clearDirty();
+        // 저장본에 실은 예약 틱 목록을 청크에 남겨 두지 않는다 — 진짜 예약은 레벨에 있고 저장할 때마다 새로 쓴다. 남겨 두면 예약마다
+        // NBT 객체 여남은 개가 다음 저장까지 살아, 새로 만든 청크가 많은 서버는 자동 저장 뒤 메모리가 수백 MB 는다.
+        var extra = col.extraNbt();
+        if (level != null && extra != null) {
+            extra.tags().remove("block_ticks");
+            extra.tags().remove("fluid_ticks");
+            if (extra.tags().isEmpty()) col.extraNbt(null);
+        }
+    }
+
     /** 그 청크의 예약 틱을 청크 NBT(block_ticks·fluid_ticks)에 쓴다. 예약이 있었는가. remove 면 레벨에서 꺼낸다. */
     private boolean writeChunkTicks(int cx, int cz, ChunkColumn col, boolean remove) {
         if (level == null) return false;
@@ -1776,11 +1824,13 @@ public final class Region {
     private void syncPlayerPassengers() {
         for (Player p : players.values()) {
             var now = p.passengers();
-            if (now == p.sentPassengers) continue;
+            var was = p.sentPassengers;
+            if (now == was) continue;
             p.sentPassengers = now;
             var pkt = org.domi.furnace.server.net.protocol.play.SetPassengers.of(p);
             p.send(pkt);
             for (Player o : players.values()) if (o != p && o.tracked().containsKey(p.entityId())) o.send(pkt);
+            for (var r : was) if (r instanceof Player o && !now.contains(o)) o.resyncPosition();
         }
     }
 
@@ -2230,6 +2280,7 @@ public final class Region {
             if (m.teleport()) {
                 // 서버가 정한 자리: 뒤따르는 검증 패킷의 기준이 되도록 위치를 먼저 맞춘다(회전은 곧 드레인이 맞춘다)
                 p.applyMove(m.x(), m.y(), m.z(), p.yaw(), p.pitch(), p.onGround());
+                p.teleportApplied(m);
                 org.domi.furnace.server.entity.PlayerMoveValidator.teleported(p, m.x(), m.y(), m.z());
                 p.clearMoveEventBase();   // CraftBukkit teleport: lastPos 를 도착 자리로 — 다음 이동 패킷이 그 자리(와 그때 시선)를 기준으로 잡는다
             } else if (m.check() != null) {
@@ -2254,10 +2305,10 @@ public final class Region {
             double height = p.bbHeight();
             double eye = p.eyeY() - p.y();
             double dx = m.x() - prev.x(), dy = m.y() - prev.y(), dz = m.z() - prev.z();
-            int[] landingPos = probe.onPosLegacyPos(blocks, m.x(), m.y(), m.z(), m.onGround());
+            int[] landingPos = probe.onPosLegacyPos(blocks, m.x(), m.y(), m.z(), p.bbWidth(), m.onGround());
             int landingState = blocks.stateAt(landingPos[0], landingPos[1], landingPos[2]);
             String landing = landingState < 0 ? null : probe.nameOf(landingState);
-            boolean inWater = probe.inWater(blocks, m.x(), m.y(), m.z(), height);
+            boolean inWater = probe.inWater(blocks, m.x(), m.y(), m.z(), p.bbWidth(), height);
             boolean eyeInWater = probe.eyeInWater(blocks, m.x(), m.y(), m.z(), eye);
             String climbable = probe.climbable(blocks, m.x(), m.y(), m.z());
             boolean waterOnPath = dy < 0 && probe.waterOnPath(blocks, m.x(), prev.y(), m.y(), m.z());
@@ -2283,7 +2334,7 @@ public final class Region {
             }
             if (landed > 0.0f && level != null) {
                 // 바닐라 doCheckFallDamage → Block.fallOn(getOnPosLegacy 칸). 피해는 위 onMove 가 이미 처리했다
-                int[] at = probe.onPos(blocks, 0.2f, m.x(), m.y(), m.z(), m.onGround());
+                int[] at = probe.onPos(blocks, 0.2f, m.x(), m.y(), m.z(), p.bbWidth(), m.onGround());
                 var onPos = new org.domi.furnace.server.block.Pos(at[0], at[1], at[2]);
                 int state = level.getBlockState(onPos);
                 if (org.domi.furnace.server.block.types.FarmBlock.isFarmland(state)) {
@@ -2298,7 +2349,7 @@ public final class Region {
             }
             if (landed > 0.0f && level != null) {
                 // Entity.checkFallDamage: fallOn 뒤 HIT_GROUND 게임 이벤트. 맥락 블록은 지지 블록(getOnPos 1e-5 아래; 지지 블록이 없을 때 바닐라는 getOnPosLegacy 칸 — 여기선 발 밑 칸으로 근사)
-                int[] support = probe.onPos(blocks, 1.0E-5f, m.x(), m.y(), m.z(), m.onGround());
+                int[] support = probe.onPos(blocks, 1.0E-5f, m.x(), m.y(), m.z(), p.bbWidth(), m.onGround());
                 int hitState = blocks.stateAt(support[0], support[1], support[2]);
                 level.gameEvent(org.domi.furnace.server.world.gameevent.GameEvent.HIT_GROUND,
                         new org.domi.furnace.server.entity.Vec3(m.x(), m.y(), m.z()),
@@ -2327,9 +2378,7 @@ public final class Region {
     private void touchEntities(Player p) {
         if (level == null || level.entities().isEmpty()) return;
         if (p.vitals().health() <= 0.0F || p.gameMode() == GameMode.SPECTATOR) return;
-        double h = p.bbHeight();
-        var box = new org.domi.furnace.server.entity.AABB(p.x() - 0.3, p.y(), p.z() - 0.3, p.x() + 0.3, p.y() + h, p.z() + 0.3)
-                .inflate(1.0, 0.5, 1.0);
+        var box = p.boundingBox().inflate(1.0, 0.5, 1.0);
         for (var e : level.getEntities(null, box, null)) {
             if (!e.isRemoved()) e.playerTouch(p);
         }
@@ -2385,9 +2434,10 @@ public final class Region {
         if (players.isEmpty()) return 0;
         org.domi.furnace.server.block.BlockBehaviors.ofBlock(0);   // 무작위 틱 표를 섹션에 건다
         int n = 0;
+        int near = collectSpawnCenters();
         for (long key : present.snapshot()) {
             int cx = Regionizer.chunkX(key), cz = Regionizer.chunkZ(key);
-            if (!closeToPlayer(cx, cz, NATURAL_SPAWN_RANGE)) continue;
+            if (!closeToSpawnCenter(cx, cz, near)) continue;
             ChunkColumn col = cachedChunk(cx, cz);
             if (col == null || !naturalSpawningAllowed(cx, cz) || readyLevel(cx, cz) < 3) continue;   // 바닐라: 엔티티 틱 단계에 오른 청크만
             if (zones != null && zones.frozenAt(cx, cz)) continue;   // 얼린 틱 구역: /tick freeze 처럼 tickChunks 를 통째로 건너뛴다(inhabitedTime 도)
@@ -2742,14 +2792,30 @@ public final class Region {
         return false;
     }
 
-    private boolean closeToPlayer(int cx, int cz, int chunkRange) {
-        double mx = cx * 16 + 8, mz = cz * 16 + 8;
+    /** 자연 스폰 범위의 가운데가 되는 플레이어들의 x·z(번갈아). 있는 청크마다 모든 플레이어를 견주므로 틱에 한 번 모아 둔다. */
+    private double[] spawnCenters = new double[16];
+
+    /** 돌려주는 값: 가운데 수. */
+    private int collectSpawnCenters() {
+        if (spawnCenters.length < players.size() * 2) spawnCenters = new double[players.size() * 4];
+        int n = 0;
         for (Player p : players.values()) {
             if (p.chunkUntracked() || p.gameMode() == GameMode.SPECTATOR) continue;   // anyPlayerCloseEnoughForSpawning 은 playerMap(추적 중인 플레이어)만 본다
-            int pcx = (int) Math.floor(p.x()) >> 4, pcz = (int) Math.floor(p.z()) >> 4;
-            if (Math.max(Math.abs(pcx - cx), Math.abs(pcz - cz)) > chunkRange) continue;
-            double dx = mx - p.x(), dz = mz - p.z();
-            if (dx * dx + dz * dz < 16384.0) return true;
+            spawnCenters[2 * n] = p.x();
+            spawnCenters[2 * n++ + 1] = p.z();
+        }
+        return n;
+    }
+
+    /** 모아 둔 플레이어 하나가 체비셰프 {@link #NATURAL_SPAWN_RANGE} 청크 안이고 청크 중심에서 128 블록 안인가. */
+    private boolean closeToSpawnCenter(int cx, int cz, int centers) {
+        double[] c = spawnCenters;
+        double mx = cx * 16 + 8, mz = cz * 16 + 8;
+        for (int i = 0; i < centers; i++) {
+            double px = c[2 * i], pz = c[2 * i + 1], dx = mx - px, dz = mz - pz;
+            if (!(dx * dx + dz * dz < 16384.0)) continue;
+            int pcx = (int) Math.floor(px) >> 4, pcz = (int) Math.floor(pz) >> 4;
+            if (Math.max(Math.abs(pcx - cx), Math.abs(pcz - cz)) <= NATURAL_SPAWN_RANGE) return true;
         }
         return false;
     }
@@ -2828,7 +2894,7 @@ public final class Region {
         level().ackBlockChangesUpTo(p, seq);
         if (!players.containsKey(p.entityId())) return;
         var actor = breakerActor(p);
-        if (actor.itemInHand(hand).isEmpty()) return;
+        if (actor.itemInHand(hand).isEmpty() || !org.domi.furnace.server.data.FeatureFlags.stackEnabled(actor.itemInHand(hand))) return;
         if (p.itemHold != null) return;   // 플러그인 동작으로 오래 쓰는 중: 사용 중 표시가 클라이언트에 닿기 전에 되풀이해 보낸 클릭
         if (p.followsBehaviorUse(hand, true)) {   // 플러그인 동작이 받아들인 클릭에 딸려 온 패킷
             org.domi.furnace.server.plugin.ClientResync.hand(p, hand);
@@ -3346,7 +3412,7 @@ public final class Region {
     private boolean onSoulSpeedBlock(Player p) {
         PlayerProbe probe = world.probe();
         if (probe == null) return false;
-        int[] o = probe.onPos(blocks, 0.500001F, p.x(), p.y(), p.z(), p.onGround());
+        int[] o = probe.onPos(blocks, 0.500001F, p.x(), p.y(), p.z(), p.bbWidth(), p.onGround());
         int st = blocks.stateAt(o[0], o[1], o[2]);
         return st >= 0 && org.domi.furnace.server.block.B.isTag(st, "minecraft:soul_speed_blocks");
     }
@@ -3386,6 +3452,7 @@ public final class Region {
         if (!removedBefore && p.vitals().removedAfterDeath()) {
             p.dropPassengersOnRemoval();   // Entity.setRemoved: 위에 탄 것이 내린다
             world.playerRemovedFromLevel(p, true);
+            if (level != null && p.chunkUntracked()) level.playerUntracked(p);
             p.worldKnown(null, world.levelServices().gameEvents());
         }
     }
@@ -3452,11 +3519,11 @@ public final class Region {
             // Entity.isInWall: 관전자(noPhysics)는 아니다. getBlockStateOnLegacy: 받침 블록 방식의 0.2 아래 칸(tryAddFrost)
             boolean inWall = level != null && p.gameMode() != GameMode.SPECTATOR
                     && org.domi.furnace.server.entity.LivingEntity.isInWall(level, x, p.eyeY(), z, p.bbWidth());
-            int legacy = probe.onPosLegacyState(blocks, x, y, z, p.onGround());
+            int legacy = probe.onPosLegacyState(blocks, x, y, z, p.bbWidth(), p.onGround());
             boolean groundNotAir = legacy >= 0 && !org.domi.furnace.server.block.B.isAir(legacy);
-            s = new PlayerVitals.Surroundings(true, probe.inWater(blocks, x, y, z, height),
+            s = new PlayerVitals.Surroundings(true, probe.inWater(blocks, x, y, z, p.bbWidth(), height),
                     probe.eyeInWater(blocks, x, y, z, eye), probe.eyeInBubbleColumn(blocks, x, y, z, eye),
-                    probe.climbable(blocks, x, y, z), probe.stuckInBlock(blocks, x, y, z, height), world.dimensionType().minY(),
+                    probe.climbable(blocks, x, y, z), probe.stuckInBlock(blocks, x, y, z, p.bbWidth(), height), world.dimensionType().minY(),
                     inWall, p.inPowderSnowThisTick(), groundNotAir);
         }
         return s;
@@ -3611,8 +3678,7 @@ public final class Region {
 
     private boolean checkInsidePortals(Player p) {
         if (!canTriggerPortals(p)) return false;
-        double h = p.bbHeight();
-        var box = new org.domi.furnace.server.entity.AABB(p.x() - 0.3, p.y(), p.z() - 0.3, p.x() + 0.3, p.y() + h, p.z() + 0.3);
+        var box = p.boundingBox();
         int x0 = (int) Math.floor(box.minX() + 1.0E-7), x1 = (int) Math.floor(box.maxX() - 1.0E-7);
         int y0 = (int) Math.floor(box.minY() + 1.0E-7), y1 = (int) Math.floor(box.maxY() - 1.0E-7);
         int z0 = (int) Math.floor(box.minZ() + 1.0E-7), z1 = (int) Math.floor(box.maxZ() - 1.0E-7);

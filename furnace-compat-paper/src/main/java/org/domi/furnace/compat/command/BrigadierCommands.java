@@ -173,7 +173,10 @@ public final class BrigadierCommands implements Commands, CompatRegistrar<Lifecy
         RootCommandNode<CommandSourceStack> root = getDispatcher().getRoot();
         String name = node.getLiteral();
         CommandRegistry.RootKind kind = registry().rootKind(name);
-        if (kind == CommandRegistry.RootKind.VANILLA) override = true;
+        if (kind == CommandRegistry.RootKind.VANILLA) {
+            if (org.domi.furnace.api.internal.PaperServerCommands.NAMES.contains(name)) return false;   // Paper 는 서버 명령이 남는다
+            override = true;
+        }
         if (kind == CommandRegistry.RootKind.NONE || override) {
             if (override && kind != CommandRegistry.RootKind.NONE) {
                 registry().removeRoot(owner(), name);
@@ -291,13 +294,13 @@ public final class BrigadierCommands implements Commands, CompatRegistrar<Lifecy
 
     private FurnacePlugin owner() {
         if (registering != null) return registering;
-        if (nms) {
-            // Paper 의 바닐라 디스패처에는 주인이 없다 — Furnace 는 부른 플러그인에 묶어 그 플러그인이 꺼지면 같이 내린다
+        if (nms || currentContext == null) {
+            // Paper 의 바닐라 디스패처에는 주인이 없다 — Furnace 는 부른 플러그인에 묶어 그 플러그인이 꺼지면 같이 내린다.
+            // 처리기에서 얻은 dispatcher 를 들고 있다가 나중에 직접 붙이는 플러그인도 같다(Paper ApiMirrorRootNode 는 언제든 받는다)
             FurnacePlugin caller = callerPlugin();
             if (caller == null) throw new IllegalStateException("Commands can only be added to the server command dispatcher from a plugin");
             return caller;
         }
-        if (currentContext == null) throw new IllegalStateException("No lifecycle owner context is set");
         return pluginOf(currentContext.getPluginMeta().getName());
     }
 

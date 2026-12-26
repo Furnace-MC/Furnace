@@ -617,7 +617,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     public void positionRider(Rider r) {
         if (!hasPassenger(r)) return;
         // LivingEntity.getPassengerRidingPosition: 지금 자세의 몸 크기 × 크기 배율. 플레이어 자세에는 승객 부착점이 따로 없어 (0, 높이, 0)
-        double top = bbHeight() * PlayerAttributes.value(this, org.domi.furnace.server.attribute.Attribute.SCALE);
+        double top = bbHeight();
         Vec3 off = r.vehicleAttachmentPoint(this);
         r.setRidingPos(x - off.x(), y + top - off.y(), z - off.z());
     }
@@ -712,7 +712,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     @Override public boolean canRide(Rider v) { return !sneaking && boardingCooldown <= 0; }
 
     /** Player 의 탈것 부착점(0, 0.6, 0). */
-    @Override public Vec3 vehicleAttachmentPoint(Rider v) { return EntityAttachments.rotate(EntityAttachments.PLAYER_VEHICLE, yaw); }
+    @Override public Vec3 vehicleAttachmentPoint(Rider v) { return EntityAttachments.rotate(EntityAttachments.PLAYER_VEHICLE, yaw).scale(scale); }
 
     /** positionRider 가 플레이어를 옮긴다(region 스레드). 클라이언트는 탈것에 맞춰 스스로 그리므로 보내지 않는다. */
     @Override
@@ -723,17 +723,15 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     }
 
     /**
-     * ServerPlayer.startRiding. 플레이어 위에 타면 바닐라처럼 그 자리에서 탈것 위로 옮기고 보정 텔레포트를 보낸 뒤 탈것의 상태 효과를 알린다
-     * (엔티티 탈것은 다음 탑승 틱이 자리를 맞추고, 효과는 추적기가 보는 사람 모두에게 이미 보낸다).
+     * ServerPlayer.startRiding. 바닐라처럼 그 자리에서 탈것 위로 옮기고 보정 텔레포트를 보낸다. 플레이어 위에 타면 탈것의 상태 효과도 알린다
+     * (엔티티 탈것의 효과는 추적기가 보는 사람 모두에게 이미 보낸다).
      */
     @Override
     public boolean startRiding(Rider v, boolean force) {
         if (!Entity.mount(this, v, force)) return false;
-        if (v instanceof Player vp) {
-            vp.positionRider(this);
-            correctTo(x, y, z, yaw, pitch);
-            for (var pkt : vp.vitals().effectPackets()) send(pkt);
-        }
+        v.positionRider(this);
+        correctTo(x, y, z, yaw, pitch);
+        if (v instanceof Player vp) for (var pkt : vp.vitals().effectPackets()) send(pkt);
         return true;
     }
 
@@ -749,21 +747,46 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
 
     @Override public void setDismountReason(org.domi.furnace.api.event.entity.DismountReason reason) { dismountReason = reason; }
 
-    /** ServerPlayer.stopRiding → LivingEntity.dismountVehicle → ServerPlayer.dismountTo(연결이 순간이동시킨다). */
+    private static final double[] DISMOUNTING = new double[0];
+    /** 내림 이벤트 동안만 non-null: 그사이 요청된 보정 텔레포트 목적지(없으면 {@link #DISMOUNTING}). region 스레드 전용. */
+    private double[] dismountCorrection;
+
+    /**
+     * ServerPlayer.stopRiding → LivingEntity.dismountVehicle → ServerPlayer.dismountTo: 내릴 자리로 옮기기만 한다. 클라이언트에는 탈것의 승객 목록이
+     * 바뀐 것을 알린 바로 뒤에 {@link #resyncPosition} 이 지금 자리를 보낸다(ServerEntity.sendChanges).
+     */
     @Override
     public void stopRiding() {
         Rider v = vehicle;
-        Entity.unlinkVehicle(this);
+        double[] before = dismountCorrection;
+        dismountCorrection = DISMOUNTING;
+        double[] moved;
+        try {
+            Entity.unlinkVehicle(this);
+        } finally {
+            moved = dismountCorrection;
+            dismountCorrection = before;
+        }
         if (v == null || v == vehicle) return;
         if (v instanceof Player vp) {
-            // 내린 사람에게 먼저 알린다 — 클라이언트가 아직 탄 줄 알면 아래 텔레포트한 자리를 탈것 위로 되돌린다. 나머지 보는 사람은 틱 끝(Region.syncPlayerPassengers)
-            send(org.domi.furnace.server.net.protocol.play.SetPassengers.of(vp));
             for (var e : vp.vitals().activeEffects()) send(new org.domi.furnace.server.net.protocol.play.RemoveMobEffect(vp.entityId(), e.effect().registryId()));
         }
         Vec3 p = Entity.dismountSpot(this, v);
+        // 내림 이벤트에서 플러그인이 플레이어를 옮기고 탈것을 지웠으면(GSit) 바닐라처럼 옮긴 자리에서 내린다 — 보정 텔레포트는 연결 스레드가 나중에 반영한다
+        if (moved != DISMOUNTING && v.isRemoved()) p = new Vec3(moved[0], Math.max(moved[1], v.y()), moved[2]);
         pending = null;
         setRidingPos(p.x(), p.y(), p.z());
-        if (!isDisconnected()) teleportTo(p.x(), p.y(), p.z());   // 함께 끊겼으면(서버 종료) 보낼 연결이 없다
+        // 내림 이벤트에서 옮긴 것보다 내릴 자리가 나중이다 — 아직 반영되지 않은 그 텔레포트를 내릴 자리로 덮는다
+        if (moved != DISMOUNTING && !isDisconnected()) teleportTo(p.x(), p.y(), p.z());
+    }
+
+    /**
+     * 내린 뒤 클라이언트를 서버의 지금 자리로 맞춘다. 연결 스레드가 앞서 맡은 텔레포트를 끝낸 뒤에 자리를 정한다 — 내리면서 명령으로 옮긴 플레이어를
+     * 내린 자리로 되돌리지 않는다.
+     */
+    public void resyncPosition() {
+        var t = teleporter;
+        if (t != null && !isDisconnected()) t.accept(new double[0]);
     }
 
     /**
@@ -800,6 +823,8 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     private boolean inPowderSnowThisTick;
 
     public boolean inPowderSnowThisTick() { return inPowderSnowThisTick; }
+
+    void setInPowderSnowTick() { inPowderSnowThisTick = true; }
 
     public void resetInPowderSnowTick() { inPowderSnowThisTick = false; }
 
@@ -1424,6 +1449,24 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
 
     /** 바닐라 enteredNetherPosition: 오버월드에서 네더로 들어갈 때의 오버월드 위치(nether_travel 거리 기준). 아니면 null. */
     public volatile double[] enteredNetherPosition;
+
+    /** ServerPlayer.addAdditionalSaveData 의 enteredNetherPosition(있을 때만). */
+    public void saveEnteredNether(org.domi.furnace.server.net.io.nbt.NbtCompound out) {
+        double[] at = enteredNetherPosition;
+        if (at == null) return;
+        var t = new org.domi.furnace.server.net.io.nbt.NbtCompound();
+        t.putDouble("x", at[0]);
+        t.putDouble("y", at[1]);
+        t.putDouble("z", at[2]);
+        out.putCompound("enteredNetherPosition", t);
+    }
+
+    /** readAdditionalSaveData: 칸이 없으면 지금 값을 그대로 둔다. */
+    public void loadEnteredNether(org.domi.furnace.server.net.io.nbt.NbtCompound in) {
+        if (in.tags().get("enteredNetherPosition") instanceof org.domi.furnace.server.net.io.nbt.NbtCompound t) {
+            enteredNetherPosition = new double[] {t.getDouble("x"), t.getDouble("y"), t.getDouble("z")};
+        }
+    }
     /** PlayerDeathEvent 처리기가 도는 중(사망 처리의 뒷부분이 아직 남았다) — 그 안의 되살리기는 사망 처리 뒤로 미룬다. */
     public volatile boolean inDeathEvent;
 
@@ -1504,8 +1547,8 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
 
     @Override public int id() { return entityId(); }
 
-    /** 눈 높이: 잠(SLEEPING_DIMENSIONS) 0.2, 웅크림 1.27, 서기 1.62. */
-    @Override public double eyeY() { return y + (fallFlying ? 0.4 : sleepingPos != null ? 0.2 : isSwimPose() || autoSpinAttackTicks > 0 ? 0.4 : isCrouchPose() ? 1.27 : 1.62); }
+    /** Entity.getEyeY: 발 + 자세의 눈높이(float). */
+    @Override public double eyeY() { return y + eyeHeight(); }
 
     /**
      * 서버가 계산하는 자세(Player.updatePlayerPose) — 소유 region 이 매 틱 정한다.
@@ -1519,12 +1562,20 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     private boolean isCrouchPose() { return sneaking || forcedCrouch; }
 
     /** 바닐라 getEyeHeight(Player.POSES 의 눈높이, float): 죽는 중(DYING) 1.62, 겉날개·수영·회전 공격 0.4, 잠 0.2, 웅크림 1.27, 서기 1.62. */
-    public float eyeHeight() { return vitals.isDeadOrDying() ? 1.62F : fallFlying ? 0.4F : sleepingPos != null ? 0.2F : isSwimPose() || autoSpinAttackTicks > 0 ? 0.4F : isCrouchPose() ? 1.27F : 1.62F; }
+    public float eyeHeight() { return vitals.isDeadOrDying() ? 1.62F : sleepingPos != null && !fallFlying ? 0.2F : (isLowPose() ? 0.4F : isCrouchPose() ? 1.27F : 1.62F) * scale; }
 
-    @Override public float bbWidth() { return vitals.isDeadOrDying() ? 0.2F : fallFlying ? 0.6F : sleepingPos != null ? 0.2F : 0.6F; }
+    /** 키 0.6·눈 0.4 인 자세(겉날개·수영·기어가기·회전 공격). */
+    private boolean isLowPose() { return fallFlying || isSwimPose() || autoSpinAttackTicks > 0; }
 
-    /** 자세 크기(Player.POSES): 죽는 중(DYING, 바닐라 die 가 자세를 바꿈) 0.2×0.2, 겉날개 0.6×0.6(눈 0.4), 잠 0.2, 웅크림 1.5, 서기 1.8. */
-    @Override public float bbHeight() { return vitals.isDeadOrDying() ? 0.2F : fallFlying ? 0.6F : sleepingPos != null ? 0.2F : isSwimPose() || autoSpinAttackTicks > 0 ? 0.6F : isCrouchPose() ? 1.5F : 1.8F; }
+    /** LivingEntity.appliedScale: 크기(SCALE) 속성을 몸에 반영한 값 — 틱 끝의 {@link #syncAttributes} 가 갱신한다. */
+    private volatile float scale = 1.0F;
+
+    public float scale() { return scale; }
+
+    @Override public float bbWidth() { return vitals.isDeadOrDying() || sleepingPos != null && !fallFlying ? 0.2F : 0.6F * scale; }
+
+    /** 자세 크기(Player.POSES): 죽는 중(DYING, 바닐라 die 가 자세를 바꿈)과 잠은 0.2×0.2 고정, 겉날개·수영 0.6×0.6, 웅크림 1.5, 서기 1.8 은 크기 속성을 곱한다. */
+    @Override public float bbHeight() { return vitals.isDeadOrDying() || sleepingPos != null && !fallFlying ? 0.2F : (isLowPose() ? 0.6F : isCrouchPose() ? 1.5F : 1.8F) * scale; }
 
     @Override
     public AABB boundingBox() {
@@ -2356,7 +2407,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
 
     public void timeEntitySatOnShoulder(long t) { synchronized (shoulderLock) { timeEntitySatOnShoulder = t; } }
 
-    private static boolean shoulderDiffers(org.domi.furnace.server.net.io.nbt.NbtCompound a, org.domi.furnace.server.net.io.nbt.NbtCompound b) {
+    public static boolean shoulderDiffers(org.domi.furnace.server.net.io.nbt.NbtCompound a, org.domi.furnace.server.net.io.nbt.NbtCompound b) {
         boolean ea = a == null || a.tags().isEmpty(), eb = b == null || b.tags().isEmpty();
         return !(ea && eb) && a != b;
     }
@@ -2386,6 +2437,10 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
 
     /** ServerPlayer.updateOptions: 스킨 부위 비트와 주 손(0 왼손, 1 오른손). */
     public void setMainArm(int arm) { mainArm = (byte) (arm == 0 ? 0 : 1); }
+    public byte skinParts() { return skinParts; }
+    public void setSkinParts(int parts) { skinParts = (byte) parts; }
+    /** 플러그인의 entityData 어깨 칸 쓰기(Paper 처럼 값만 바꾼다 — 비우면 어깨의 앵무새는 되돌아오지 않는다). */
+    public void nmsShoulder(boolean left, org.domi.furnace.server.net.io.nbt.NbtCompound t) { if (left) setShoulderLeft(t); else setShoulderRight(t); }
 
     public void clientOptions(int skinParts, int mainArm) {
         this.skinParts = (byte) skinParts;
@@ -2486,14 +2541,15 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
         };
     }
 
-    /** collectEquipmentChanges: 지난번과 다른(ItemStack.matches 아님) 칸들. 없으면 null. */
-    java.util.List<org.domi.furnace.server.net.protocol.play.SetEquipment.Entry> equipmentChanges() {
+    /** collectEquipmentChanges: 지난번과 다른(ItemStack.matches 아님) 칸들. 없으면 null. lasts 에는 같은 순서로 옛 아이템을 담는다. */
+    java.util.List<org.domi.furnace.server.net.protocol.play.SetEquipment.Entry> equipmentChanges(java.util.List<ItemStack> lasts) {
         java.util.List<org.domi.furnace.server.net.protocol.play.SetEquipment.Entry> out = null;
         for (EquipmentSlot slot : EquipmentSlot.values()) {
             ItemStack cur = equipment(slot), last = lastEquipment[slot.ordinal()];
             if (cur.equals(last) || cur.isEmpty() && last.isEmpty()) continue;
             if (out == null) out = new java.util.ArrayList<>();
             out.add(new org.domi.furnace.server.net.protocol.play.SetEquipment.Entry(slot, cur));
+            lasts.add(last);
             lastEquipment[slot.ordinal()] = cur;
             int armor = slot == EquipmentSlot.HEAD ? 0 : slot == EquipmentSlot.CHEST ? 1 : slot == EquipmentSlot.LEGS ? 2 : slot == EquipmentSlot.FEET ? 3 : -1;
             if (armor >= 0) gameEvents().playerArmorChange(this, armor, last, cur);   // Paper PlayerArmorChangeEvent(collectEquipmentChanges 안, 방어구 칸만)
@@ -2503,10 +2559,12 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
 
     /** 바뀐 장비를 보는 사람에게(본인 제외 — 바닐라 ChunkMap.broadcast). */
     public void syncEquipment() {
-        var changes = equipmentChanges();
+        var lasts = new java.util.ArrayList<ItemStack>(2);
+        var changes = equipmentChanges(lasts);
         if (changes != null) {
             pairingEquipmentSnap = buildPairingEquipment();
-            vitals.broadcastToTrackers(new org.domi.furnace.server.net.protocol.play.SetEquipment(entityId, changes));
+            if (LivingEntity.takeHandSwap(changes, lasts)) vitals.broadcastToTrackers(new org.domi.furnace.server.net.protocol.play.EntityEvent(entityId, LivingEntity.HAND_SWAP_EVENT));
+            if (!changes.isEmpty()) vitals.broadcastToTrackers(new org.domi.furnace.server.net.protocol.play.SetEquipment(entityId, changes));
         }
         syncAttributes();
     }
@@ -2610,6 +2668,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
             attributeInputsKnown = true;
             reconcileModifiers(map, effects, sprint);
         }
+        scale = (float) map.get(org.domi.furnace.server.attribute.Attribute.SCALE).value();
         pushVitalsInputs(map, effects);
         refreshAttributesSave(map, effects);
         attributeView = map.snapshot();   // 버전이 같으면 이전 것 그대로
@@ -3260,8 +3319,18 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     }
 
     public void pushTeleport(double x, double y, double z) {
-        moves.add(new MoveSample(x, y, z, false, true));
+        var m = new MoveSample(x, y, z, false, true);
+        unappliedTeleport.set(m);
+        moves.add(m);
     }
+
+    /** 연결이 넣었지만 region 이 아직 서버 위치에 쓰지 않은 마지막 텔레포트(꺼내서 쓰는 중인 것도 남는다). */
+    private final java.util.concurrent.atomic.AtomicReference<MoveSample> unappliedTeleport = new java.util.concurrent.atomic.AtomicReference<>();
+
+    public MoveSample unappliedTeleport() { return unappliedTeleport.get(); }
+
+    /** region: 이 텔레포트를 서버 위치에 썼다. */
+    public void teleportApplied(MoveSample m) { unappliedTeleport.compareAndSet(m, null); }
 
     // region 전용: 마지막으로 처리한 이동 샘플(낙하·소모 계산의 기준점). null = 아직 없음.
     private MoveSample moveAnchor;
@@ -3288,6 +3357,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
     /** 이동 대기열을 비운다. 서버가 위치를 정하는 텔레포트의 첫 단계라, 검증이 정한 되돌림 대기(moveRejectHold)도 여기서 푼다. */
     public void clearMoves() {
         moves.clear();
+        unappliedTeleport.set(null);
         moveRejectHold = false;
     }
 
@@ -3592,6 +3662,34 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
         }
         if (wakeThen(() -> teleportTo0(x, y, z))) return;
         teleportTo0(x, y, z);
+    }
+
+    /**
+     * /tp 의 같은 차원 순간이동(바닐라 ServerGamePacketListenerImpl.teleport(…, Set&lt;RelativeMovement&gt;)): x·y·z·yaw·pitch 는 목적지 값이고 rel
+     * (Entity.TP_RELATIVE_* 비트)의 축은 지금 값과의 차이를 상대 깃발과 함께 보낸다. PlayerTeleportEvent(COMMAND)를 거치고, 처리기가 목적지를
+     * 바꾸면 절대 보정으로 간다. 소유 스레드 전용.
+     */
+    public void commandTeleport(double x, double y, double z, float yaw, float pitch, int rel) {
+        if (rel == 0) {
+            teleportTo(x, y, z, yaw, pitch, "COMMAND");
+            return;
+        }
+        var requested = new org.domi.furnace.server.plugin.GameEvents.TeleportTarget(dimension(), x, y, z, yaw, pitch);
+        var t = requested;
+        if (x != x() || y != y() || z != z() || yaw != yaw() || pitch != pitch()) {
+            t = vitals().env().gameEvents().playerTeleportTarget(this, dimension(), x, y, z, yaw, pitch, "COMMAND", rel);
+        }
+        if (!requested.equals(t)) {
+            arriveAfterEvent(t);
+            return;
+        }
+        Runnable go = () -> relativeCorrectTo(
+                (rel & org.domi.furnace.api.entity.Entity.TP_RELATIVE_X) != 0 ? x - x() : x,
+                (rel & org.domi.furnace.api.entity.Entity.TP_RELATIVE_Y) != 0 ? y - y() : y,
+                (rel & org.domi.furnace.api.entity.Entity.TP_RELATIVE_Z) != 0 ? z - z() : z,
+                (rel & org.domi.furnace.api.entity.Entity.TP_RELATIVE_YAW) != 0 ? yaw - yaw() : yaw,
+                (rel & org.domi.furnace.api.entity.Entity.TP_RELATIVE_PITCH) != 0 ? pitch - pitch() : pitch, rel);
+        if (!wakeThen(go)) go.run();
     }
 
     /**
@@ -3943,6 +4041,7 @@ public sealed class Player implements Targetable, Rider, org.domi.furnace.server
 
     /** 서버 보정 텔레포트(이동 검증 되돌림 등) — 플러그인 이벤트를 거치지 않는다(취소되면 클라이언트와 위치가 영구히 어긋난다). */
     public void correctTo(double x, double y, double z, float yaw, float pitch) {
+        if (dismountCorrection != null) dismountCorrection = new double[] {x, y, z};
         var t = teleporter;
         if (t != null) t.accept(new double[] {x, y, z, yaw, pitch});
     }

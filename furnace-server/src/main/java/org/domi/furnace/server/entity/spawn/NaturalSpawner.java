@@ -7,10 +7,7 @@ package org.domi.furnace.server.entity.spawn;
 
 import org.domi.furnace.server.i18n.Lang;
 import java.util.ArrayList;
-import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Predicate;
 import org.domi.furnace.server.block.B;
 import org.domi.furnace.server.block.ChunkLevel;
@@ -38,9 +35,11 @@ public final class NaturalSpawner {
 
     public static final class SpawnState {
         private final int spawnableChunkCount;
-        private final EnumMap<MobCategory, Integer> counts = new EnumMap<>(MobCategory.class);
+        private static final int CATEGORIES = MobCategory.values().length;
+        private final int[] counts = new int[CATEGORIES];
         private final List<double[]> charges = new ArrayList<>();   // {x, y, z, charge}
-        private final Map<Player, EnumMap<MobCategory, Integer>> playerCounts = new HashMap<>();
+        /** 플레이어(players 의 자리) × 종류 → 근처 몹 수. 청크·종류마다 모든 플레이어를 보므로 해시 표 대신 배열로 둔다. */
+        private final int[] playerCounts;
         private final List<Player> players;
         /** 이 틱의 스폰 정책(바닐라면 VANILLA) — 상한은 틱 시작에 한 번 풀어 둔다. */
         private final SpawnPolicyState policy;
@@ -57,6 +56,7 @@ public final class NaturalSpawner {
         SpawnState(int spawnableChunkCount, List<Player> players, WorldSpawnPolicy policyHolder) {
             this.spawnableChunkCount = spawnableChunkCount;
             this.players = players;
+            this.playerCounts = new int[players.size() * CATEGORIES];
             this.policyHolder = policyHolder;
             this.policy = policyHolder == null ? SpawnPolicyState.VANILLA : policyHolder.state();
             this.capNow = policy.resolvedCaps();
@@ -72,25 +72,25 @@ public final class NaturalSpawner {
         }
 
         void addMobToLocalCaps(int cx, int cz, MobCategory cat) {
-            for (Player p : players) {
-                if (near(p, cx, cz)) playerCounts.computeIfAbsent(p, k -> new EnumMap<>(MobCategory.class)).merge(cat, 1, Integer::sum);
+            for (int i = 0, n = players.size(); i < n; i++) {
+                if (near(players.get(i), cx, cz)) playerCounts[i * CATEGORIES + cat.ordinal()]++;
             }
         }
 
         private boolean localCanSpawn(MobCategory cat, int cx, int cz) {
-            for (Player p : players) {
+            for (int i = 0, n = players.size(); i < n; i++) {
+                Player p = players.get(i);
                 if (!near(p, cx, cz)) continue;
                 int cap = policy.hasPerPlayer() ? policy.playerCap(p.uuid(), cat) : playerCapNow[cat.ordinal()];
                 if (cap <= 0) continue;   // 정책: 상한 0 이면 이 플레이어 근처는 새로 스폰하지 않는다(바닐라 상수는 늘 양수)
-                var m = playerCounts.get(p);
-                if (m == null || m.getOrDefault(cat, 0) < cap) return true;
+                if (playerCounts[i * CATEGORIES + cat.ordinal()] < cap) return true;
             }
             return false;
         }
 
         boolean canSpawnForCategory(MobCategory cat, int cx, int cz) {
             int limit = (int) ((long) capNow[cat.ordinal()] * spawnableChunkCount / MAGIC_NUMBER);
-            return counts.getOrDefault(cat, 0) < limit && localCanSpawn(cat, cx, cz);
+            return counts[cat.ordinal()] < limit && localCanSpawn(cat, cx, cz);
         }
 
         /**
@@ -130,7 +130,7 @@ public final class NaturalSpawner {
         boolean canSpawn(String type, Pos pos, ChunkLevel level, int cx, int cz) {
             lastPos = pos;
             lastType = type;
-            BiomeSpawns.SpawnCost cost = BiomeSpawns.cost(spawnChunkBiome(level, cx, cz, pos), type);
+            BiomeSpawns.SpawnCost cost = BiomeSpawns.mayHaveCost(type) ? BiomeSpawns.cost(spawnChunkBiome(level, cx, cz, pos), type) : null;
             if (cost == null) {
                 lastCharge = 0.0;
                 return true;
@@ -161,12 +161,12 @@ public final class NaturalSpawner {
             if (pos.equals(lastPos) && type.equals(lastType)) {
                 charge = lastCharge;
             } else {
-                BiomeSpawns.SpawnCost cost = BiomeSpawns.cost(spawnChunkBiome(level, cx, cz, pos), type);
+                BiomeSpawns.SpawnCost cost = BiomeSpawns.mayHaveCost(type) ? BiomeSpawns.cost(spawnChunkBiome(level, cx, cz, pos), type) : null;
                 charge = cost == null ? 0.0 : cost.charge();
             }
             addCharge(pos, charge);
             MobCategory cat = EntityMeta.category(type);
-            counts.merge(cat, 1, Integer::sum);
+            counts[cat.ordinal()]++;
             addMobToLocalCaps(pos.x() >> 4, pos.z() >> 4, cat);
         }
     }
@@ -206,10 +206,11 @@ public final class NaturalSpawner {
             MobCategory cat = EntityMeta.category(e.type().name());
             if (cat == MobCategory.MISC) continue;
             Pos pos = e.blockPosition();
-            BiomeSpawns.SpawnCost cost = BiomeSpawns.cost(roughBiomeName(level, pos), e.type().name());
+            String type = e.type().name();
+            BiomeSpawns.SpawnCost cost = BiomeSpawns.mayHaveCost(type) ? BiomeSpawns.cost(roughBiomeName(level, pos), type) : null;
             if (cost != null) state.addCharge(pos, cost.charge());
             state.addMobToLocalCaps(pos.x() >> 4, pos.z() >> 4, cat);
-            state.counts.merge(cat, 1, Integer::sum);
+            state.counts[cat.ordinal()]++;
         }
         return state;
     }
@@ -371,8 +372,10 @@ public final class NaturalSpawner {
     /**
      * NaturalSpawner.spawnMobsForChunkGeneration: 새로 만든 청크에 동물을 놓는다(청크 좌표·세계 시드로 정한 난수 — 바닐라와 같은 수열).
      * 바이옴은 청크 왼쪽 위 모서리 맨 위 칸(maxBuildHeight - 1), 확률은 바이옴의 creature_spawn_probability.
+     * levelRandom 은 그 청크 생성의 레벨 난수(WorldGenRegion.getRandom — 새끼·기수·털빛 따위를 정한다), 없으면 월드 난수.
      */
-    public static void spawnMobsForChunkGeneration(ChunkLevel level, int cx, int cz, long worldSeed) {
+    public static void spawnMobsForChunkGeneration(ChunkLevel level, int cx, int cz, long worldSeed, RandomSource levelRandom) {
+        final RandomSource regionRandom = levelRandom != null ? levelRandom : level.random();
         int minX = cx * 16, minZ = cz * 16;
         String biome = biomeName(level, new Pos(minX, level.maxBuildHeight() - 1, minZ));   // 바닐라 getMaxBuildHeight() - 1(네더·엔드 255)
         if (biome == null) return;
@@ -401,14 +404,14 @@ public final class NaturalSpawner {
                         double d1 = Math.clamp((double) z, minZ + (double) w, minZ + 16.0 - w);
                         if (!level.noCollision(type.makeBoundingBox(d0, pos.y(), d1))
                                 || !SpawnPlacements.checkSpawnRules(data.type(), level, SpawnReason.CHUNK_GENERATION,
-                                        new Pos((int) Math.floor(d0), pos.y(), (int) Math.floor(d1)), level.random())) {
+                                        new Pos((int) Math.floor(d0), pos.y(), (int) Math.floor(d1)), regionRandom)) {
                             continue;
                         }
                         Mob mob = getMobForSpawn(level, data.type());
                         if (mob == null) continue;
                         mob.moveTo(d0, pos.y(), d1, rnd.nextFloat() * 360.0F, 0.0F);
                         if (mob.checkSpawnRules(level, SpawnReason.CHUNK_GENERATION) && mob.checkSpawnObstruction(level)) {
-                            group = mob.finalizeSpawnGroup(level.random(), level.getCurrentDifficultyAt(mob.blockPosition()), group);
+                            group = mob.finalizeSpawnGroup(regionRandom, level.getCurrentDifficultyAt(mob.blockPosition()), group);
                             level.addFreshEntityWithPassengers(mob.spawnReason("CHUNK_GEN"));
                             placed = true;
                         }
@@ -424,11 +427,18 @@ public final class NaturalSpawner {
         }
     }
 
-    /** NaturalSpawner.getTopNonCollidingPos(오버월드: 천장 없음) + SpawnPlacementType.ON_GROUND.adjustSpawnPosition. 높이 지도는 오셀롯·앵무새만 MOTION_BLOCKING(잎 위). */
+    private static boolean isAir(ChunkLevel level, Pos pos) { return B.isAir(level.getBlockState(pos)); }
+
+    /** NaturalSpawner.getTopNonCollidingPos + SpawnPlacementType.ON_GROUND.adjustSpawnPosition. 높이 지도는 오셀롯·앵무새만 MOTION_BLOCKING(잎 위). */
     private static Pos topNonCollidingPos(ChunkLevel level, String type, int x, int z) {
         boolean leavesCount = type.equals("minecraft:ocelot") || type.equals("minecraft:parrot");
         int y = leavesCount ? level.getMotionBlockingHeight(x, z) : level.getMotionBlockingNoLeavesHeight(x, z);
         Pos pos = new Pos(x, y, z);
+        if (level.dimensionType().hasCeiling()) {   // 네더: 천장 아래 첫 공기까지 내려간 뒤 그 밑의 바닥(용암이면 용암 면)까지
+            do pos = pos.below(); while (!isAir(level, pos));
+            do pos = pos.below(); while (isAir(level, pos) && pos.y() > level.minBuildHeight());
+        }
+        if (SpawnPlacements.typeOf(type) != SpawnPlacements.Type.ON_GROUND) return pos;   // SpawnPlacementType.adjustSpawnPosition 은 땅 위 배치만
         Pos below = pos.below();
         return org.domi.furnace.server.block.Pathfinding.isPathfindable(level.getBlockState(below), 1) ? below : pos;
     }

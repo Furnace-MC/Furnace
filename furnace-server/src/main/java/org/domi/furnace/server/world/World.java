@@ -824,6 +824,13 @@ public final class World {
     /** 저장 역압: 레인이 밀려 있으면 이번 틱 저장 제출을 멈춘다. 월드를 내리며 저장하는 동안(forceSave)·백업 기준점 저장 중은 미루지 않는다. */
     public boolean ioBackedUp() { return !forceSave && snapshotSaves.get() == 0 && ioBacklog() >= ioBacklogLimit; }
 
+    private final AutosavePace autosavePace = new AutosavePace(System.nanoTime());
+
+    /** 자동 저장이 청크 하나를 지금 저장해도 되는가(월드 전체가 함께 쓰는 속도). 월드를 내리는 동안·백업 기준점 저장 중은 막지 않는다. */
+    boolean autosaveTurn() {
+        return forceSave || snapshotSaves.get() != 0 || autosavePace.take(System.nanoTime(), loadedChunkCount(), autosaveTicks);
+    }
+
     // ------------------------------------------------------------------ 틱 붙잡기(백업 기준점·빈 서버 일시정지)
 
     private final java.util.concurrent.atomic.AtomicInteger tickHolds = new java.util.concurrent.atomic.AtomicInteger();
@@ -1838,7 +1845,7 @@ public final class World {
         if (src instanceof org.domi.furnace.server.world.gen.NoiseWorldSource n) {
             col = n.generateIsolated(cx, cz);
             // 생성 엔티티를 넣을 때만 쓴다(교체가 지운다). 평지 생성기(FlatLevelSource.spawnOriginalMobs)는 동물을 놓지 않는다
-            if (n.spawnsOriginalMobs(cx, cz)) col.freshlyGenerated(true);
+            if (n.spawnsOriginalMobs(cx, cz)) col.spawnsOriginalMobs(n.spawnRandom(cx, cz));
         } else {
             col = src.generate(cx, cz);
         }
@@ -3050,7 +3057,7 @@ public final class World {
                 Math.max(1, Runtime.getRuntime().availableProcessors() / 2), new java.util.concurrent.ThreadFactory() {
                     private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
                     @Override public Thread newThread(Runnable r) {
-                        Thread t = new Thread(r, "furnace-light-pre-" + n.incrementAndGet());
+                        Thread t = new Thread(org.domi.furnace.server.sched.BackgroundPriority.lowered(r), "furnace-light-pre-" + n.incrementAndGet());
                         t.setDaemon(true);
                         t.setPriority(Thread.NORM_PRIORITY - 1);
                         return t;
